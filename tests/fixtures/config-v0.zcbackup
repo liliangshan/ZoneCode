@@ -1,0 +1,12 @@
+{
+  "format": "zonecode.model-config",
+  "schemaVersion": 0,
+  "providers": [{
+    "id": "32f50b94-5d08-4416-8f1e-73659faf712b",
+    "name": "Local sample",
+    "protocol": "anthropic",
+    "baseUrl": "https://fixture.invalid/v1",
+    "models": [{"id": "46afad9d-6eeb-4bc0-a560-ffd61ceeef37", "name": "legacy-model"}]
+  }],
+  "defaultModelId": "46afad9d-6eeb-4bc0-a560-ffd61ceeef37"
+}

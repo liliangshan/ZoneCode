@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Preview controls</title>
+  <link rel="stylesheet" href="panel.css">
+  <script defer src="panel.js"></script>
+</head>
+<body>
+  <header>ZoneCode <span>Preview probe</span></header>
+  <main>
+    <h1>Same-page check</h1>
+    <p>Enter a note in the website. Read it here, switch to mobile and open the drawer. Close it on the website, then read again.</p>
+    <div class="controls">
+      <button data-action="desktop">Desktop</button>
+      <button data-action="mobile">Mobile</button>
+      <button data-action="read">Read page</button>
+      <button data-action="open">Open drawer</button>
+    </div>
+    <output aria-live="polite">Waiting for preview</output>
+    <dl>
+      <dt>Visible page</dt><dd id="heading">—</dd>
+      <dt>Document ID</dt><dd id="page">—</dd>
+      <dt>Trip note</dt><dd id="note">—</dd>
+      <dt>Console errors</dt><dd id="errors">—</dd>
+      <dt>Click history</dt><dd id="clicks">—</dd>
+    </dl>
+  </main>
+</body>
+</html>

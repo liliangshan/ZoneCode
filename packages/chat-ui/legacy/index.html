@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="{{csp}}">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link nonce="{{nonce}}" rel="stylesheet" href="{{styleUri}}">
+    <link nonce="{{nonce}}" rel="stylesheet" href="{{chatPolishStyleUri}}">
+    <link nonce="{{nonce}}" rel="stylesheet" href="{{imageStyleUri}}">
+    <link nonce="{{nonce}}" rel="stylesheet" href="{{permissionStyleUri}}">
+    <link nonce="{{nonce}}" rel="stylesheet" href="{{remoteOfficeStyleUri}}">
+    <link nonce="{{nonce}}" rel="stylesheet" href="{{themeUri}}">
+    <title>Chat</title>
+</head>
+<body>
+  <div data-chat-view>
+    <div class="chat-root">
+        <main class="chat-list" data-role="messages" aria-live="polite" tabindex="-1"></main>
+        <footer class="chat-input" data-role="composer-shell">
+            <div class="chat-toast" data-role="chat-toast" aria-live="polite" aria-hidden="true"></div>
+            <div class="drop-overlay" data-role="drop-overlay" aria-hidden="true">
+                <div class="drop-overlay__card" data-i18n="dropFilesHere">Drop files here as context</div>
+            </div>
+            <section class="task-queue" data-role="task-queue" aria-label="Task queue" hidden></section>
+            <div class="context-panel context-panel--empty" data-role="context-panel" data-i18n-aria-label="contextPanelAria" aria-label="Added context files">
+                <div class="context-panel__header">
+                    <button type="button" class="attachment-toggle" data-role="context-toggle" aria-expanded="true" aria-controls="draft-files">
+                        <span class="context-panel__chevron" aria-hidden="true">›</span>
+                        <span class="context-panel__dot"></span>
+                        <span class="context-panel__title" data-role="context-title" data-i18n="contextPanelAria">Added context files</span>
+                        <span class="context-panel__count" data-role="context-count"></span>
+                    </button>
+                    <button type="button" class="context-panel__close" data-role="context-clear" data-i18n-title="clearContext" data-i18n-aria-label="clearContext" title="Clear context" aria-label="Clear context">×</button>
+                </div>
+                <div class="attachment-bar" data-role="attachments" id="draft-files"></div>
+            </div>
+            <div class="composer-box">
+                <span class="composer-running-ring" aria-hidden="true"></span>
+                <textarea data-role="composer" rows="1" readonly data-i18n-placeholder="composerPlaceholder" placeholder="Ask, edit, or agent…"></textarea>
+                <div class="composer-toolbar">
+                    <div class="composer-toolbar__left">
+                        <button type="button" class="icon-button" data-role="attach-file" data-i18n-title="attachFile" data-i18n-aria-label="attachFile" title="Select context files" aria-label="Select context files">＋</button>
+                        <button type="button" class="model-select lls-access-trigger" data-role="permission-mode-select" aria-haspopup="dialog" aria-expanded="false">Restricted access</button>
+                        <button type="button" class="composer-model-chip" data-role="composer-normal-chip" data-i18n-title="openModelPicker" title="Choose models">
+                            <span class="composer-model-chip__label" data-i18n="modelsBarNormal">Normal:</span>
+                            <span class="composer-model-chip__name" data-role="composer-normal-chip-name">—</span>
+                        </button>
+                        <button type="button" class="composer-model-chip" data-role="composer-taskflow-chip" data-i18n-title="openModelPicker" title="Choose models">
+                            <span class="composer-model-chip__label" data-i18n="modelsBarTaskFlow">Task flow:</span>
+                            <span class="composer-model-chip__name" data-role="composer-taskflow-chip-name">—</span>
+                        </button>
+                        <button type="button" class="composer-model-chip" data-role="composer-image-chip" title="Image generation (global)" aria-haspopup="dialog">
+                            <span class="composer-model-chip__label" data-image-label>Image:</span>
+                            <span class="composer-model-chip__name" data-role="composer-image-chip-name">—</span>
+                        </button>
+                        <select class="model-select" data-role="reasoning-effort-select" data-i18n-title="reasoningTitle" data-i18n-aria-label="reasoningAria" title="Reasoning effort: saved to workspace; applies to the next request without restarting" aria-label="Reasoning effort">
+                            <option value="auto" data-i18n="reasoningAuto">Reasoning: Auto</option>
+                            <option value="low" data-i18n="reasoningLow">Reasoning: Low</option>
+                            <option value="medium" data-i18n="reasoningMedium">Reasoning: Medium</option>
+                            <option value="high" data-i18n="reasoningHigh">Reasoning: High</option>
+                            <option value="xhigh" data-i18n="reasoningXHigh">Reasoning: XHigh</option>
+                        </select>
+                        <button type="button" class="composer-model-chip" data-role="mcp-tools" data-i18n="mcpTools" aria-haspopup="dialog" hidden>MCP</button>
+                        <button type="button" class="composer-model-chip" data-role="attach-selection" data-i18n="attachSelection" hidden>Attach selection</button>
+                        <span class="token-meter-wrap" data-role="token-meter-wrap" hidden>
+                            <button type="button" class="token-meter" data-role="token-meter" aria-haspopup="dialog" aria-expanded="false" aria-live="polite"></button>
+                            <div class="token-meter-popover" data-role="token-meter-popover" role="dialog" aria-labelledby="context-window-title" aria-hidden="true">
+                                <div class="token-meter-popover__title" id="context-window-title" data-i18n="contextWindowTitle">Context window</div>
+                                <div class="token-meter-popover__row">
+                                    <span class="token-meter-popover__used" data-role="token-meter-used">0/0</span>
+                                    <span class="token-meter-popover__pct" data-role="token-meter-pct">0%</span>
+                                </div>
+                                <div class="token-meter-popover__bar">
+                                    <div class="token-meter-popover__bar-used" data-role="token-meter-bar-used"></div>
+                                    <div class="token-meter-popover__bar-reserved" data-role="token-meter-bar-reserved"></div>
+                                </div>
+                                <div class="token-meter-popover__legend">
+                                    <span class="token-meter-popover__legend-swatch"></span>
+                                    <span data-i18n="contextWindowReserved">Reserved for response</span>
+                                </div>
+                                <div data-role="token-meter-threshold"></div>
+                                <button type="button" class="token-meter-popover__action" data-role="token-meter-compact" data-i18n="contextWindowCompact">Compact conversation</button>
+                            </div>
+                        </span>
+                    </div>
+                    <div class="composer-toolbar__right">
+                        <button type="button" class="send-button" data-role="send" data-i18n-title="sendMessage" data-i18n-aria-label="sendMessage" title="Send message" aria-label="Send message">↑</button>
+                    </div>
+                </div>
+            </div>
+        </footer>
+    </div>
+    <div data-chat-layers>
+    <dialog class="model-picker" data-role="model-picker" aria-labelledby="model-picker-title" aria-describedby="model-picker-description">
+        <form method="dialog" class="model-picker__form" data-role="model-picker-form">
+            <header class="model-picker__header">
+                <span class="model-picker__brand" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6Z"/></svg></span>
+                <div class="model-picker__heading">
+                    <h2 id="model-picker-title" data-i18n="pickerTitle">Select Chat models</h2>
+                    <p id="model-picker-description" data-i18n="pickerDescription">Choose a model for each stage of this conversation.</p>
+                </div>
+                <button type="button" class="model-picker__close" data-role="model-picker-cancel" data-i18n-aria-label="pickerClose" data-i18n-title="pickerClose" aria-label="Close model picker" title="Close model picker">×</button>
+            </header>
+            <div class="model-picker__body">
+                <section class="model-picker__section model-picker__section--normal">
+                    <div class="model-picker__section-heading"><span class="model-picker__section-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4ZM8 8h8M8 12h5"/></svg></span><div><h3 id="picker-normal-label" data-i18n="pickerNormalSection">Normal task model</h3><p class="model-picker__caption" id="picker-normal-hint" data-i18n="pickerNormalHint">For everyday conversation and coding.</p></div><span class="model-picker__timing" data-i18n="pickerOnSave">On save</span></div>
+                    <select class="model-picker__select" data-role="model-picker-normal-select" aria-labelledby="picker-normal-label" aria-describedby="picker-normal-hint picker-normal-detail"></select>
+                    <p class="model-picker__detail" id="picker-normal-detail" data-role="model-picker-normal-detail" hidden></p>
+                </section>
+                <section class="model-picker__section">
+                    <div class="model-picker__section-heading"><span class="model-picker__section-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 3h6v6H4Zm10 12h6v6h-6M7 9v9h7M10 6h7v9"/></svg></span><div><h3 id="picker-taskflow-label" data-i18n="pickerTaskFlowSection">Task flow model</h3><p class="model-picker__caption" id="picker-taskflow-hint" data-i18n="pickerTaskFlowHint">Optional. Follows the normal model when unset.</p></div></div>
+                    <select class="model-picker__select" data-role="model-picker-taskflow-select" aria-labelledby="picker-taskflow-label" aria-describedby="picker-taskflow-hint picker-taskflow-detail"></select>
+                    <p class="model-picker__detail" id="picker-taskflow-detail" data-role="model-picker-taskflow-detail" hidden></p>
+                </section>
+                <section class="model-picker__section">
+                    <div class="model-picker__section-heading"><span class="model-picker__section-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5ZM8 8h8M8 12h6M8 16h4"/></svg></span><div><h3 id="picker-compaction-label" data-i18n="pickerCompactionSection">Compaction model</h3><p class="model-picker__caption" id="picker-compaction-hint" data-i18n="pickerCompactionHint">Optional. Creates context summaries during compaction.</p></div></div>
+                    <select class="model-picker__select" data-role="model-picker-compaction-select" aria-labelledby="picker-compaction-label" aria-describedby="picker-compaction-hint picker-compaction-detail"></select>
+                    <p class="model-picker__detail" id="picker-compaction-detail" data-role="model-picker-compaction-detail" hidden></p>
+                </section>
+                <section class="model-picker__section model-picker__section--cache">
+                    <div class="model-picker__section-heading"><span class="model-picker__section-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></span><div><h3 id="picker-cache-label" data-i18n="pickerCacheTtlSection">Prompt cache TTL</h3><p class="model-picker__caption" id="picker-cache-hint" data-i18n="pickerCacheHint">Uses the client default unless you choose a duration.</p></div><span class="model-picker__timing" data-i18n="pickerImmediate">Immediate</span></div>
+                    <select class="model-picker__select" data-role="model-picker-cache-ttl-select" aria-labelledby="picker-cache-label" aria-describedby="picker-cache-hint picker-cache-note">
+                        <option value="default" data-i18n="pickerCacheTtlDefault">Default (follow client)</option>
+                        <option value="5m" data-i18n="pickerCacheTtl5m">5 minutes</option>
+                        <option value="1h" data-i18n="pickerCacheTtl1h">1 hour</option>
+                    </select>
+                    <p class="model-picker__hint" id="picker-cache-note"><span data-i18n="pickerCacheTtlHint">If requests error, switch back to Default.</span> <span data-i18n="pickerCacheImmediateHint">Changes apply immediately, even if you cancel this dialog.</span></p>
+                </section>
+            </div>
+            <footer class="model-picker__footer">
+                <p class="model-picker__save-hint" data-i18n="pickerRestartHint">Saving model choices restarts this chat's CLI.</p>
+                <div class="model-picker__actions"><button type="button" class="model-picker__cancel" data-role="model-picker-cancel-btn" data-i18n="pickerCancel">Cancel</button><button type="submit" class="model-picker__save" data-role="model-picker-save" data-i18n="pickerSave">Save and restart CLI</button></div>
+            </footer>
+        </form>
+    </dialog>
+    <dialog class="task-restore" data-role="task-restore" aria-labelledby="task-restore-title">
+        <div class="task-restore__body">
+            <header class="task-restore__header">
+                <h2 id="task-restore-title" data-i18n="restoreTitle">Resume unfinished task flow?</h2>
+            </header>
+            <p class="task-restore__desc" data-role="task-restore-summary"></p>
+            <div class="task-restore__meta">
+                <span class="task-restore__name" data-role="task-restore-name"></span>
+                <span class="task-restore__progress" data-role="task-restore-progress"></span>
+            </div>
+            <footer class="task-restore__footer">
+                <button type="button" class="task-restore__btn task-restore__btn--ghost" data-role="task-restore-dismiss" data-i18n="restoreDismiss">Later</button>
+                <button type="button" class="task-restore__btn task-restore__btn--danger" data-role="task-restore-clear" data-i18n="restoreClear">Clear</button>
+                <button type="button" class="task-restore__btn task-restore__btn--primary" data-role="task-restore-continue" data-i18n="restoreContinue">Continue</button>
+            </footer>
+        </div>
+    </dialog>
+    <dialog class="task-restore" data-role="browser-auto-approve-confirm">
+        <div class="task-restore__body">
+            <header class="task-restore__header">
+                <h2 data-i18n="browserAutoApproveConfirmTitle">Skip browser confirmation?</h2>
+            </header>
+            <p class="task-restore__desc" data-role="browser-auto-approve-confirm-desc" data-i18n="browserAutoApproveHintTitle"></p>
+            <footer class="task-restore__footer">
+                <button type="button" class="task-restore__btn task-restore__btn--ghost" data-role="browser-auto-approve-cancel" data-i18n="browserAutoApproveConfirmCancel">Cancel</button>
+                <button type="button" class="task-restore__btn task-restore__btn--primary" data-role="browser-auto-approve-confirm-ok" data-i18n="browserAutoApproveConfirmOk">Enable</button>
+            </footer>
+        </div>
+    </dialog>
+    <dialog class="task-restore cache-solution-dialog" data-role="cache-solution-dialog" aria-labelledby="cache-solution-title">
+        <div class="task-restore__body">
+            <header class="task-restore__header">
+                <h2 id="cache-solution-title" data-i18n="cacheSolutionTitle">Improve prompt cache hits</h2>
+            </header>
+            <div class="cache-solution-dialog__content">
+                <p data-role="cache-solution-steps"></p>
+                <p><button type="button" class="assistantUsageFooter_07S1Yg__solution" data-role="cache-solution-settings" data-i18n="cacheSolutionSettings">Open extension settings</button></p>
+                <p data-i18n="cacheSolutionSessionHint"></p>
+                <p data-i18n="cacheSolutionCaveat"></p>
+            </div>
+            <footer class="task-restore__footer">
+                <button type="button" class="task-restore__btn task-restore__btn--primary" data-role="cache-solution-close" data-i18n="cacheSolutionClose">Got it</button>
+            </footer>
+        </div>
+    </dialog>
+    </div>
+  </div>
+    <script nonce="{{nonce}}" src="{{cacheSolutionScriptUri}}"></script>
+    <script nonce="{{nonce}}" src="{{clipboardUri}}"></script>
+    <script nonce="{{nonce}}" src="{{imageScriptUri}}"></script>
+    <script nonce="{{nonce}}" src="{{thinkingScriptUri}}"></script>
+    <script nonce="{{nonce}}" src="{{remoteOfficeScriptUri}}"></script>
+    <script nonce="{{nonce}}" src="{{markdownLinksUri}}"></script>
+    <script nonce="{{nonce}}" src="{{permissionScriptUri}}"></script>
+    <script nonce="{{nonce}}" src="{{taskHistoryScriptUri}}"></script>
+    <script nonce="{{nonce}}" src="{{taskQueueScriptUri}}"></script>
+    <script nonce="{{nonce}}" src="{{scriptUri}}"></script>
+</body>
+</html>

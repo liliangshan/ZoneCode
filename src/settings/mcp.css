@@ -1,0 +1,16 @@
+/* Reuse the settings form and action rows in the compact composer dialog. */
+.panel-dialog:has(.mcp-panel) { width: min(500px, calc(100vw - 32px)); --selected: var(--active); }
+.mcp-panel.provider-form { padding: 0; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.mcp-panel .dialog-row { width: 100%; gap: 10px; min-width: 0; }
+.mcp-panel .dialog-row > span { display: grid; min-width: 0; gap: 3px; }
+.mcp-panel :is(small, summary, .mcp-scope) { color: var(--muted); font-size: .925em; line-height: 1.55; }
+.mcp-panel .mcp-scope { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.mcp-panel .mcp-scope > span { min-width: 0; }
+.mcp-panel .mcp-scope > strong { flex: none; }
+.mcp-panel summary { cursor: pointer; }
+.mcp-panel pre { padding: 10px; border: 1px solid var(--rule); border-radius: 7px; background: var(--canvas); margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24vh; overflow-y: auto; font: .92em/1.55 ui-monospace, monospace; user-select: text; }
+.mcp-panel .settings-actions button { max-width: 100%; overflow-wrap: anywhere; }
+.mcp-panel .settings-actions { justify-content: flex-end; }
+.mcp-panel :is(input,textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.mcp-panel .mcp-service { min-width: 0; line-height: 1.55; font-size: .92em; overflow-wrap: anywhere; user-select: text; }
+.mcp-panel [role=alert] { font-size: .94em; }

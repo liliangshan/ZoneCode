@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'">
+  <title>Field Notes</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #1c3028; background: #fafaf6; font: 16px/1.5 system-ui, sans-serif; }
+    header { background: #fff; border-bottom: 1px solid #d9e2dc; }
+    .bar, main { width: min(100% - 32px, 900px); margin: auto; }
+    .bar, nav { display: flex; gap: 20px; align-items: center; }
+    .bar { min-height: 64px; justify-content: space-between; }
+    strong { font-size: 20px; letter-spacing: -.7px; }
+    nav a { color: #255846; font-weight: 500; text-decoration: none; overflow-wrap: anywhere; }
+    nav a:hover { text-decoration: underline; }
+    button, input { border: 1px solid #b4c7be; border-radius: 8px; padding: 9px 12px; color: inherit; font: inherit; }
+    button { display: none; background: white; cursor: pointer; }
+    button:hover, button[aria-expanded=true] { background: #def1e9; }
+    :focus-visible { outline: 3px solid #308365; outline-offset: 3px; }
+    main { padding: 48px 0; }
+    h1 { font-size: clamp(30px, 6vw, 46px); letter-spacing: -.04em; line-height: 1.1; margin: 0 0 24px; }
+    label { display: block; font-weight: 500; }
+    input { display: block; margin: 8px 0 24px; width: min(100%, 400px); }
+    section { border-top: 1px solid #d9e2dc; padding: 16px 0; }
+    h2 { margin: 0; font-size: 19px; }
+    p { margin: 4px 0 0; color: #506259; }
+    @media (max-width: 640px) {
+      .bar { flex-wrap: wrap; gap: 8px; padding: 10px 0; }
+      button { display: block; }
+      nav { display: none; flex: 0 0 100%; min-width: 0; padding: 12px 0; }
+      button[aria-expanded=true] + nav { display: grid; gap: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <strong>Field Notes</strong>
+      <button type="button" aria-controls="navigation" aria-expanded="false">Menu</button>
+      <nav id="navigation" aria-label="Site">
+        <a href="#trails">Trails</a>
+        <a href="#kit">Packing checklist</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <h1>Weekend walks</h1>
+    <label>Trip note<input id="note" autocomplete="off" placeholder="Where to next?"></label>
+    <section id="trails"><h2>Trails</h2><p>Follow the river to the old bridge.</p></section>
+    <section id="kit"><h2>Packing checklist</h2><p>Water, a trail map and a light jacket.</p></section>
+  </main>
+  <script>
+    const menu = document.querySelector('button');
+    /** Update the disclosure without replacing the note or navigating away. */
+    function setOpen(open) {
+      menu.setAttribute('aria-expanded', String(open));
+    }
+    menu.addEventListener('click', () => setOpen(menu.getAttribute('aria-expanded') !== 'true'));
+    document.querySelector('nav').addEventListener('click', () => setOpen(false));
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+        setOpen(false);
+        menu.focus();
+      }
+    });
+    matchMedia('(max-width: 640px)').addEventListener('change', () => setOpen(false));
+  </script>
+</body>
+</html>

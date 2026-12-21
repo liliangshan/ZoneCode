@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "allowJs": true },
+  "include": [],
+  "files": [
+    "packages/chat-ui/index.js",
+    "packages/chat-ui/layout.js",
+    "packages/chat-ui/taskEvidence.js",
+    "packages/chat-ui/adapters/vscode.js",
+    "packages/chat-ui/assets.js",
+    "packages/chat-protocol/index.ts",
+    "src/bridge/tauri.ts",
+    "src/bridge/submissionEvidence.ts",
+    "tests/chat-probe/fixture.js",
+    "tests/types/chat-ui.ts"
+  ]
+}

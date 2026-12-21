@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Read application versions in the local ZoneCode shell only.",
+  "webviews": ["main"],
+  "permissions": ["core:app:allow-version", "core:app:allow-tauri-version"]
+}

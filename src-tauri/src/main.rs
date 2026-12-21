@@ -1,0 +1,118 @@
+// Native test drivers exchange verification results over inherited pipes on Windows.
+#![cfg_attr(
+    all(
+        not(debug_assertions),
+        not(any(
+            feature = "preview-probe",
+            feature = "chat-probe",
+            feature = "lifecycle-probe"
+        ))
+    ),
+    windows_subsystem = "windows"
+)]
+
+#[cfg(feature = "chat-probe")]
+#[path = "../../tests/chat-probe/native.rs"]
+mod chat_probe;
+
+#[cfg(feature = "preview-probe")]
+mod preview_probe;
+
+#[cfg(not(any(feature = "chat-probe", feature = "preview-probe")))]
+mod workspace;
+
+/// Start the desktop event loop with one data owner; isolated probes never initialize user storage.
+fn main() {
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(feature = "chat-probe", feature = "preview-probe")))]
+    let commands: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(tauri::generate_handler![
+        workspace::preview::preview_action,
+        workspace::choose_workspace,
+        workspace::onboarding::workspace_defaults,
+        workspace::providers::select_image_model,
+        workspace::credential_vault,
+        workspace::cloud::cloud_settings,
+        workspace::images::image_config,
+        workspace::images::image_configure,
+        workspace::images::image_tasks,
+        workspace::images::image_open,
+        workspace::images::image_generate,
+        workspace::onboarding::runtime_versions,
+        workspace::onboarding::update_environment,
+        workspace::onboarding::inspect_environment,
+        workspace::onboarding::download_setup,
+        workspace::onboarding::finish_setup,
+        workspace::onboarding::cancel_setup_download,
+        workspace::project_action,
+        workspace::resolve_close,
+        workspace::list_projects,
+        workspace::office_action,
+        workspace::runtime_states,
+        workspace::notifications::watch_system,
+        workspace::notifications::diagnostics,
+        workspace::releases::check_update,
+        workspace::releases::open_releases,
+        workspace::releases::backup_config,
+        workspace::releases::preview_restore,
+        workspace::releases::restore_config,
+        workspace::files::list_files,
+        workspace::files::read_file,
+        workspace::files::file_changes,
+        workspace::files::file_change,
+        workspace::files::undo_change,
+        workspace::mcp::mcp_select,
+        workspace::mcp::mcp_connect,
+        workspace::mcp::mcp_prepare,
+        workspace::mcp::mcp_decide,
+        workspace::mcp::mcp_disconnect,
+        workspace::execution::preview_attachment,
+        workspace::execution::list_conversations,
+        workspace::execution::list_task_history,
+        workspace::execution::read_task_detail,
+        workspace::execution::cancel_task_history,
+        workspace::execution::change_conversation,
+        workspace::execution::reset_context,
+        workspace::execution::export_history,
+        workspace::execution::submit_execution,
+        workspace::execution::lookup_submission,
+        workspace::execution::change_queue,
+        workspace::execution::watch_execution,
+        workspace::execution::stop_execution,
+        workspace::execution::answer_execution,
+        workspace::retry_runtime,
+        workspace::load_area,
+        workspace::load_preferences,
+        workspace::save_preferences,
+        workspace::list_providers,
+        workspace::providers::add_provider,
+        workspace::providers::edit_provider,
+        workspace::providers::change_catalog,
+        workspace::providers::select_models,
+        workspace::providers::select_area_policy,
+        workspace::providers::fetch_provider_models,
+        workspace::providers::test_provider,
+        workspace::providers::cancel_provider_test,
+    ]);
+    #[cfg(not(any(feature = "chat-probe", feature = "preview-probe")))]
+    let builder = workspace::preview::configure(builder)
+        .setup(workspace::setup)
+        .invoke_handler(move |call| {
+            // Reject all application commands from every child before decoding even one argument.
+            if call.message.webview().label() != "main" {
+                call.resolver.reject("untrusted view");
+                return true;
+            }
+            commands(call)
+        });
+    #[cfg(feature = "chat-probe")]
+    let builder = chat_probe::configure(builder);
+    #[cfg(feature = "preview-probe")]
+    let builder = preview_probe::configure(builder);
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("could not start the ZoneCode desktop application");
+    app.run(|_handle, _event| {
+        #[cfg(not(any(feature = "chat-probe", feature = "preview-probe")))]
+        workspace::handle_event(_handle, _event);
+    });
+}

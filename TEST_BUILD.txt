@@ -1,0 +1,13 @@
+ZONECODE — INTERNAL TEST BUILD ONLY
+NOT SIGNED FOR DISTRIBUTION • DO NOT PUBLISH OR SUBMIT TO A STORE
+
+This package does not establish publisher identity. The macOS signature is
+ad hoc or locally self-signed for testing only. Neither is Developer ID
+signing or notarization. See the manifest for the actual signing mode.
+There is no Windows publisher signature in the test build. Do not bypass
+platform security warnings. Use an isolated test environment only.
+
+Check the source revision, package manifest, SHA-256 and platform signature
+independently. Compilation is not proof of installation or interaction.
+Do not use real workspaces, accounts, credentials or production services for
+acceptance runs. Production remote registration and dispatch are disabled.

@@ -1,0 +1,5 @@
+{
+  "productName": "ZoneCode Lifecycle Probe",
+  "identifier": "dev.zonecode.lifecycleprobe",
+  "app": { "windows": [{ "label": "main", "title": "ZoneCode Lifecycle Probe", "visible": false, "width": 1280, "height": 800, "minWidth": 320, "minHeight": 360, "center": true }] }
+}

@@ -1,0 +1,162 @@
+/* The launcher belongs to the sidebar; the lists are viewport-bound, not tree scroll children. */
+.gear-anchor { flex: none; }
+.gear-anchor > button[aria-expanded=true] { background: var(--active); }
+.quick-menu {
+  position: fixed; bottom: 49px; left: 10px; z-index: 5; width: min(220px, calc(100vw - 20px));
+  max-height: calc(100dvh - 57px); overflow: auto; overscroll-behavior: contain;
+  padding: 4px; background: var(--surface); border: 1px solid var(--rule); border-radius: 11px;
+  color: var(--text); box-shadow: 0 6px 22px var(--shadow);
+}
+.quick-menu[inert] { visibility: hidden; }
+.quick-menu button {
+  width: 100%; justify-content: flex-start; gap: 8px; min-height: max(27px, 2.05em);
+  padding: 3px 9px; color: var(--text); text-align: left;
+}
+.quick-menu button svg, .quick-value { color: var(--quiet); }
+.quick-menu button:hover, .quick-menu button[aria-expanded=true] { background: var(--hover); }
+.quick-menu button:focus-visible { background: var(--active); }
+.quick-value { margin-left: auto; font-size: .92em; }
+.quick-menu [data-menu=feedback] { border-top: 1px solid var(--rule); border-radius: 0 0 6px 6px; margin-top: 3px; padding-top: 5px; }
+.quick-sub { width: min(180px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); bottom: auto; z-index: 6; }
+.quick-sub [role=menuitemradio] { justify-content: space-between; }
+.quick-back svg, .go-back svg { transform: rotate(180deg); }
+:root[data-theme=dark] .quick-menu { border-color: #555557; background: #282829; }
+
+/* A fixed heading and independent navigation/content scroll areas keep Close and every category reachable. */
+.settings-dialog {
+  --card: var(--rail); --selected: var(--active); --toggle: #1479ec;
+  width: min(880px, calc(100vw - 32px)); height: min(680px, calc(100dvh - 32px)); max-width: none; max-height: none;
+  background: var(--canvas); color: var(--text); border: 1px solid var(--rule); border-radius: 16px;
+  overflow: hidden; padding: 0; box-shadow: 0 16px 72px var(--shadow); font: inherit;
+}
+:root[data-theme=dark] .settings-dialog { --card: #212121; --selected: #2c2c2d; --toggle: #208aff; }
+.settings-dialog::backdrop { background: var(--shade); }
+.settings-layout { display: grid; grid-template-columns: 183px minmax(0, 1fr); height: 100%; grid-template-rows: minmax(0, 1fr); }
+.settings-rail { display: flex; flex-direction: column; border-right: 1px solid var(--rule); min-height: 0; }
+.settings-rail h2 { margin: 0; font-size: 1.18em; font-weight: 550; padding: 14px 20px; line-height: 23px; }
+.settings-rail nav { display: grid; align-content: start; gap: 2px; padding: 1px 8px 10px; overflow: auto; }
+.settings-rail button { height: auto; min-height: 36px; border-radius: 8px; color: var(--quiet); padding: 6px 11px; }
+.settings-rail [aria-current=page] { background: var(--card); color: var(--text); }
+.settings-close { position: absolute; right: 18px; top: 10px; }
+.settings-content { margin-top: 50px; padding: 8px 36px 36px 32px; overflow: auto; overscroll-behavior: contain; min-width: 0; overflow-wrap: anywhere; }
+.settings-content h3 { margin: 0 0 13px; font-size: 1.08em; font-weight: 550; }
+.settings-content > h3:not(:first-child) { margin-top: 31px; }
+.settings-card { background: var(--card); border-radius: 16px; overflow: hidden; }
+.preference-row, .provider-row { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 15px 16px; min-height: 73px; }
+.preference-row + .preference-row, .provider-row + .provider-row { border-top: 1px solid var(--rule); }
+.settings-card strong { font-weight: 500; }
+.providers > .vault-notice, .cloud-settings > .vault-notice { margin-bottom: 14px; }
+.vault-notice { overflow-wrap: anywhere; }
+.vault-notice .settings-actions, .vault-notice button { max-width: 100%; }
+.settings-card p, .settings-note, .settings-copy output { color: var(--muted); font-size: .925em; line-height: 1.6; }
+.preference-row p { margin: 2px 0 0; }
+.settings-note { margin: 9px 12px 0; }
+.settings-segments { display: flex; flex-wrap: wrap; padding: 2px; border-radius: 8px; border: 1px solid var(--rule); background: var(--canvas); gap: 1px; }
+.settings-segments button { border-radius: 6px; padding: 2px 11px; min-height: 23px; color: var(--quiet); gap: 4px; flex: auto; }
+.settings-segments button[aria-pressed=true] { background: var(--selected); color: var(--text); font-weight: 500; }
+.preference-choice { position: relative; max-width: 100%; color: var(--quiet); }
+.preference-choice svg { position: absolute; right: 1px; top: calc(50% - 7px); pointer-events: none; }
+.preference-choice select {
+  appearance: none; text-align: right; text-align-last: right; background: transparent; border: none;
+  border-radius: 6px; padding: 6px 24px 6px 8px; color: inherit; font: inherit; max-width: 100%; cursor: pointer;
+}
+.preference-choice select:hover { background: var(--hover); }
+.settings-dialog :is(input, textarea, select, summary):focus-visible, .panel-dialog textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.settings-switch { position: relative; width: 36px; height: 20px; flex: none; border-radius: 12px; background: var(--muted); }
+.settings-switch[aria-checked=true] { background: var(--toggle); }
+.settings-switch:hover:not(:disabled) { background: var(--muted); filter: brightness(1.1); }
+.settings-switch[aria-checked=true]:hover:not(:disabled) { background: var(--toggle); }
+.settings-switch::after { position: absolute; content: ''; width: 16px; height: 16px; top: 2px; left: 2px; background: #fff; border-radius: 50%; box-shadow: 0 1px 2px #0002; }
+.settings-switch[aria-checked=true]::after { left: 18px; }
+.settings-switch:focus-visible { outline-offset: 2px; }
+.settings-copy, .provider-form { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding: 18px; }
+.settings-copy strong:not(:first-child) { margin-top: 8px; }
+.settings-copy summary { cursor: pointer; }
+.settings-copy pre { margin-bottom: 0; white-space: pre-wrap; font: inherit; font-size: .92em; color: var(--quiet); }
+.settings-card .preference-row > div:only-child { margin-inline-start: 0; width: 100%; }
+.system-log { max-height: 15rem; overflow: auto; overscroll-behavior: contain; font-variant-numeric: tabular-nums; }
+.system-log p { margin: 0; padding: 7px 0; }
+.system-log p + p { border-top: 1px solid var(--rule); }
+.settings-copy .settings-actions { justify-content: flex-start; }
+.provider-heading, .settings-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.provider-heading { margin-bottom: 16px; }
+.provider-heading h3 { margin: 0 auto 0 0; }
+.settings-actions { justify-content: flex-end; }
+.settings-actions button { background: var(--selected); border: 1px solid var(--rule); font-size: .94em; min-height: 30px; padding: 4px 11px; white-space: normal; }
+.settings-actions .filled { background: var(--primary); color: var(--on-primary); }
+.settings-actions .filled:hover:not(:disabled) { background: var(--primary); color: var(--on-primary); opacity: .85; }
+.providers h4 { font-weight: 500; margin: 0 0 9px; }
+.provider-empty { padding: 36px 20px; text-align: center; display: grid; justify-items: center; gap: 8px; }
+.provider-empty > svg { margin-bottom: 4px; color: var(--quiet); }
+.provider-empty .settings-actions { margin-top: 7px; }
+.provider-form label { display: grid; gap: 6px; min-width: 0; }
+.provider-form :is(input, select, textarea), .panel-dialog textarea {
+  width: 100%; min-width: 0; background: var(--canvas); color: inherit; font: inherit; resize: vertical;
+  padding: 7px 9px; border: 1px solid var(--rule); border-radius: 7px;
+}
+.provider-form [role=alert] { color: #bf332e; }
+:root[data-theme=dark] .provider-form [role=alert] { color: #ff9790; }
+/* Round the actual buttons so the parent doesn't clip focus or fractional row edges in WebKit. */
+.provider-list { overflow: visible; }
+.provider-row { width: 100%; text-align: left; border-radius: 0; min-height: 60px; gap: 11px; }
+.provider-row:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+.provider-row:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+.provider-letter { display: grid; place-content: center; width: 28px; height: 28px; background: var(--active); border-radius: 8px; flex: none; }
+.provider-label { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.provider-label small { color: var(--quiet); border: 1px solid var(--rule); border-radius: 12px; padding: 0 6px; }
+.provider-count, .provider-row > svg { color: var(--muted); font-size: .92em; }
+/* Localized labels may wrap; native language names stay readable at the largest type size. */
+.language-warning { position: fixed; inset: 8px 12px auto; width: fit-content; margin: auto; max-width: calc(100% - 24px); background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; z-index: 4; padding: 8px 12px; pointer-events: none; }
+.settings-rail nav { grid-template-columns: minmax(0,1fr); }
+.settings-rail button, .quick-menu button, .history-menu button { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.settings-rail button { line-height: 1.4; }
+.preference-row { flex-wrap: wrap; }
+.preference-row > :last-child { margin-inline-start: auto; }
+.preference-row:has(.settings-switch) { flex-wrap: nowrap; }
+.preference-row > div:first-child { min-width: 0; }
+.settings-segments button { white-space: normal; overflow-wrap: anywhere; }
+.quick-menu .quick-value { white-space: normal; text-align: end; }
+.history-menu { width: max-content; max-width: min(310px, calc(100vw - 32px)); }
+.history-menu button { height: auto; min-height: 33px; padding-block: 6px; }
+.sidebar .area-link { height: auto; min-height: 33px; white-space: normal; overflow-wrap: anywhere; text-align: start; padding-block: 4px; }
+.sidebar .area-link .small-status { flex: none; max-width: 48%; text-align: end; }
+.sidebar .nav-button, .inspector .nav-button { min-height: 33px; height: auto; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.sidebar .nav-button svg, .inspector .nav-button svg { flex: none; }
+.dialog-content, .provider-empty { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .topbar .remote-button { max-width: 29vw; padding-inline: 4px; margin-right: 0; font-size: 11px; line-height: 1.15; }
+  .topbar .remote-button span { white-space: normal; overflow-wrap: anywhere; }
+  .topbar .remote-button svg { display: none; }
+  .destination strong { max-width: 100%; font-size: min(1em, 14px); white-space: normal; overflow-wrap: anywhere; line-height: 15px; }
+  .destination:has(strong) .truncate { font-size: min(1em, 12px); }
+}
+@media (max-width: 680px) {
+  .settings-rail button { white-space: normal; max-width: 100%; }
+}
+@media (max-width: 825px) {
+  .settings-content { padding-inline: 20px; }
+  .preference-row { flex-wrap: wrap; }
+  .preference-row > :not(:first-child) { margin-left: auto; }
+  .settings-actions { justify-content: flex-start; }
+}
+@media (max-width: 680px) {
+  .settings-dialog { width: calc(100vw - 16px); height: calc(100dvh - 16px); border-radius: 12px; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-rail { border: 0; border-bottom: 1px solid var(--rule); min-width: 0; }
+  .settings-rail h2 { padding: 10px 16px; }
+  .settings-rail nav { display: flex; padding: 0 8px 6px; }
+  .settings-rail button { width: auto; flex: none; min-height: 32px; padding-inline: 9px; }
+  .settings-close { top: 6px; right: 9px; }
+  .settings-content { padding: 16px 12px 24px; margin-top: 0; }
+  .settings-content > h3:not(:first-child) { margin-top: 21px; }
+  .preference-row, .provider-row { padding: 12px; }
+  .preference-row:has(.settings-switch) { flex-wrap: nowrap; }
+  .preference-row:has(.settings-segments) .settings-segments { flex: 1 1 100%; }
+  .settings-segments button { padding-inline: 6px; }
+  .provider-label { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .provider-label .truncate { max-width: 100%; }
+  .provider-label small { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+  .provider-count { flex: none; }
+  .provider-row { gap: 6px; }
+  .provider-form, .settings-copy { padding: 14px; }
+}

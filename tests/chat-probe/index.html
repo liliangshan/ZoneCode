@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZoneCode · Chat probe</title>
+  <link rel="stylesheet" href="host.css">
+  <script type="module" src="host.js"></script>
+</head>
+<body>
+  <header>
+    <strong>Chat probe</strong>
+    <button type="button" id="remount">Remount</button>
+    <button type="button" id="patch" disabled>Next patch</button>
+    <button type="button" id="theme" aria-pressed="false">Light theme</button>
+    <button type="button" id="preview" aria-controls="site" aria-expanded="false">Preview</button>
+    <button type="button" id="settings" aria-haspopup="dialog">Settings</button>
+    <output aria-live="polite">Loading…</output>
+  </header>
+  <div class="workspace">
+    <main aria-label="Desktop chat container"></main>
+    <aside id="site" hidden>
+      <strong>Field Notes</strong>
+      <h1>Weekend walks</h1>
+      <label>Trip note<input placeholder="Where to next?"></label>
+      <h2>Trails</h2><p>Follow the river to the old bridge.</p>
+    </aside>
+  </div>
+  <dialog id="preferences" aria-labelledby="dialog-title">
+    <form method="dialog">
+      <strong id="dialog-title">Settings</strong>
+      <label>Display name<input id="display-name" data-role="composer" autocomplete="off" autofocus></label>
+      <button>Close</button>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,410 @@
+//! Model policies must survive disk round trips and affect the actual CLI relay, not just the UI.
+use super::*;
+use crate::storage::{CacheMode, CatalogAction, ModelSettings, ReasoningMode, SamplingMode};
+
+fn project(tmp: &tempfile::TempDir, store: &Store) -> Uuid {
+    let path = tmp.path().join("site");
+    fs::create_dir(&path).unwrap();
+    store.register(&path).unwrap().project_id
+}
+
+fn save(store: &Store, protocol: Protocol, settings: &ModelSettings) -> Uuid {
+    let row = store
+        .provider_rows()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.protocol == protocol)
+        .unwrap();
+    let action = serde_json::from_value(
+        json!({"kind":"save", "modelId":"local/one", "enabled":true, "settings":settings}),
+    )
+    .unwrap();
+    let rows = store.change_catalog(row.id, row.revision, action).unwrap();
+    store
+        .choose_default(row.id, "local/one", rows[0].revision)
+        .unwrap();
+    row.id
+}
+
+#[test]
+fn extension_import_keeps_model_settings_not_unrelated_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("data")).unwrap();
+    let path = tmp.path().join("import.json");
+    let mut source = export("https://fixture.invalid/v1");
+    source["providers"][2]["models"] = json!([
+        {"modelId":"alias","displayName":"Local alias","contextLength":0,"maxTokens":8192,
+         "temperature":0,"topP":0.7,"samplingMode":"top_p","cacheMode":"passthrough",
+         "explicitCache":true,"reasoningMode":"off","vision":false,"tools":true,"apiKey":"fixture-only-secret"},
+        {"modelId":"custom","contextLength":200000}
+    ]);
+    fs::write(&path, source.to_string()).unwrap();
+    let plan = store.preview_export(&path).unwrap();
+    store.import_export(&plan, plan.token).unwrap();
+    let rows = store.provider_rows().unwrap();
+    let models = &rows[2].model_details;
+    assert_eq!(
+        models[0].settings,
+        ModelSettings {
+            display_name: "Local alias".into(),
+            context_length: 1_000_000,
+            max_tokens: 8192,
+            temperature: 0.,
+            top_p: 0.7,
+            sampling_mode: SamplingMode::TopP,
+            cache_mode: CacheMode::Passthrough,
+            explicit_cache: true,
+            reasoning_mode: ReasoningMode::Off,
+        }
+    );
+    assert_eq!(models[1].settings.context_length, 200_000);
+    let stored = fs::read_to_string(tmp.path().join("data/models/models.json")).unwrap();
+    assert!(
+        !stored.contains("fixture-only")
+            && !stored.contains("\"vision\"")
+            && !stored.contains("\"tools\"")
+    );
+}
+
+#[test]
+fn settings_persist_and_disable_is_not_delete() {
+    let (tmp, store) = imported("https://fixture.invalid/v1");
+    let original = store.provider_rows().unwrap().remove(2);
+    let defaults = &original.model_details[0].settings;
+    assert_eq!(
+        (
+            defaults.context_length,
+            defaults.max_tokens,
+            defaults.compact_at()
+        ),
+        (1_000_000, 0, 784_000)
+    );
+    let settings = ModelSettings {
+        display_name: "Daily".into(),
+        context_length: 200_000,
+        max_tokens: 8_000,
+        temperature: 0.,
+        top_p: 0.8,
+        sampling_mode: SamplingMode::Both,
+        cache_mode: CacheMode::Passthrough,
+        explicit_cache: true,
+        reasoning_mode: ReasoningMode::Off,
+    };
+    assert_eq!(settings.compact_at(), 172_800);
+    let id = save(&store, V1Response, &settings);
+    assert!(
+        store
+            .change_catalog(id, original.revision, CatalogAction::DeleteProvider)
+            .is_err()
+    );
+    let backup = tmp.path().join("models.zcbackup");
+    store.backup_config(&backup).unwrap();
+    drop(store);
+    let store = Store::open(&tmp.path().join("data")).unwrap();
+    let get = || {
+        store
+            .provider_rows()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap()
+    };
+    let apply = |action| store.change_catalog(id, get().revision, action).unwrap();
+    assert_eq!(get().model_details[0].settings, settings);
+    for bad in [
+        json!({"temperature":2.1}),
+        json!({"topP":-0.2}),
+        json!({"contextLength":0}),
+        json!({"maxTokens":1001,"contextLength":1000}),
+    ] {
+        let action = serde_json::from_value(
+            json!({"kind":"save","modelId":"local/one","enabled":true,"settings":bad}),
+        )
+        .unwrap();
+        let revision = get().revision;
+        assert!(store.change_catalog(id, revision, action).is_err());
+        assert_eq!(revision, get().revision);
+    }
+    apply(CatalogAction::Toggle {
+        model_id: "local/one".into(),
+        enabled: false,
+    });
+    assert!(get().models.is_empty() && get().default_model.is_none());
+    assert!(
+        store
+            .checked_provider(id, "local/one", get().revision)
+            .is_err()
+    );
+    apply(CatalogAction::Add {
+        model_ids: vec!["local/one".into(), "new".into()],
+    });
+    assert_eq!(get().models, ["new"]);
+    assert_eq!(get().model_details.len(), 2);
+    assert_eq!(get().model_details[0].settings, settings);
+    apply(CatalogAction::Remove {
+        model_id: "local/one".into(),
+    });
+    assert_eq!(get().model_details.len(), 1);
+    let plan = store.preview_restore(&backup).unwrap();
+    let token = plan.token;
+    store.restore_config(plan, token).unwrap();
+    assert_eq!(get().model_details[0].settings, settings);
+    assert_eq!(get().models, ["local/one", "new"]);
+    apply(CatalogAction::DeleteProvider);
+    assert!(!store.provider_rows().unwrap().iter().any(|p| p.id == id));
+    assert!(
+        store
+            .catalog()
+            .unwrap()
+            .active_model(id, "local/one")
+            .is_err()
+    );
+}
+
+fn source() -> Value {
+    let hint = json!({"type":"ephemeral","ttl":"1h"});
+    json!({"stream":true,"max_tokens":32000,"temperature":0.99,"top_p":0.5,
+        "metadata":{"user_id":"not-a-cache-key"},"thinking":{"type":"enabled","budget_tokens":4096},
+        "system":[{"type":"text","text":"fixed","cache_control":hint}],
+        "tools":[{"name":"read","input_schema":{"type":"object"},"cache_control":hint}],
+        "messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":hint}]}]})
+}
+
+#[test]
+fn image_links_across_all_provider_protocols() {
+    let (temp, store) = imported("https://fixture.invalid/v1");
+    let owner = (project(&temp, &store), Area::Main);
+    for protocol in PROTOCOLS {
+        save(&store, protocol, &ModelSettings::default());
+        let req = BoundRequest::prepare(&store, owner, ModelRole::Normal, "hello").unwrap();
+        for host in [
+            "b.s3.us-east-1.amazonaws.com",
+            "b-123.cos.ap-guangzhou.myqcloud.com",
+            "b.oss-cn-hangzhou.aliyuncs.com",
+            "objects.example.com",
+        ] {
+            for query in ["", "?test=private"] {
+                let url = format!("https://{host}/sample.png{query}");
+                let mut src = source();
+                let block = json!({"type":"image","source":{"type":"url","url":url}});
+                src["messages"][0]["content"] = json!([{"type":"text","text":"hello"},block]);
+                let body = req.cli_body(&src, &[]).unwrap();
+                let link = match protocol {
+                    Anthropic => &body["messages"][0]["content"][1]["source"]["url"],
+                    OpenaiCompatible => &body["messages"][1]["content"][1]["image_url"]["url"],
+                    V1Response => &body["input"][0]["content"][1]["image_url"],
+                };
+                assert_eq!(link, &url);
+                src["messages"][0]["content"] = json!([{"type":"tool_result","tool_use_id":"tool","content":[{"type":"text","text":"hello"},block]}]);
+                let nested = req.cli_body(&src, &[]).unwrap().to_string();
+                assert!(nested.contains(&url) && nested.contains("hello"));
+            }
+        }
+    }
+}
+
+#[test]
+fn sampling_and_breakpoints_follow_the_selected_model() {
+    let (temp, store) = imported("https://fixture.invalid/v1");
+    let owner = (project(&temp, &store), Area::Main);
+    let tools = [Tool {
+        name: "read",
+        description: "",
+        schema: json!({"type":"object"}),
+    }];
+    let id = Uuid::new_v4();
+    for protocol in PROTOCOLS {
+        for (mode, temperature, top_p) in [
+            (SamplingMode::Both, true, true),
+            (SamplingMode::Temperature, true, false),
+            (SamplingMode::TopP, false, true),
+            (SamplingMode::None, false, false),
+        ] {
+            let settings = ModelSettings {
+                sampling_mode: mode,
+                temperature: 0.,
+                top_p: 0.8,
+                max_tokens: 8192,
+                cache_mode: CacheMode::Passthrough,
+                ..Default::default()
+            };
+            save(&store, protocol, &settings);
+            let mut req = BoundRequest::prepare(&store, owner, ModelRole::Normal, "hello").unwrap();
+            req.bind_session(id);
+            let body = req.cli_body(&source(), &tools).unwrap();
+            assert_eq!(
+                body.get("temperature").and_then(Value::as_f64),
+                temperature.then_some(0.)
+            );
+            assert_eq!(
+                body.get("top_p").and_then(Value::as_f64),
+                top_p.then_some(0.8)
+            );
+            assert_eq!(
+                body[if protocol == V1Response {
+                    "max_output_tokens"
+                } else {
+                    "max_tokens"
+                }],
+                8192
+            );
+            assert!(body.get("prompt_cache_key").is_none());
+            assert_eq!(body.to_string().matches("\"cache_control\"").count(), 3);
+            assert!(body.get("instructions").is_none());
+            req.target.settings.cache_mode = CacheMode::Off;
+            let off = req.cli_body(&source(), &tools).unwrap();
+            assert!(!off.to_string().contains("cache_control"));
+            req.target.settings.explicit_cache = true;
+            let mut missing = source();
+            missing["system"] = "  ".into();
+            assert!(
+                req.cli_body(&missing, &tools)
+                    .unwrap()
+                    .get("prompt_cache_key")
+                    .is_none()
+            );
+            if protocol == Anthropic {
+                assert!(
+                    req.cli_body(&source(), &tools)
+                        .unwrap()
+                        .get("prompt_cache_key")
+                        .is_none()
+                );
+            }
+        }
+    }
+}
+
+/// Inspect actual loopback requests and replay public reasoning summaries and token counts.
+#[tokio::test]
+async fn gateway_explicit_cache_and_reasoning() {
+    for protocol in [OpenaiCompatible, V1Response] {
+        let responses = protocol == V1Response;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (temp, store) = imported(&format!("http://{}/v1", listener.local_addr().unwrap()));
+        let project = project(&temp, &store);
+        let main = Uuid::new_v4();
+        let parallel = Uuid::new_v4();
+        let worker = thread::spawn(move || {
+            for (n, session) in [main, main, parallel].into_iter().enumerate() {
+                let (mut socket, peer) = listener.accept().unwrap();
+                assert!(peer.ip().is_loopback());
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut input = BufReader::new(&socket);
+                let mut length = 0;
+                let mut path = String::new();
+                input.read_line(&mut path).unwrap();
+                assert_eq!(
+                    path,
+                    if responses {
+                        "POST /v1/responses HTTP/1.1\r\n"
+                    } else {
+                        "POST /v1/chat/completions HTTP/1.1\r\n"
+                    }
+                );
+                loop {
+                    let mut line = String::new();
+                    assert!(input.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(size) = line.to_lowercase().strip_prefix("content-length: ") {
+                        length = size.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                input.read_exact(&mut bytes).unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["prompt_cache_key"], session.to_string());
+                assert_eq!(
+                    body["prompt_cache_options"],
+                    json!({"mode":"explicit","ttl":"30m"})
+                );
+                assert!(!body.to_string().contains("not-a-cache-key"));
+                assert!(!body.to_string().contains("ephemeral"));
+                assert_eq!(body["model"], "local/one");
+                if responses {
+                    assert_eq!(body["instructions"], "fixed");
+                    assert_eq!(body["input"][0]["role"], "user");
+                    assert_eq!(
+                        body["reasoning"]["summary"].as_str(),
+                        (n != 2).then_some("auto")
+                    );
+                    assert!(!body.to_string().contains("cache_control"));
+                } else {
+                    assert_eq!(
+                        body["messages"][0]["cache_control"]["prompt_cache_breakpoint"]["mode"],
+                        "explicit"
+                    );
+                    assert_eq!(
+                        body["reasoning_effort"].as_str(),
+                        (n != 2).then_some("medium")
+                    );
+                }
+                let frames = if responses {
+                    vec![
+                        json!({"type":"response.reasoning_summary_text.delta","delta":"plan"}),
+                        json!({"type":"response.reasoning_summary_text.done","text":"plan"}),
+                        json!({"type":"response.output_text.delta","delta":"OK"}),
+                        json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"plan"}]},{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":70},"cache_write_tokens":10,"output_tokens":4}}}),
+                    ]
+                } else {
+                    vec![
+                        json!({"choices":[{"delta":{"reasoning_content":"plan"}}]}),
+                        json!({"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}),
+                        json!({"choices":[],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":70},"cache_write_tokens":10,"completion_tokens":4}}),
+                    ]
+                };
+                let mut sse = frames
+                    .iter()
+                    .map(|f| format!("data: {f}\n\n"))
+                    .collect::<String>();
+                if !responses {
+                    sse.push_str("data: [DONE]\n\n");
+                }
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",sse.len()).unwrap();
+            }
+        });
+        for (n, session) in [main, main, parallel].into_iter().enumerate() {
+            let settings = ModelSettings {
+                explicit_cache: true,
+                cache_mode: CacheMode::Passthrough,
+                reasoning_mode: if n == 2 {
+                    ReasoningMode::Off
+                } else {
+                    ReasoningMode::Passthrough
+                },
+                ..Default::default()
+            };
+            save(&store, protocol, &settings);
+            let mut req = BoundRequest::prepare(
+                &store,
+                (project, if n == 2 { Area::Parallel } else { Area::Main }),
+                ModelRole::Normal,
+                "hello",
+            )
+            .unwrap();
+            req.bind_session(session);
+            let mut bytes = Vec::new();
+            req.relay_cli(source(), &mut bytes).await.unwrap();
+            let events = String::from_utf8(bytes).unwrap();
+            assert_eq!(
+                events.matches("thinking_delta").count(),
+                usize::from(n != 2)
+            );
+            assert_eq!(events.matches("plan").count(), usize::from(n != 2));
+            assert_eq!(events.matches("text_delta").count(), 1);
+            assert!(
+                events.contains("\"input_tokens\":20")
+                    && events.contains("\"cache_read_input_tokens\":70")
+                    && events.contains("\"cache_creation_input_tokens\":10")
+            );
+        }
+        worker.join().unwrap();
+    }
+}
+
+#[path = "response_layout_tests.rs"]
+mod layout;

@@ -1,0 +1,31 @@
+.provider-models { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; min-width: 0; }
+.models-heading, .model-filter, .model-chip { display: flex; align-items: center; gap: 8px; }
+.models-heading { flex-wrap: wrap; gap: 5px 9px; }
+.models-heading > span { color: var(--quiet); font-size: .92em; }
+.models-heading button, .model-filter button { padding: 4px 7px; font-size: .94em; gap: 5px; color: var(--focus); white-space: normal; overflow-wrap: anywhere; }
+.models-heading .models-fetch { margin-inline-start: auto; }
+.provider-models progress { width: 100%; height: 5px; accent-color: var(--focus); }
+.model-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 104px; overflow: auto; overscroll-behavior: contain; }
+.model-chip { max-width: 100%; gap: 3px; background: var(--selected); padding: 2px 3px 2px 9px; border-radius: 7px; font-size: .93em; }
+.model-chip > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-options button > span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: start; }
+.model-chip button { flex: none; width: 21px; height: 21px; color: var(--quiet); border-radius: 5px; }
+.model-results { border-radius: 9px; background: var(--canvas); border: 1px solid var(--rule); overflow: hidden; }
+.model-filter { padding: 5px 6px 5px 10px; border-bottom: 1px solid var(--rule); color: var(--quiet); gap: 5px; }
+.provider-models .model-filter input { flex: 1; border: 0; padding: 4px; border-radius: 4px; color: var(--text); }
+.model-filter button { max-width: 47%; }
+.model-options { overflow: auto; overscroll-behavior: contain; max-height: min(188px, 30vh); padding: 4px; }
+.model-options p { padding: 8px; }
+.model-options button { justify-content: flex-start; min-height: 32px; padding: 5px 7px; width: 100%; white-space: normal; }
+.model-options button[aria-checked=true] { background: var(--hover); }
+.model-check { display: grid; place-items: center; flex: none; width: 15px; height: 15px; border: 1px solid var(--muted); border-radius: 4px; }
+[aria-checked=true] > .model-check { border-color: var(--focus); background: var(--focus); color: var(--canvas); }
+.model-check svg { stroke-width: 2.4; }
+.provider-models .model-manual input { flex: 1 1 136px; }
+.provider-models .model-manual button { min-height: 34px; max-width: 100%; gap: 5px; overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .model-manual.settings-actions button { flex: 1 1 100%; }
+  .model-filter { flex-wrap: wrap; }
+  .model-filter button { max-width: 100%; }
+  .provider-models .model-filter input { flex-basis: 100px; }
+}

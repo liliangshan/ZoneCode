@@ -1,0 +1,15 @@
+{
+  "productName": "ZoneCode Preview Probe",
+  "identifier": "dev.zonecode.previewprobe",
+  "build": {
+    "beforeBuildCommand": "node tests/preview-probe/build.mjs",
+    "frontendDist": "../tests/.data/preview-probe"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": ["main"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src 'none'; base-uri 'none'; object-src 'none'"
+    }
+  }
+}

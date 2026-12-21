@@ -1,0 +1,36 @@
+/* The preview slot measures the exact rectangle occupied by the native sibling WebView. */
+.inspector:has(#tool-preview:not([hidden]) .page-preview[data-open=true]) {
+  width: min(805px, calc(100% - 320px)); display: flex; flex-direction: column; overflow: hidden;
+}
+.inspector:has(#tool-preview:not([hidden]) .page-preview[data-open=true]) > :is(.section-label, .path) { display: none; }
+.inspector > div:has(> #tool-preview:not([hidden]) .page-preview[data-open=true]) { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.inspector .tool-content:has(.page-preview) { padding: 8px 0; }
+#tool-preview:not([hidden]):has(.page-preview[data-open=true]) { flex: 1; min-height: 0; }
+.page-preview { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: var(--quiet); }
+.page-preview[data-open=true] { height: 100%; }
+.page-preview .source-preview { margin-top: 4px; padding: 10px 0; border-top: 1px solid var(--rule); }
+.preview-tools, .preview-address { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.preview-address input { min-width: 60px; flex: 1; height: 29px; border: 1px solid var(--rule); border-radius: 6px; padding: 4px 7px; background: var(--canvas); color: var(--text); }
+.preview-address input:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.preview-address .back svg { transform: rotate(180deg); }
+.page-preview :is(.preview-address,.preview-tools) .icon-button { width: 25px; height: 26px; }
+.preview-tools > .icon-button { margin-left: auto; }
+.page-preview :is(.preview-address,.preview-tools) button:not(.icon-button) { min-height: 27px; padding: 3px 7px; max-width: 100%; overflow-wrap: anywhere; white-space: normal; border: 1px solid var(--rule); color: var(--text); }
+.preview-tools button[aria-pressed=true] { background: var(--active); }
+.preview-tools span { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); margin: 0 4px; }
+.preview-slot { flex: 1; width: 100%; min-height: 0; align-self: center; background: var(--rail); outline: 1px solid var(--rule); }
+.page-preview[data-mobile=true] .preview-slot { max-width: 360px; }
+.preview-output { overflow-y: auto; max-height: min(200px, 23vh); display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; padding-top: 4px; border-top: 1px solid var(--rule); }
+.preview-output img { display: block; width: 100%; }
+.preview-output summary { cursor: pointer; }
+.preview-output pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 7px; border-radius: 6px; background: var(--rail); color: var(--text); user-select: text; font: 12px/1.5 ui-monospace, monospace; }
+.page-preview [role=alert] { color: var(--text); font-weight: 500; }
+@media (max-width: 999px) {
+  .inspector:has(#tool-preview:not([hidden]) .page-preview[data-open=true]) { width: min(805px, calc(100% - 24px)); padding-inline: 12px; }
+}
+@media (max-height: 535px) {
+  .inspector:has(#tool-preview:not([hidden]) .page-preview[data-open=true]) { padding-block: 4px; }
+  .inspector:has(#tool-preview:not([hidden]) .page-preview[data-open=true]) > div:has(> #tool-files, > #tool-changes) { display: none; }
+  .page-preview[data-open=true] { gap: 4px; }
+  .preview-output { max-height: 16vh; }
+}

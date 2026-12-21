@@ -1,0 +1,25 @@
+/* Preserve the existing inspector disclosure rows; indent only the active, on-demand listing. */
+.inspector .tool-content:has(.file-inspector) { padding: 6px 0 10px 12px; }
+.file-inspector.source-preview { grid-template-columns: minmax(0, 1fr); gap: 2px; --selected: var(--active); }
+.file-controls, .file-row { display: flex; gap: 6px; align-items: center; width: 100%; min-width: 0; text-align: start; }
+.file-controls { padding: 0 0 4px; font-weight: 500; border-bottom: 1px solid var(--rule); margin-bottom: 3px; }
+.file-controls > span, .file-row > span { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.file-controls button:first-child svg { transform: rotate(180deg); }
+.file-controls .icon-button { flex: none; width: 26px; height: 26px; }
+.file-row { justify-content: flex-start; padding: 5px 6px; color: var(--text); min-height: 29px; }
+.file-row[aria-expanded=true] { background: var(--active); }
+.file-row[aria-expanded=true] > svg:first-child:not(:last-child) { color: var(--focus); }
+.change-row[aria-expanded=true] > svg { transform: rotate(90deg); }
+.file-row small { display: block; font-size: 11px; color: var(--quiet); margin-top: 2px; }
+.file-inspector .file-source, .file-inspector .file-diff { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 6px; padding: 7px 1px; }
+.file-inspector .file-source small, .file-inspector .file-diff strong { font-size: 11px; font-weight: 500; }
+.file-inspector pre { min-width: 0; max-height: 44vh; overflow-y: auto; tab-size: 2; }
+.file-inspector pre:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.file-diff pre { margin-top: 3px; max-height: 22vh; }
+.file-diff mark { color: inherit; background: #d2424229; }
+.file-diff [data-version=after] mark { background: #229a6133; }
+.file-inspector .settings-actions { gap: 5px; justify-content: flex-end; }
+.file-inspector .settings-actions button { max-width: 100%; padding: 4px 8px; overflow-wrap: anywhere; }
+.file-inspector .settings-actions button.filled { background: var(--primary); color: var(--on-primary); }
+.file-inspector .change-note { border-top: 1px solid var(--rule); margin-top: 6px; padding: 7px 0 0; color: var(--muted); font-size: 11px; }
+.file-inspector [role=alert] { margin-block: 5px; color: var(--quiet); font-weight: 500; }

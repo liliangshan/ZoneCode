@@ -1,0 +1,16 @@
+    const drawer = document.getElementById('navigation');
+    const dismiss = document.getElementById('dismiss');
+    /** Close the mobile panel and give keyboard focus back to its trigger. */
+    function closeDrawer() {
+      setOpen(false);
+      menu.focus();
+    }
+    menu.addEventListener('click', () => {
+      const opening = menu.getAttribute('aria-expanded') !== 'true';
+      setOpen(opening);
+      if (opening) dismiss.focus();
+    });
+    dismiss.addEventListener('click', closeDrawer);
+    document.addEventListener('click', event => {
+      if (menu.getAttribute('aria-expanded') === 'true' && !drawer.contains(event.target) && !menu.contains(event.target)) closeDrawer();
+    });

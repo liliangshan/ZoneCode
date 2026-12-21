@@ -1,0 +1,156 @@
+//! Disposable profiles only. No system home lookup, desktop preferences or model connections.
+use super::*;
+use crate::runtime::environment::Region;
+use system::{Preferences, Setup};
+
+fn prefs() -> Preferences {
+    serde_json::from_value(serde_json::json!({
+        "schemaVersion":1, "theme":"dark", "language":"de", "size":"large",
+        "uiFont":"system", "chatFont":"mono", "startup":false, "finished":true,
+        "question":false, "authorization":false, "shortcuts":{"send":"Enter"}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn per_user_root_and_file_preferences_survive_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = folder(tmp.path(), "Test 用户")
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let root = home.join(".zonecode");
+    let store = Store::open_profile(&home).unwrap();
+    assert_eq!(store.runtime_root(), root.join(".runtime"));
+    assert!(store.load_preferences().unwrap().is_none());
+    assert!(store.load_setup().unwrap().is_none());
+    store.save_preferences(&prefs()).unwrap();
+    let setup = Setup {
+        region: Some(Region::China),
+        finished: true,
+        ..Default::default()
+    };
+    store.save_setup(&setup).unwrap();
+    check(
+        &root,
+        &[
+            "projects",
+            "models",
+            "sessions",
+            "preferences.json",
+            "setup.json",
+        ],
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    assert!(matches!(Store::open_profile(&home), Err(Error::InUse)));
+    drop(store);
+    let restarted = Store::open_profile(&home).unwrap();
+    assert_eq!(restarted.load_setup().unwrap(), Some(setup));
+    assert!(restarted.load_preferences().unwrap() == Some(prefs()));
+    assert_eq!(restarted.register(&root), Err(Error::InvalidDirectory));
+    assert_eq!(restarted.register(&home), Err(Error::InvalidDirectory));
+    assert_eq!(
+        restarted.selected_project(&root, Some("inside")),
+        Err(Error::InvalidDirectory)
+    );
+    assert!(!root.join("inside").exists());
+    assert!(matches!(
+        Store::open_profile(Path::new(".")),
+        Err(Error::UnsafePath)
+    ));
+}
+
+#[test]
+fn fresh_install_ignores_occupied_old_profiles_on_all_platforms() {
+    for legacy in [
+        "AppData/Roaming/dev.zonecode.desktop",
+        "Library/Application Support/dev.zonecode.desktop",
+        ".local/share/dev.zonecode.desktop",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let old = Store::open(&home.join(legacy)).unwrap();
+        let site = folder(&home, "old-project").unwrap();
+        let project = old.register(&site).unwrap();
+        old.save_preferences(&prefs()).unwrap();
+        old.save_setup(&Setup {
+            finished: true,
+            ..Default::default()
+        })
+        .unwrap();
+        old.add_provider(ProviderInput {
+            id: Uuid::new_v4(),
+            name: "Old".into(),
+            protocol: Protocol::Anthropic,
+            models: vec!["old".into()],
+        })
+        .unwrap();
+        let sentinel = folder(&old.root, ".runtime").unwrap().join("old-tool");
+        fs::write(&sentinel, b"untouched").unwrap();
+        // Keep the old writer lease live: even a read-only attempt to lock it would fail.
+        let new = Store::open_profile(&home).unwrap();
+        check(&new.root, &["projects", "models", "sessions"]);
+        assert!(new.list_projects().unwrap().is_empty());
+        assert!(new.provider_rows().unwrap().is_empty());
+        assert!(!new.workspace_configured().unwrap());
+        assert!(new.load_setup().unwrap().is_none());
+        assert!(new.load_preferences().unwrap().is_none());
+        assert!(!new.runtime_root().exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+        assert_eq!(old.list_projects().unwrap(), vec![project]);
+    }
+}
+
+#[test]
+fn refuse_corrupt_or_newer_files_without_resetting_the_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_profile(dir.path()).unwrap();
+    store.save_preferences(&prefs()).unwrap();
+    store
+        .save_setup(&Setup {
+            region: Some(Region::International),
+            finished: true,
+            cli: Some("old-path".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let setup = store.load_setup().unwrap().unwrap();
+    assert_eq!(setup.region, Some(Region::International));
+    assert!(setup.finished && setup.cli.is_none());
+    let path = store.root.join("preferences.json");
+    let original = fs::read(&path).unwrap();
+    let mut edited = prefs();
+    edited.theme = "light".into();
+    failing("preferences.json", Fault::Replace, || {
+        store.save_preferences(&edited)
+    });
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::write(&path, br#"{"schemaVersion":99}"#).unwrap();
+    assert_eq!(
+        store.save_preferences(&edited),
+        Err(Error::UnsupportedVersion)
+    );
+    assert_eq!(fs::read(&path).unwrap(), br#"{"schemaVersion":99}"#);
+    let path = store.root.join("setup.json");
+    fs::write(&path, b"invalid").unwrap();
+    assert_eq!(store.save_setup(&setup), Err(Error::InvalidData));
+    assert_eq!(fs::read(path).unwrap(), b"invalid");
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_symlink_is_not_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = folder(tmp.path(), "home").unwrap();
+    let other = folder(tmp.path(), "unrelated").unwrap();
+    std::os::unix::fs::symlink(&other, home.join(".zonecode")).unwrap();
+    assert!(matches!(Store::open_profile(&home), Err(Error::UnsafePath)));
+    check(&other, &[]);
+}

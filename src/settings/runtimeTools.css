@@ -1,0 +1,6 @@
+.runtime-tools .preference-row { min-height: 44px; padding: 11px 16px; gap: 4px 14px; }
+.runtime-tools .preference-row > span { color: var(--quiet); text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; max-width: 100%; }
+.runtime-tools .runtime-actions { border-top: 1px solid var(--rule); gap: 8px; padding: 14px 16px 16px; }
+.runtime-tools .settings-actions button { max-width: 100%; overflow-wrap: anywhere; }
+.runtime-tools .runtime-actions [role=status] { color: var(--text); font-variant-numeric: tabular-nums; }
+.runtime-tools .runtime-actions [role=alert] { color: var(--danger, var(--text)); }

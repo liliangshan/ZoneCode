@@ -1,0 +1,15 @@
+{
+  "productName": "ZoneCode Chat Probe",
+  "identifier": "dev.zonecode.chatprobe",
+  "build": {
+    "beforeBuildCommand": "node tests/chat-probe/build.mjs --native",
+    "frontendDist": "../tests/.data/chat-native"
+  },
+  "app": {
+    "windows": [{ "label": "probe", "title": "ZoneCode · Chat probe", "width": 820, "height": 680, "minWidth": 320, "minHeight": 420, "center": true }],
+    "security": {
+      "capabilities": ["main"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'"
+    }
+  }
+}

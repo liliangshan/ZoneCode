@@ -1,0 +1,18 @@
+/* The original site's button and navigation state stay intact at desktop width. */
+@media (max-width: 640px) {
+  .bar { flex-wrap: nowrap; }
+  button[aria-expanded=true] + nav {
+    position: fixed;
+    z-index: 1;
+    inset: 0 0 0 auto;
+    width: min(76vw, 288px);
+    padding: 16px 20px;
+    align-content: start;
+    gap: 16px;
+    background: #fff;
+    border-left: 1px solid #d9e2dc;
+    box-shadow: -8px 0 22px #1c302818, 0 0 0 100vw #1c302835;
+  }
+  #dismiss { justify-self: end; }
+  nav a { display: block; padding: 8px 0; border-bottom: 1px solid #d9e2dc; }
+}

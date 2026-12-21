@@ -1,0 +1,48 @@
+/* Keep the shared chat picker proportions, using desktop palette and dropdown layers. */
+.image-picker.desktop-image {
+  --vscode-widget-border: var(--rule); --vscode-foreground: var(--text);
+  --vscode-descriptionForeground: var(--quiet); --vscode-editorWidget-background: var(--surface);
+  --vscode-input-border: var(--rule); --vscode-input-background: var(--rail);
+  --vscode-input-foreground: var(--text); --vscode-input-placeholderForeground: var(--muted);
+  --vscode-button-background: #21779c; --vscode-button-hoverBackground: #166889;
+  --vscode-focusBorder: var(--vscode-button-background); --vscode-button-border: var(--rule);
+  --vscode-toolbar-hoverBackground: var(--hover); --vscode-editor-background: var(--rail);
+  --vscode-textLink-foreground: var(--focus); --vscode-editor-font-family: ui-monospace, monospace;
+  --vscode-font-family: inherit;
+  width: min(520px, calc(100vw - 32px)); max-height: min(860px, calc(100dvh - 32px));
+  font: inherit; line-height: 1.5; overflow-wrap: anywhere;
+}
+:root[data-theme=dark] .desktop-image {
+  --vscode-input-background: var(--rail); --vscode-descriptionForeground: var(--muted);
+  --vscode-focusBorder: #51b2da; --vscode-textLink-foreground: #79caed;
+}
+.desktop-image .image-picker__form { max-height: min(858px, calc(100dvh - 34px)); }
+.desktop-image .image-picker__body { overscroll-behavior: contain; }
+.desktop-image .image-plain { min-width: 0; border: 0; margin: 0; padding: 0; }
+.desktop-image .image-picker__body > .image-picker__summary { font-family: inherit; margin-bottom: 8px; }
+.desktop-image .image-picker__fields .dropdown { gap: 7px; font-size: 12px; }
+.desktop-image .image-picker__fields .dropdown-trigger { min-height: 36px; background: var(--vscode-input-background); border-radius: 6px; }
+.desktop-image .image-picker__field textarea { font: inherit; padding: 8px 10px; background: var(--vscode-input-background); color: inherit; border: 1px solid var(--rule); border-radius: 6px; min-width: 0; width: 100%; resize: vertical; }
+.desktop-image .image-picker__formats { row-gap: 11px; }
+.desktop-image .image-picker__formats legend { margin: 0; padding: 0 4px; }
+.desktop-image .image-picker__toggle { width: fit-content; }
+.desktop-image .image-picker__source-option input { inset: 50% auto auto 50%; }
+.desktop-image .image-picker__hint { line-height: 1.55; }
+.desktop-image .image-picker__note code { background: var(--hover); border-radius: 4px; padding: 2px 4px; }
+.desktop-image .image-picker__feedback[role=alert] { color: #af3028; }
+:root[data-theme=dark] .desktop-image .image-picker__feedback[role=alert] { color: #ff9f98; }
+.desktop-image .image-picker__tasks[open] summary { margin-bottom: 9px; }
+.desktop-image .image-picker__footer, .desktop-image .image-picker__actions { flex-wrap: wrap; }
+.desktop-image .image-picker__actions { margin-left: auto; }
+.desktop-image .image-picker__button--primary:hover:not(:disabled) { color: white; background: var(--vscode-button-hoverBackground); }
+.panel-dialog.image-preview { width: min(800px, calc(100vw - 32px)); padding: 14px; overflow: auto; }
+.image-preview img { display: block; max-height: calc(100dvh - 116px); max-width: 100%; margin: 10px auto 0; object-fit: contain; }
+.image-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: 12px/1.6 ui-monospace, monospace; }
+@media (max-width: 460px) {
+  .desktop-image .image-picker__header { padding: 14px 14px 12px; }
+  .desktop-image .image-picker__body { padding: 0 14px 12px; }
+  .desktop-image .image-picker__footer { padding: 10px 14px; gap: 6px; }
+  .desktop-image .image-picker__button { padding: 5px 8px; }
+  .desktop-image .image-picker__formats { column-gap: 7px; padding-inline: 9px; }
+  .desktop-image .image-picker__toggle { gap: 6px; }
+}

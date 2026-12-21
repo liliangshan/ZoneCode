@@ -1,0 +1,19 @@
+.cloud-settings, .cloud-dialog { overflow-wrap: anywhere; }
+.cloud-settings > .settings-card + h3 { margin-top: 24px; }
+.cloud-dialog .model-fields .dropdown-trigger { min-height: 34px; height: 34px; }
+.cloud-dialog .model-fields input { min-height: 34px; }
+.cloud-settings .cloud-row > div:first-child { flex: 1 1 200px; }
+.cloud-settings .cloud-row .settings-actions { margin-inline-start: auto; }
+.cloud-settings .preference-row .dropdown { width: 100%; min-width: 0; }
+.cloud-settings .settings-card:has(.dropdown) { overflow: visible; }
+.cloud-dialog fieldset { min-width: 0; border: 0; padding: 0; margin: 0; align-items: end; }
+.cloud-dialog .cloud-notes { display: grid; gap: 6px; }
+.cloud-dialog .cloud-notes p { margin: 0; line-height: 1.5; }
+.cloud-dialog .provider-form .dropdown { min-width: 0; }
+.cloud-dialog .provider-form .model-fields > label { display: grid; align-content: end; }
+.cloud-dialog .provider-form input { width: 100%; min-width: 0; }
+.cloud-settings .preference-row strong { min-width: 0; }
+@media (max-width: 440px) {
+  .cloud-dialog [data-probe] { order: -1; flex-basis: 100%; }
+  .cloud-settings .settings-actions button { max-width: 100%; }
+}

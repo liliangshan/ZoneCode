@@ -1,0 +1,239 @@
+/* One local palette for the original renderer, its popups and all embedded controls. */
+:root {
+  color-scheme: dark;
+  --vscode-editor-background: #191a1c;
+  --vscode-sideBar-background: var(--vscode-editor-background);
+  --vscode-foreground: #e2e2e2;
+  --vscode-descriptionForeground: #acaeb3;
+  --vscode-disabledForeground: #95999e;
+  --vscode-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --vscode-editor-font-family: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+  --vscode-font-size: 13px;
+  --vscode-chat-font-size: var(--vscode-font-size);
+  --vscode-focusBorder: #69badf;
+  --vscode-button-background: #246482;
+  --vscode-button-foreground: #fff;
+  --vscode-button-hoverBackground: #297699;
+  --vscode-input-background: #202123;
+  --vscode-editorWidget-background: #262729;
+  --vscode-widget-border: #37383a;
+  --vscode-panel-border: var(--vscode-widget-border);
+  --vscode-widget-shadow: #0005;
+  --vscode-list-hoverBackground: #ffffff10;
+  --vscode-list-activeSelectionBackground: #ffffff1f;
+  --vscode-textLink-foreground: #69badf;
+  --vscode-textLink-activeForeground: #9edcff;
+  --vscode-editorInfo-foreground: #69badf;
+  --vscode-editorWarning-foreground: #ffcc66;
+  --vscode-editorError-foreground: #ff827d;
+  --vscode-testing-iconPassed: #81ca91;
+  --vscode-diffEditor-insertedLineBackground: #80ca7929;
+  --vscode-diffEditor-removedLineBackground: #ee646629;
+  --vscode-scrollbarSlider-background: #8886;
+  --vscode-scrollbarSlider-hoverBackground: #888a;
+  --vscode-textBlockQuote-background: #8080801f;
+  --vscode-textBlockQuote-border: transparent;
+  --vscode-contrastBorder: transparent;
+
+  --vscode-editor-foreground: var(--vscode-foreground);
+  --vscode-editorWidget-border: var(--vscode-widget-border);
+  --vscode-button-border: var(--vscode-widget-border);
+  --vscode-button-secondaryBackground: var(--vscode-editorWidget-background);
+  --vscode-button-secondaryForeground: var(--vscode-foreground);
+  --vscode-button-secondaryHoverBackground: var(--vscode-list-hoverBackground);
+  --vscode-button-secondaryBorder: var(--vscode-widget-border);
+  --vscode-input-border: var(--vscode-widget-border);
+  --vscode-input-foreground: var(--vscode-foreground);
+  --vscode-input-placeholderForeground: var(--vscode-disabledForeground);
+  --vscode-dropdown-background: var(--vscode-input-background);
+  --vscode-dropdown-foreground: var(--vscode-foreground);
+  --vscode-dropdown-border: var(--vscode-widget-border);
+  --vscode-menu-background: var(--vscode-editorWidget-background);
+  --vscode-menu-border: var(--vscode-widget-border);
+  --vscode-menu-foreground: var(--vscode-foreground);
+  --vscode-menu-selectionBackground: var(--vscode-list-activeSelectionBackground);
+  --vscode-menu-selectionForeground: var(--vscode-foreground);
+  --vscode-toolbar-hoverBackground: var(--vscode-list-hoverBackground);
+  --vscode-errorForeground: var(--vscode-editorError-foreground);
+  --vscode-testing-iconFailed: var(--vscode-editorError-foreground);
+  --vscode-progressBar-background: var(--vscode-editorInfo-foreground);
+  --vscode-notificationsInfoIcon-foreground: var(--vscode-editorInfo-foreground);
+  --vscode-notificationsWarningIcon-foreground: var(--vscode-editorWarning-foreground);
+  --vscode-diffEditor-insertedTextBorder: var(--vscode-testing-iconPassed);
+  --vscode-diffEditor-removedTextBorder: var(--vscode-editorError-foreground);
+  --vscode-textCodeBlock-background: var(--vscode-editor-background);
+  --vscode-textPreformat-foreground: var(--vscode-foreground);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --vscode-editor-background: #fff;
+  --vscode-foreground: #232529;
+  --vscode-descriptionForeground: #53585f;
+  --vscode-disabledForeground: #626870;
+  --vscode-list-hoverBackground: #e4e9ee;
+  --vscode-list-activeSelectionBackground: #d9e6f4;
+  --vscode-focusBorder: #246482;
+  --vscode-input-background: #f6f7f8;
+  --vscode-editorWidget-background: #f6f7f8;
+  --vscode-widget-border: #d6d9dc;
+  --vscode-widget-shadow: #15293e24;
+  --vscode-textLink-foreground: #185e91;
+  --vscode-textLink-activeForeground: #134975;
+  --vscode-editorInfo-foreground: #155e96;
+  --vscode-editorWarning-foreground: #825700;
+  --vscode-editorError-foreground: #ac292e;
+  --vscode-testing-iconPassed: #24743f;
+}
+/* Dialogs are siblings of the drop surface and never take up transcript space. */
+[data-chat-layers] { position: absolute; inset: 0; pointer-events: none; }
+[data-chat-layers] > * { pointer-events: auto; }
+[data-chat-view] [hidden] { display: none !important; }
+.attachment-toggle { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0; text-align: left; }
+.context-panel[data-collapsed='true'] .attachment-bar { display: none; }
+.attachment-toggle .context-panel__count { color: var(--lls-fg-muted); }
+.chat-input .attachment-pill { min-width: 0; max-width: min(260px, 100%); }
+.chat-input .attachment-pill__label { min-width: 0; }
+button.composer-remote-voice-hint { cursor: pointer; border-radius: 4px; }
+button.composer-remote-voice-hint:hover, .attachment-toggle:hover { color: var(--lls-fg); background: var(--lls-bg-hover); }
+.composer-toolbar__left > .composer-model-chip { max-width: 100%; }
+.composer-toolbar__left > [data-role=mcp-tools] { border-color: var(--lls-polish-line); }
+.composer-toolbar__left > [data-role=attach-selection] { color: var(--lls-info); }
+[data-chat-view][data-desktop] .chat-input { display: flex; flex-direction: column; max-height: calc(100cqh - 45px); }
+/* History shares the transcript, queue and attachment layout without exposing mutable controls. */
+[data-chat-view][data-history-mode]:not([data-cli-input]) :is([data-role=context-clear], .attachment-pill__remove),
+/* Account access is independent of model setup; do not expose unavailable editing or voice controls. */
+[data-chat-view][data-history-mode]:not([data-area-policy]) .composer-shortcut-bar > :not(.composer-remote-office-tools, [data-i18n=taskHistory]),
+[data-chat-view][data-history-mode]:not([data-area-policy]) .composer-remote-office-tools > :not([data-role=remote-office-open]),
+[data-chat-view][data-history-mode]:not([data-model-picker]) .composer-toolbar,
+[data-chat-view][data-history-mode=archived] .chat-input,
+[data-chat-view][data-history-mode=saved]:not([data-model-picker]) .composer-box:has(textarea:placeholder-shown),
+[data-chat-view][data-model-picker]:not([data-cli-input])[data-history-mode=saved] textarea[data-role=composer]:placeholder-shown,
+[data-chat-view][data-model-picker]:not([data-cli-input]) .composer-toolbar__right,
+[data-chat-view][data-model-picker] .model-picker__section--cache,
+[data-chat-view][data-model-picker]:not([data-area-policy]) .composer-toolbar__left > :not([data-role=composer-normal-chip], [data-role=composer-taskflow-chip]),
+[data-chat-view][data-area-policy]:not([data-cli-input]) [data-role=attach-file],
+[data-chat-view][data-area-policy] .composer-toolbar__left > :not([data-role=attach-file], [data-role=mcp-tools], [data-role=composer-image-chip], [data-role=composer-normal-chip], [data-role=composer-taskflow-chip], [data-role=permission-mode-select], [data-role=reasoning-effort-select]) { display: none; }
+[data-chat-view][data-area-policy] [data-role=area-policy-note] {
+  color: var(--lls-fg-muted); font-size: 12px; line-height: 1.5; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+}
+[data-chat-view][data-area-policy] [data-role=area-policy-note][data-unavailable] { color: var(--vscode-errorForeground); }
+[data-chat-view][data-area-policy] .model-picker__save:disabled {
+  cursor: not-allowed; opacity: .5; background: var(--lls-accent); filter: none;
+}
+/* Native questions and permissions share the chat modal; keep decisions visible in narrow panes. */
+[data-chat-view][data-area-policy] .ask-modal__footer { flex-wrap: wrap; }
+[data-chat-view][data-area-policy] .ask-modal__question { flex: none; min-width: 0; }
+[data-chat-view][data-area-policy] .ask-modal__question .ask-modal__custom-input { box-sizing: border-box; min-height: 52px; }
+[data-chat-view][data-area-policy] .ask-modal__chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+[data-chat-view][data-area-policy] .ask-modal__btn--cancel { background: transparent; color: var(--lls-fg-muted); border: 1px solid transparent; }
+[data-chat-view][data-area-policy] .ask-modal__btn--cancel:hover:not(:disabled) { color: var(--lls-fg); background: var(--lls-bg-hover); }
+@container chat (max-width: 400px) {
+  [data-chat-view][data-area-policy] .ask-modal__footer:has(.ask-modal__btn--cancel) { gap: 5px; }
+  [data-chat-view][data-area-policy] .ask-modal__footer:has(.ask-modal__btn--cancel) .ask-modal__btn { min-width: 0; padding-inline: 8px; }
+}
+[data-chat-view][data-area-policy] .ask-modal__btn { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+[data-chat-view][data-area-policy] .ask-modal__question-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-chat-view][data-area-policy] .ask-modal__footer [role=alert] { color: var(--vscode-errorForeground); flex-basis: 100%; overflow-wrap: anywhere; }
+[data-chat-view][data-desktop] .task-queue:not([hidden]) { min-height: 38px; }
+[data-chat-view][data-desktop] .context-panel:not(.context-panel--empty) { flex: none; }
+[data-chat-view][data-desktop] .attachment-bar { max-height: min(12cqh, 92px); }
+[data-chat-view][data-desktop] .attachment-toggle { font-size: inherit; }
+[data-chat-view][data-desktop] .chat-list { padding-block: 12px; }
+[data-chat-view][data-desktop] :is(.userMessage_07S1Yg, :is(.assistantMessage_07S1Yg,.task-answer,.task-process__body) > .markdownRoot_07S1Yg, textarea[data-role=composer]) {
+  font-family: var(--chat-body-font, var(--vscode-font-family));
+  font-size: var(--vscode-chat-font-size);
+}
+[data-chat-view][data-desktop] .chat-list [data-history-match] { outline: 1px solid var(--lls-border-strong); outline-offset: 4px; border-radius: 5px; }
+[data-chat-view][data-desktop] .composer-toolbar__left { row-gap: 2px; }
+[data-chat-view][data-desktop] .composer-shortcut-bar { column-gap: 7px; }
+[data-role=context-usage]:has(+ [data-role=token-meter-wrap]:not([hidden])) { display: none; }
+/* Keep the stop button and permission labels reachable with longer European translations. */
+[data-chat-view][data-desktop] .task-queue__bar { flex-wrap: nowrap; }
+[data-chat-view][data-desktop] .task-queue__bar > .task-queue__actions { flex: none; }
+[data-chat-view][data-desktop] .task-queue__toggle { min-width: 0; }
+[data-chat-view][data-desktop] .task-queue__title { overflow-wrap: anywhere; }
+[data-chat-view][data-desktop] .task-queue__reason { max-height: 6cqh; overflow-y: auto; }
+[data-chat-view][data-desktop] .composer-toolbar__left > :is(button, select) { min-width: 0; max-width: 100%; }
+[data-chat-view][data-desktop] .composer-model-chip__name { min-width: 0; }
+[data-chat-view][data-desktop] .composer-shortcut-bar { max-height: min(16cqh, 108px); overflow-y: auto; }
+[data-chat-view] .token-meter-popover[aria-hidden=true] { visibility: hidden; }
+/* An open usage popover must escape the scrollable shortcut strip. */
+[data-chat-view] .token-meter-wrap.is-popover-open .token-meter-popover {
+  position: fixed; left: var(--meter-x, 50%); bottom: var(--meter-bottom, 42px);
+  width: min(260px, calc(100cqw - 16px)); max-height: calc(100cqh - var(--meter-bottom, 42px) - 16px);
+  box-sizing: border-box; overflow-y: auto; overflow-wrap: anywhere;
+}
+[data-chat-view] .compaction-card-stats { flex-wrap: wrap; }
+[data-chat-view] .compaction-card-toggle { white-space: normal; overflow-wrap: anywhere; }
+@container chat (max-width: 445px) {
+  [data-chat-view][data-desktop] .task-queue__toggle { gap: 3px; padding-inline: 2px; }
+  [data-chat-view][data-desktop] .task-queue__bar { padding-inline: 5px; gap: 3px; }
+  [data-chat-view][data-desktop] .task-queue__bar .task-queue__actions { gap: 2px; }
+  [data-chat-view][data-desktop]:not([data-history-mode]) .task-queue__bar .task-queue__paused { display: none; }
+  [data-chat-view][data-desktop] .task-queue__bar .task-queue__count { white-space: normal; }
+  /* Review has two long actions. Give them their own line rather than stacking the title character by character. */
+  [data-chat-view][data-desktop] .task-queue__bar:has([data-queue-action=hold]) { flex-wrap: wrap; }
+  [data-chat-view][data-desktop] .task-queue__bar:has([data-queue-action=hold]) > .task-queue__actions { flex: 1 0 100%; min-width: 0; }
+  [data-chat-view][data-desktop] .task-queue__bar:has([data-queue-action=hold]) .task-queue__actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  [data-chat-view][data-desktop] .composer-toolbar__left { max-height: 24cqh; overflow-y: auto; }
+}
+@container chat (max-height: 500px) {
+  [data-chat-view][data-desktop] .chat-input:has(.task-queue:not([hidden])) .composer-toolbar__left { max-height: 56px; overflow-y: auto; }
+  [data-chat-view][data-desktop] .chat-input:has(.task-queue:not([hidden])) textarea[data-role=composer] { max-height: 42px; }
+  [data-chat-view][data-desktop] .chat-input:has(.task-queue:not([hidden])) .composer-shortcut-bar { max-height: 27px; overflow-y: auto; }
+  [data-chat-view][data-desktop] .context-panel__header { padding-block: 0; }
+  [data-chat-view][data-desktop] .attachment-bar { padding-block: 2px; max-height: 28px; }
+  [data-chat-view][data-desktop] .task-queue { min-height: 40px; max-height: 28cqh; }
+  [data-chat-view][data-desktop] .task-queue__bar { gap: 3px; padding: 3px 5px; }
+  [data-chat-view][data-desktop] .task-queue__reason:not([data-attachment-error],[data-auto-continue]) { display: none; }
+  [data-chat-view][data-desktop] .task-queue__reason:is([data-attachment-error],[data-auto-continue]) { flex: none; max-height: 2.8em; overflow-wrap: anywhere; }
+  [data-chat-view][data-desktop] .task-queue__actions { gap: 2px; }
+  [data-chat-view][data-desktop] .task-queue__toggle { gap: 3px; }
+}
+.chat-list { overflow-anchor: none; }
+.chat-input > .context-panel.context-panel--empty { display: none; }
+.composer-box textarea[data-role='composer'] { max-height: clamp(42px, 27cqh, 220px); }
+@container chat (max-height: 540px) {
+  .composer-box textarea[data-role='composer'] { max-height: 15cqh; }
+  .chat-input { padding-block: 6px; }
+  .composer-shortcut-bar { max-height: 56px; overflow-y: auto; }
+}
+@container chat (max-height: 440px) and (max-width: 480px) {
+  .composer-shortcut-bar { max-height: 26px; }
+  .composer-box textarea[data-role='composer'] { max-height: 12cqh; }
+  .composer-toolbar__left { max-height: 92px; overflow-y: auto; }
+}
+
+/* Keep both task lists independently scrollable above the same draft. */
+[data-chat-view][data-desktop] .claudeTodoPanel_07S1Yg { min-width: 0; }
+[data-chat-view][data-desktop] .claudeTodoList_07S1Yg { max-height: min(18cqh, 138px); }
+[data-chat-view][data-desktop] .claudeTodoItem_07S1Yg { flex-shrink: 0; min-width: 0; }
+[data-chat-view][data-desktop] .claudeTodoItemTitle_07S1Yg { white-space: normal; overflow-wrap: anywhere; }
+[data-chat-view][data-desktop] .chat-input:has(.claudeTodoPanel_07S1Yg) .taskFlowTodoList_07S1Yg { max-height: min(16cqh,128px); }
+[data-chat-view][data-desktop] :is(.claudeTodoHeader_07S1Yg,.taskFlowTodoHeader_07S1Yg):focus-visible { outline: 2px solid var(--lls-accent); outline-offset: -2px; }
+@media (forced-colors: active) {
+  [data-chat-view][data-desktop] .claudeTodoStatusDot_07S1Yg { color:CanvasText; border-color:CanvasText; }
+  [data-chat-view][data-desktop] .claudeTodoItem_07S1Yg--in_progress .claudeTodoStatusDot_07S1Yg { border-style:dashed; }
+}
+
+/* A workflow can add a third review action and longer titles without covering the draft. */
+[data-chat-view][data-area-policy] .task-queue__bar:has([data-queue-action=retry-step]),
+[data-chat-view][data-area-policy] .task-queue__bar:has([data-queue-action=retry-step]) .task-queue__actions { flex-wrap: wrap; max-width: 100%; }
+[data-chat-view][data-area-policy] .taskFlowTodoList_07S1Yg { max-height: min(20cqh, 146px); }
+[data-chat-view][data-area-policy] .taskFlowTodoItem_07S1Yg { flex-shrink: 0; }
+[data-chat-view][data-area-policy] .taskFlowTodoItemTitle_07S1Yg { white-space: normal; overflow-wrap: anywhere; }
+
+[data-chat-view][data-area-policy] [data-role=token-meter-threshold] {
+  font-size: 11px; line-height: 1.55; color: var(--lls-fg-muted); white-space: pre-line; margin-bottom: 8px;
+}
+[data-chat-view][data-area-policy] .task-restore { box-sizing: border-box; max-width: calc(100% - 24px); }
+[data-chat-view][data-area-policy] .task-restore__footer { flex-wrap: wrap; }
+[data-chat-view][data-area-policy] .task-restore__desc { overflow-wrap: anywhere; max-height: 30cqh; overflow-y: auto; }
+[data-chat-view][data-area-policy] .task-restore__btn:disabled { opacity: .5; cursor: not-allowed; }
+[data-chat-view][data-desktop] .cache-solution-dialog { overflow-wrap: anywhere; }
+/* Leave room for the value column even when a translated field name is one long word. */
+[data-chat-view][data-desktop] .toolBodyGrid_ZUQaOA { grid-template-columns: fit-content(44%) minmax(0, 1fr); }
+[data-chat-view][data-desktop] .toolBodyRowLabel_ZUQaOA { overflow-wrap: anywhere; }
+
+[data-chat-view] .token-meter-wrap.is-empty :is(.token-meter-popover__bar, .token-meter-popover__legend) { display:none; }
+[data-chat-view][data-area-policy] .token-meter-popover__action:disabled { cursor: not-allowed; }

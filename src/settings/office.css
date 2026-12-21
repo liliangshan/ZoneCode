@@ -1,0 +1,27 @@
+/* The account label can shrink independently of the fixed gear. Keep the full address outside the clipping span. */
+.sidebar-foot .office-account { position: relative; min-width: 0; }
+.office-email {
+  display: none; position: absolute; bottom: calc(100% + 5px); left: 0; width: max-content;
+  max-width: min(calc(var(--side) - 22px), calc(100vw - 62px)); white-space: normal; overflow-wrap: anywhere;
+  padding: 6px 9px; background: var(--surface); color: var(--text); font-size: .94em; line-height: 1.5;
+  border: 1px solid var(--rule); border-radius: 7px; box-shadow: 0 4px 14px var(--shadow); z-index: 2;
+}
+.office-account:is(:hover, :focus) .office-email { display: block; }
+.remote-office { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.panel-dialog .remote-office { --selected: var(--hover); }
+.office-summary { margin: 0; }
+.office-summary > div { display: grid; grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: 4px 12px; align-items: baseline; padding: 9px 0; }
+.office-summary > div + div, .office-local { border-top: 1px solid var(--rule); }
+.office-summary dt, .office-path, .remote-office p { color: var(--quiet); }
+.office-summary dd { margin: 0; text-align: end; }
+.office-summary .office-path { grid-column: 1/-1; text-align: start; font-size: .93em; }
+.office-local { padding-top: 10px; display: grid; gap: 6px; }
+.office-local strong { font-weight: 550; }
+.office-local > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.remote-office p { margin: 0; font-size: .94em; line-height: 1.6; }
+.remote-office [role=alert] { color: #b12d28; }
+:root[data-theme=dark] .remote-office [role=alert] { color: #ff9790; }
+.remote-office .provider-form { padding: 0; }
+.remote-office :is(input,select):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.remote-office .settings-actions:empty { display: none; }
+.remote-office .settings-actions button { max-width: 100%; overflow-wrap: anywhere; }

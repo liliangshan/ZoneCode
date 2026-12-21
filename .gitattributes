@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.zip binary
+*.exe binary
+THIRD_PARTY_NOTICES.txt text eol=lf linguist-generated=true

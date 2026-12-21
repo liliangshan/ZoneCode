@@ -1,0 +1,220 @@
+import { expect, test, type Page, type Locator } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+/** Enter through the real shell and wait for initialization instead of the intermediate frame. */
+async function openChat(page: Page, width = 1380, height = 840) {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.setViewportSize({ width, height });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/');
+  await page.locator('.welcome button').click();
+  await page.locator('dialog .dialog-row').first().click();
+  const frame = page.frameLocator('iframe');
+  const role = (name: string) => frame.locator(`[data-role=${name}]`);
+  const action = (name: string) => frame.locator(`[data-queue-action=${name}]`);
+  await expect(frame.locator('html')).toHaveAttribute('lang', 'zh-cn');
+  await expect(role('mcp-tools')).toHaveText('MCP 工具');
+  await expect(role('task-queue')).toBeHidden();
+  await expect(role('context-panel')).toBeHidden();
+  await expect(frame.locator('.chat-header,.session-panel,.top-ad,[data-role=remote-office-guide],[data-role=extension-settings]')).toHaveCount(0);
+  return { errors, frame, role, action, draft: role('composer'), queue: role('task-queue') };
+}
+
+/** Send a real File through a synthetic DOM clipboard event without using the system clipboard. */
+async function pasteImage(draft: Locator) {
+  await draft.evaluate(el => {
+    const data = new DataTransfer();
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    data.items.add(new File([bytes], '样图.png', { type: 'image/png' }));
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: data });
+    el.dispatchEvent(event);
+  });
+}
+
+/** Exercise the native browser file chooser callback with a disposable in-memory file. */
+async function pick(page: Page, trigger: Locator, name: string) {
+  const next = page.waitForEvent('filechooser');
+  await trigger.click();
+  await (await next).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('local file contents') });
+}
+
+test('composer: 320px IME, newline, Enter appends, explicit stop and queue edits', async ({ page }, info) => {
+  const { role, draft, queue, action, errors, frame } = await openChat(page, 320, 680);
+  await draft.fill('第一行');
+  await draft.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+    Object.defineProperty(enter, 'keyCode', { value: 229 });
+    el.dispatchEvent(enter);
+  });
+  await expect(draft).toHaveValue('第一行');
+  await expect(queue).toBeHidden();
+  await draft.press('Shift+Enter');
+  await draft.pressSequentially('line 2');
+  await expect(draft).toHaveValue('第一行\nline 2');
+  await role('send').click();
+  await expect(action('stop')).toBeInViewport({ ratio: 1 });
+  const running = queue.locator('[data-state=running]');
+  const id = await running.getAttribute('data-item-id');
+  const waiting = queue.locator('[data-state=waiting]');
+  await draft.fill('保留原文');
+  await draft.press('Enter');
+  await draft.press('Enter');
+  await expect(waiting).toHaveCount(1);
+  await expect(role('user')).toHaveCount(1);
+  await expect(running).toHaveAttribute('data-item-id', id!);
+  await expect(role('send')).toHaveAttribute('data-mode', 'send');
+  await draft.fill('独立的下一条草稿');
+  await action('begin').click();
+  await queue.locator('textarea').fill('取消这次修改');
+  await action('cancel').click();
+  await expect(waiting).toContainText('保留原文');
+  await action('begin').click();
+  await queue.locator('textarea').fill('保存后的第二项');
+  await action('save').click();
+  await expect(draft).toHaveValue('独立的下一条草稿');
+  await expect(waiting).toContainText('保存后的第二项');
+  await action('pause').click();
+  await expect(running).toHaveAttribute('data-item-id', id!);
+  await action('toggle').click();
+  await expect(queue.locator('ol')).toBeHidden();
+  await action('toggle').click();
+  await pasteImage(draft);
+  await page.setViewportSize({ width: 320, height: 420 });
+  await expect(role('send')).toBeInViewport({ ratio: 1 });
+  await expect(action('stop')).toBeInViewport({ ratio: 1 });
+  await expect(role('attachments')).toContainText('样图.png');
+  await expect(frame.locator('body')).toHaveJSProperty('scrollWidth', 320);
+  await action('stop').hover();
+  await page.screenshot({ path: info.outputPath('narrow.png') });
+  await action('stop').click();
+  await expect(role('assistant')).toContainText('已停止');
+  await expect(action('stop')).toHaveCount(0);
+  await expect(waiting).toContainText('保存后的第二项');
+  await action('pause').click();
+  await expect(running).toContainText('保存后的第二项');
+  await role('send').click();
+  await expect(waiting).toContainText('独立的下一条草稿');
+  await action('remove').click();
+  await action('stop').click();
+  await expect(queue).toBeHidden();
+  await expect(role('user')).toHaveCount(2);
+  expect(errors).toEqual([]);
+});
+
+test('composer: draft files, image, transcript selection, shortcuts and queue preview stay isolated', async ({ page }, info) => {
+  const { role, draft, frame, errors, queue, action } = await openChat(page);
+  const panel = role('context-panel');
+  const name = '项目说明与交互需求'.repeat(6) + '.md';
+  await draft.fill('保留草稿');
+  await role('mcp-tools').hover();
+  await role('mcp-tools').click();
+  await expect(page.getByRole('dialog')).toContainText('未连接工具');
+  await page.keyboard.press('Escape');
+  await role('voice-input').click();
+  await expect(role('chat-toast')).toContainText('未开启麦克风');
+  await role('subagents-toggle').click();
+  await role('auto-compact-toggle').click();
+  await expect(draft).toHaveValue('保留草稿');
+  await expect(role('user')).toHaveCount(0);
+  await draft.press('Enter');
+  await expect(role('user')).toHaveText('保留草稿');
+  await role('user').locator('.userMessage_07S1Yg').evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el.firstChild!);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges(); selection.addRange(range);
+  });
+  await role('attach-selection').click();
+  await expect(panel.locator('.attachment-pill')).toHaveAttribute('title', '保留草稿');
+  await pick(page, role('attach-file'), name);
+  await pasteImage(draft);
+  await expect(panel.locator('.attachment-pill')).toHaveCount(3);
+  await role('context-toggle').click();
+  await expect(role('attachments')).toBeHidden();
+  await page.locator('[data-area=parallel]').click();
+  await expect(role('messages')).toContainText('并行任务区');
+  await expect(panel).toBeHidden();
+  await page.locator('[data-area=main]').click();
+  await expect(role('context-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await role('context-toggle').click();
+  await expect(panel.locator('.attachment-pill')).toHaveCount(3);
+  await panel.locator('.attachment-pill__remove').first().click();
+  await expect(panel).not.toContainText('聊天选区');
+  await expect(panel.locator('.attachment-pill').first()).toHaveAttribute('title', name);
+  await draft.press('Enter');
+  await expect(panel).toBeHidden();
+  await expect(queue.locator('[data-state=waiting]')).toContainText('样图.png');
+  await action('preview').click();
+  await expect.poll(() => queue.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+  await action('preview').click();
+  await action('begin').click();
+  await action('remove-attachment').first().click();
+  await pick(page, action('pick'), '补充说明.txt');
+  await action('save').click();
+  await expect(queue).toContainText('补充说明.txt');
+  await expect(queue).not.toContainText(name);
+  await draft.fill('检查长文件名在窄窗中的显示');
+  await pick(page, role('attach-file'), name);
+  await role('mcp-tools').hover();
+  await page.screenshot({ path: info.outputPath('wide.png') });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await expect(frame.locator('body')).toHaveJSProperty('scrollWidth', 320);
+  await expect(panel.locator('.attachment-pill__remove')).toBeInViewport({ ratio: 1 });
+  await role('context-clear').click();
+  await expect(panel).toBeHidden();
+  await action('stop').click();
+  await expect(role('user').last()).toContainText('补充说明.txt');
+  await expect(role('user').last()).toContainText('样图.png');
+  await expect(draft).toHaveValue('检查长文件名在窄窗中的显示');
+  expect(errors).toEqual([]);
+});
+
+test('history: reset is scoped, pending tasks block it and Markdown contains no draft', async ({ page }, info) => {
+  const { draft, role, action, errors } = await openChat(page, 1110, 760);
+  const menu = page.getByRole('button', { name: '聊天菜单' });
+  const reset = page.getByRole('button', { name: '重置上下文' });
+  await draft.fill('仅主区记录');
+  await draft.press('Enter');
+  await menu.click(); await reset.click();
+  await expect(page.locator('.layout-notice')).toContainText('上下文未重置');
+  await action('stop').click();
+  await page.locator('[data-area=parallel]').click();
+  await expect(role('messages')).toContainText('并行任务区');
+  await draft.fill('仅并行区记录'); await draft.press('Enter'); await action('stop').click();
+  await page.locator('[data-area=main]').click();
+  await expect(role('user')).toHaveText('仅主区记录');
+  await draft.fill('不导出的本地草稿');
+  await menu.click(); await reset.click();
+  await expect(page.locator('.layout-notice')).toContainText('已重置');
+  await role('context-usage').click();
+  await expect(role('chat-toast')).toContainText('0 条');
+  await menu.click();
+  await page.getByRole('button', { name: '搜索记录' }).click();
+  const field = page.getByRole('textbox', { name: '搜索记录' });
+  await field.fill('并行区');
+  await expect(page.locator('.history-search output')).toHaveText('0/0');
+  await field.fill('主区');
+  await expect(role('user')).toHaveAttribute('data-history-match', 'true');
+  await field.press('Escape');
+  await expect(role('user')).not.toHaveAttribute('data-history-match');
+  await menu.click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 Markdown' }).click();
+  const path = info.outputPath('history.md');
+  await (await download).saveAs(path);
+  const text = await readFile(path, 'utf8');
+  expect(text).toContain('仅主区记录');
+  expect(text).not.toMatch(/并行区|本地草稿/);
+  await expect(draft).toHaveValue('不导出的本地草稿');
+  await page.locator('[data-area=parallel]').click();
+  await expect(role('user')).toHaveText('仅并行区记录');
+  await role('context-usage').click();
+  await expect(role('chat-toast')).toContainText('2 条');
+  expect(errors).toEqual([]);
+});
