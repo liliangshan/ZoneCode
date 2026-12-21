@@ -2,7 +2,11 @@
 //! Each mutation probe owns a separate synthetic, paused queue.
 use super::*;
 
+mod codes;
+
 const SAFE: u64 = 9_007_199_254_740_991;
+const CHANGED: &str = "QUEUE_TARGET_CHANGED";
+const STALE: &str = "QUEUE_CONFLICT";
 
 fn op(q: &Queue, i: usize, kind: &str) -> Value {
     let row = &q.items[i];
@@ -47,7 +51,7 @@ async fn z76_healthy_editor_and_mixed_queue_tail_keep_independent_rights() {
             let q = session(&l).queue().unwrap();
             assert!(snap["items"][0]["itemId"] != q.items[0]["itemId"]);
             for kind in ["begin", "remove"] {
-                assert_ne!(wire(&mut l, op(&q, 0, kind)).await["code"], "");
+                assert_eq!(wire(&mut l, op(&q, 0, kind)).await["code"], CHANGED);
                 assert!(unchanged(&l, &q, [0, 1, 0]));
             }
         }
@@ -62,7 +66,7 @@ async fn z76_healthy_editor_and_mixed_queue_tail_keep_independent_rights() {
                 let view = l.r.shared_read(&l.store, &other, None).unwrap();
                 assert_eq!(flags(&view["snapshot"]["items"][index]), [false; 3]);
                 let intent: Intent = serde_json::from_value(op(&q, index, kind)).unwrap();
-                assert!(l.r.shared_change(&l.store, &other, intent).is_err());
+                assert_eq!(l.r.shared_change(&l.store, &other, intent), Err(STALE));
                 assert!(unchanged(&l, &q, [0, 1, 0]));
             }
             assert_eq!(wire(&mut l, op(&q, index, kind)).await["code"], "");
@@ -182,6 +186,14 @@ async fn matrix(faults: &[&str], editing: bool, index: usize) {
             let reply = wire(&mut l, request).await;
             attempts += 1;
             actual[position] = reply["code"] == "";
+            if !actual[position] {
+                let expected = match fault {
+                    "missing" | "type" => "INVALID_REQUEST",
+                    "editing" => STALE,
+                    _ => CHANGED,
+                };
+                assert_eq!(reply["code"], expected, "{fault} {kind}");
+            }
             if actual[position] {
                 writes += 1;
                 assert_eq!(l.version(), q.version + 1);

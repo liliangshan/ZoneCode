@@ -10,7 +10,7 @@ fn submit(images: bool) -> Value {
     op
 }
 
-fn resources(l: &Lab) -> usize {
+pub(super) fn resources(l: &Lab) -> usize {
     let dir = l
         ._root
         .path()

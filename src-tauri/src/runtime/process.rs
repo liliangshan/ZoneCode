@@ -231,6 +231,17 @@ impl Process {
                     }
                     if value["type"] == "user" {
                         let Some(slot) = weak.upgrade() else { break };
+                        #[cfg(test)]
+                        {
+                            // Unlike write_gate, stop before any bytes of this user frame.
+                            let gate = locked(&slot).before_user_write.take();
+                            if let Some((entered, release)) = gate {
+                                let _ = entered.send(());
+                                if release.recv_timeout(Duration::from_secs(5)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
                         // Wait for the CLI's mode acknowledgement outside the slot lock.
                         // No prompt, file or attachment is sent under a stale permission.
                         match switch_before_send(&slot, generation, &value["uuid"], &mut stdin) {

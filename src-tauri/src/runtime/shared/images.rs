@@ -357,18 +357,11 @@ impl Runtimes {
                 ..
             } => {
                 access.check(&q)?;
-                let row = q
-                    .items
-                    .iter()
-                    .find(|row| {
-                        row["itemId"] == item_id.to_string() && row["revision"] == *item_revision
-                    })
-                    .ok_or(Error::StaleRevision)?;
-                if !access.owns(row)
-                    || row["sharedDesktop"] != false
-                    || row["state"] != "editing"
-                    || row["editorId"] != access.editor().to_string()
-                {
+                let (row, actions) =
+                    controls::action_row(access, area, &q, *item_id, *item_revision)?;
+                actions.save?;
+                // A desktop text grant never includes a mobile photo replacement.
+                if row["sharedDesktop"] != false {
                     return Err(Error::StaleRevision);
                 }
                 Ok(None)

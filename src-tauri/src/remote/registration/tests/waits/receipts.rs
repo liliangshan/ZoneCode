@@ -108,14 +108,53 @@ enum Gate {
     Duplicate,
     Pending,
     Settled { foreign: bool },
+    EditDuringTransfer(EditChange),
 }
 
-async fn request(l: &mut Lab, mut op: Value, gate: Gate) -> (Value, usize) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditChange {
+    OtherEditor,
+    Private,
+    Index,
+    Revision,
+}
+
+impl EditChange {
+    fn apply(self, q: &mut Queue) {
+        match self {
+            Self::OtherEditor => q.items[0]["editorId"] = json!(Uuid::new_v4()),
+            Self::Private => {
+                q.items[0].as_object_mut().unwrap().remove("sharedScope");
+            }
+            Self::Index => q.submissions[0]["sharedScope"] = json!(NEW),
+            Self::Revision => {
+                q.items[0]["revision"] = json!(3);
+                q.items[0]["state"] = json!("waiting");
+                q.items[0].as_object_mut().unwrap().remove("editorId");
+                q.version += 1;
+            }
+        }
+    }
+}
+
+async fn request(l: &mut Lab, op: Value, gate: Gate) -> (Value, usize) {
+    request_as(l, op, gate, None).await
+}
+
+async fn request_as(
+    l: &mut Lab,
+    mut op: Value,
+    gate: Gate,
+    viewer: Option<&str>,
+) -> (Value, usize) {
     let a = l.access();
     if op["op"] != "read" {
         op["queueId"] = json!(a.queue_id());
     }
-    let frame = l.frame("queue.request", op);
+    let mut frame = l.frame("queue.request", op);
+    if let Some(viewer) = viewer {
+        frame["browserId"] = json!(viewer);
+    }
     let bytes = serde_json::to_vec(&frame).unwrap();
     let mut gets = 0;
     let mut concurrent = None;
@@ -143,6 +182,13 @@ async fn request(l: &mut Lab, mut op: Value, gate: Gate) -> (Value, usize) {
                                 l.r.change_conversation(&l.store, &mut startup, a.target, None).unwrap();
                                 assert!(!l.r.matches_history_view(a.target));
                             }
+                            Gate::EditDuringTransfer(change) => {
+                                let s = l.store.session(l.target.project_id, Area::Main).unwrap();
+                                let mut q = s.request_queue().unwrap();
+                                change.apply(&mut q);
+                                replace_at(l._root.path(), l.target, &q);
+                                concurrent = Some((q.fingerprint().unwrap(), l.store.report_changes()));
+                            }
                             Gate::Settled { foreign } => {
                                 let fingerprint = settled::during_download(&l.r, &l.store, &a, l._root.path(), foreign).await;
                                 concurrent = Some((fingerprint, l.store.report_changes()));
@@ -169,7 +215,7 @@ async fn request(l: &mut Lab, mut op: Value, gate: Gate) -> (Value, usize) {
     }).await.expect("bounded local transfer");
     assert!(out["type"] == "queue.reply" && out["requestId"] == frame["requestId"]);
     assert_eq!(out.get("queue").is_some(), out["code"] == "");
-    if let Gate::Settled { .. } = gate {
+    if matches!(gate, Gate::Settled { .. } | Gate::EditDuringTransfer(_)) {
         let (before, wake) = concurrent.expect("missed download handoff");
         assert!(session(l).request_queue().unwrap().fingerprint().unwrap() == before);
         assert!(!wake.has_changed().unwrap());

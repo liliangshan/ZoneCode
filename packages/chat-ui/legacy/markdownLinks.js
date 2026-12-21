@@ -32,12 +32,23 @@
         const continuations = [];
         // A title can contain brackets or a tick. Do not take the opening
         // quote of another link's title as the end of this one.
-        function titleClose(at) {
+        function titleClose(at, from = at) {
             quotedTitle.lastIndex = at;
             const match = quotedTitle.exec(text);
             if (!match || match[0].includes('](')) return 0;
             titleEnd.lastIndex = quotedTitle.lastIndex;
-            return titleEnd.test(text) ? titleEnd.lastIndex : 0;
+            if (!titleEnd.test(text)) return 0;
+            const close = titleEnd.lastIndex;
+            // Start outside the file's own pair. A title may cross whole
+            // literals, but must not consume just the opener of another pair.
+            for (let i = from; i < close; i++) {
+                if (text[i] !== '`') continue;
+                codeSpan.lastIndex = i;
+                if (!codeSpan.test(text)) break;
+                if (codeSpan.lastIndex > close) return 0;
+                i = codeSpan.lastIndex - 1;
+            }
+            return close;
         }
         // A crossing target can quote a parenthesis, even with padding. If the
         // target ends before a separate span, leave that span's opener intact.
@@ -86,7 +97,7 @@
                             // Don't parse example-local delimiters. A quoted title
                             // can cross the tick only if its actual terminator follows.
                             if (example[2]) {
-                                const close = titleClose(i + 1 + body.lastIndexOf(example[2]));
+                                const close = titleClose(i + 1 + body.lastIndexOf(example[2]), end);
                                 if (close) {
                                     codeSpans?.set(i, close);
                                     i = close - 1;
@@ -112,7 +123,7 @@
             }
             const open = parens.at(-1);
             const quote = (ch === '"' || ch === "'") && /[ \t]/.test(text[i - 1]);
-            if ((ch === ')' || quote) && continuations.at(-1)?.depth === parens.length) {
+            if (!span && (ch === ')' || quote) && continuations.at(-1)?.depth === parens.length) {
                 const close = quote ? titleClose(i) : i + 1;
                 if (close) {
                     codeSpans?.set(continuations.at(-1).start, close);

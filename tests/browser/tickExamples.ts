@@ -83,6 +83,48 @@ export async function checkExamples(root: Locator, phase: string) {
   expect.soft(inside).toBe(0);
 }
 
+const outside = 'https://outside.invalid/end';
+const middle = 'https://middle.invalid/m';
+const boundaries = [
+  `${file} \`[) https://inside.invalid/one\``,
+  '`[a](docs/a.md "open` `") https://inside.invalid/two`',
+  `${file} prose ${middle} more )`, // Ambiguous: observe the middle URL, don't prescribe a distance cutoff.
+  `${file} "open \`") https://inside.invalid/three\``,
+  'literal `[a](docs/a.md "open` `foo` `") https://inside.invalid/seven`',
+  'literal `[a](docs/a.md "open` `foo` https://inside.invalid/title")',
+  `${file} "open \`foo\` https://inside.invalid/continued")`,
+].map(row => `${row} ${outside}`);
+export const boundaryText = boundaries.join('\n');
+
+export async function checkLiteralBoundaries(root: Locator, phase: string) {
+  const counts = await root.evaluate(el => {
+    const lines = [{inside:0, outside:0, middle:0}];
+    for (const node of el.childNodes) {
+      if (node.nodeName === 'BR') lines.push({inside:0, outside:0, middle:0});
+      if (node.nodeName !== 'A') continue;
+      const host = (node as HTMLAnchorElement).hostname, line = lines.at(-1)!;
+      if (host === 'inside.invalid') line.inside++;
+      if (host === 'outside.invalid') line.outside++;
+      if (host === 'middle.invalid') line.middle++;
+    }
+    return lines;
+  });
+  const targets = boundaries.map((_, i) => i === 2 && counts[i]?.middle ? [middle, outside] : [outside]);
+  const report = await userReport(root, boundaries, targets, phase);
+  const metrics = await root.evaluate(el => {
+    const doc = el.ownerDocument;
+    return Math.max(...[doc.documentElement, doc.querySelector('[data-chat-view]')!, el].map(n => n.scrollWidth - n.clientWidth));
+  });
+  console.log('S2:'+JSON.stringify({phase, counts, overflow:metrics, ...report}));
+  expect(metrics).toBeLessThanOrEqual(1);
+  const links = root.locator(`a[href="${outside}"]`);
+  await links.last().focus();
+  await links.last().hover();
+  await expect(links.last()).toBeFocused();
+  await expect(links.last()).toHaveCSS('text-decoration-line','underline');
+  await links.last().press('Enter');
+}
+
 // Check the public scanner's original offsets separately from the renderer. In
 // this fixture only the one known relative path qualifies for the exception.
 export async function exampleOffsets(frame: FrameLocator) {

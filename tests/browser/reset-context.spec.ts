@@ -6,7 +6,7 @@ const notices = {
   committed: '上下文已重置，新实例尚未就绪。请重试启动。', uncertain: '上下文保存结果待核对，请重新读取本区记录。',
   unknown: '上下文重置未确认，请核对本区状态。', success: '已重置当前区域的上下文，历史记录仍可查看。',
 } as const;
-type Outcome = keyof typeof notices | 'wrongQueue' | 'wrongContext' | 'malformed' | 'wrongArea' | 'uncertainReady' | 'lostAfterCommit' | 'foreignLabel';
+type Outcome = 0 | 8 | 9 | keyof typeof notices | 'wrongQueue' | 'wrongContext' | 'malformed' | 'wrongArea' | 'uncertainReady' | 'lostAfterCommit' | 'foreignLabel';
 const attachment = 'review-'.repeat(15) + 'note.txt';
 const draft = 'first line\nsecond line';
 
@@ -28,7 +28,7 @@ async function desktop(page: Page, language: Language = 'zh-cn') {
     const messages = [{id:`image-result-${taskId}`,role:'user',createdAt:1,segments:[{id:'body',kind:'text',text:'historical image'}],
       imageResult:{scope,taskId,model:'local',size:'512x512',status:'succeeded',images:files}},
       {id:'history',role:'assistant',createdAt:2,segments:[{id:'body',kind:'text',text:'history https://example.com/'+ 'x'.repeat(164)+'\n```ts\n'+ 'let a = 1; '.repeat(54)+'\n```'}]}];
-    const counts = {reset:0,retry:0,writes:0,read:0,polls:0,opens:[] as number[],tasks:[] as number[],targets:[] as number[]};
+    const counts = {reset:0,retry:0,writes:0,read:0,polls:0,opens:[] as number[],tasks:[] as number[],targets:[] as number[],replies:[] as number[]};
     const gate = {counts, outcome:'success' as Outcome, hold:false, release:()=>{}, holdRetry:false, releaseRetry:()=>{},
       ready(){ Object.assign(main,{status:'idle',executionReady:true,failure:null,pid:515}); },
       later(){ Object.assign(main,{generation:17,contextGeneration:10}); this.ready(); }};
@@ -51,6 +51,9 @@ async function desktop(page: Page, language: Language = 'zh-cn') {
           if(t.projectId!==projectId || t.chatArea!=='main' || t.queueId!==main.conversationId || t.generation!==main.generation || args.version!==3) throw 'invalid';
           const o=gate.outcome, result={...main,generation:main.generation+2,contextGeneration:main.contextGeneration+1,status:'starting',executionReady:false};
           if(gate.hold) await new Promise<void>(resolve=>{gate.release=resolve;});
+          // Malformed receipts change only the wire generation, never the authoritative poll.
+          if(typeof o==='number') {counts.replies.push(o); return {...result,generation:o};}
+          if(o==='success') counts.replies.push(result.generation);
           if(o==='busy' || o==='rejected') throw notices[o];
           if(o==='unknown') throw 'opaque IPC error';
           if(o==='foreignLabel') throw notices.success;
@@ -90,7 +93,7 @@ async function desktop(page: Page, language: Language = 'zh-cn') {
   const notice=page.locator('.layout-notice [role=status]'), trigger=page.locator('.history-actions > button');
   const menu=page.locator('.history-menu'), retry=page.locator('.area-row .retry');
   const t=translator(language);
-  const counts=()=>page.evaluate(()=>Reflect.get(window,'resetTest').counts as {reset:number;retry:number;read:number;polls:number;opens:number[];tasks:number[];targets:number[];writes:number});
+  const counts=()=>page.evaluate(()=>Reflect.get(window,'resetTest').counts as {reset:number;retry:number;read:number;polls:number;opens:number[];tasks:number[];targets:number[];replies:number[];writes:number});
   const call=(action:'release'|'ready'|'later'|'releaseRetry')=>page.evaluate(key=>Reflect.get(window,'resetTest')[key](),action);
   const label=(name:keyof typeof notices)=>t(notices[name]);
   const resetButton=menu.getByRole('button',{name:t('重置上下文'),exact:true});
@@ -276,4 +279,61 @@ for(const language of Object.keys(languages) as Language[]) test(`Z72 layout men
     expect(overflow).toBeLessThanOrEqual(1); expect(normal).toEqual(status); expect(menu.slice(1,7)).toEqual(adjacent.slice(1,7));
   }
   expect(await d.counts()).toMatchObject({reset:8,retry:4,writes:0});
+});
+
+// Same request, same wire result. Only the poll order differs. The early
+// return for 0/8 currently leaves the normal CLI notice rather than 'unknown'.
+for (const reply of [0,8,9,11] as const) for (const pollFirst of [false,true]) {
+  test(`S-3 reset reply ${reply} with ${pollFirst?'newer':'original'} runtime`,async({page})=>{
+    const d=await desktop(page), initial=await d.counts();
+    const normal=await d.notice.textContent();
+    expect(normal).toContain('CLI');
+    await d.reset(reply===11?'success':reply,true);
+    expect(await d.counts()).toMatchObject({reset:1,targets:[9],replies:[]});
+    if(pollFirst) {
+      await d.call('later');
+      await expect.poll(async()=>(await d.counts()).read).toBeGreaterThan(initial.read);
+      expect(await d.picker()).toBe(10);
+    }
+    const before=await d.counts();
+    // Reopen before release: the export item becomes enabled in finally,
+    // so an unchanged notice cannot pass while the promise is still pending.
+    await d.trigger.press('Enter');
+    const download=d.menu.getByRole('button',{name:d.t('导出 Markdown')});
+    await expect(download).toBeDisabled();await expect(d.resetButton).toBeDisabled();
+    await d.call('release');await expect(download).toBeEnabled();
+    await page.keyboard.press('Escape');await expect(d.trigger).toBeFocused();
+    const accept=!pollFirst && reply===11;
+    const expected=accept?'success':!pollFirst && reply===9?'unknown':'normal';
+    const status=expected==='normal'?normal!:d.label(expected);
+    await expect(d.notice).toHaveText(status);await expect(d.notice).toHaveAttribute('title',status);
+    if(accept) {
+      await expect(d.send).toBeDisabled();await d.call('ready');
+    }
+    await expect(d.send).toBeEnabled();await expect(d.retry).toHaveCount(0);
+    const context=await d.picker();expect(context).toBe(pollFirst?10:accept?8:7);
+    await d.retained();await expect(d.notice).toHaveText(status);
+    const after=await d.counts();
+    if(!accept) expect(after.read).toBe(before.read);
+    expect(after).toMatchObject({reset:1,targets:[9],replies:[reply],retry:0,writes:0});
+    console.log('S3:'+JSON.stringify({reply,pollFirst,context,notice:expected,reset:after.reset,retry:after.retry,writes:after.writes}));
+  });
+}
+
+test('S-3 low reset reply after an area switch cannot change the peer or replay on return',async({page})=>{
+  const d=await desktop(page);
+  await d.reset(8,true);expect(await d.counts()).toMatchObject({reset:1,targets:[9],replies:[]});
+  await page.locator('[data-area=parallel]').click();
+  await expect(page.locator('.chat-mount')).toHaveAttribute('data-target',/:parallel$/);
+  await expect(d.chat.locator('[data-cli-input]')).toBeVisible();await expect(d.input).toHaveValue('');
+  await d.input.fill('peer draft');await expect(d.send).toBeEnabled();
+  const peer=await d.notice.textContent();expect(peer).toContain('CLI');
+  await d.call('release');await expect.poll(async()=>(await d.counts()).replies).toEqual([8]);
+  await expect(d.input).toBeFocused();expect(await d.picker()).toBe(8);
+  await expect(d.notice).toHaveText(peer!);await expect(d.input).toHaveValue('peer draft');
+  await expect(d.chat.locator('[data-id=history],.attachment-pill')).toHaveCount(0);
+  await expect(d.send).toBeEnabled();await expect(d.retry).toHaveCount(0);
+  await page.locator('[data-area=main]').click();await d.retained();
+  expect(await d.picker()).toBe(7);await expect(d.notice).toContainText('CLI');
+  expect(await d.counts()).toMatchObject({reset:1,targets:[9],replies:[8],retry:0,writes:0});
 });

@@ -25,34 +25,73 @@ impl Logical {
     }
 }
 
-/// Row edits do not require whole-queue control. A valid shared tail may sit
-/// behind a private head. A lease authorizes only its original editor.
-#[derive(Default)]
+/// Row edits do not require whole-queue control. Keep each denial reason for
+/// the writer; the snapshot projects only whether the operation is allowed.
 pub(super) struct RowActions {
-    pub begin: bool,
-    pub remove: bool,
-    pub editing: bool,
-    pub save: bool,
+    pub begin: Result<()>,
+    pub remove: Result<()>,
+    pub cancel: Result<()>,
+    pub save: Result<()>,
 }
 
-pub(super) fn row_actions(access: &Access, q: &Queue, row: &Value) -> RowActions {
-    let mut actions = RowActions::default();
-    if !row["revision"]
-        .as_u64()
-        .is_some_and(|n| (1..SAFE).contains(&n))
-        || !matches!(row["state"].as_str(), Some("waiting" | "editing"))
-        || !access.owns(row)
-    {
-        return actions;
+impl RowActions {
+    fn denied(reason: Error) -> Self {
+        Self {
+            begin: Err(reason),
+            remove: Err(reason),
+            cancel: Err(reason),
+            save: Err(reason),
+        }
     }
-    // Reuse the unique binding, head, phase, execution and result checks.
-    // Do not derive a grant from a displayed revision or position alone.
+}
+
+/// A stale item/revision pair is a conflict, even if a later revision is
+/// private. Only classify ownership and evidence on an exact match.
+pub(super) fn action_row<'a>(
+    access: &Access,
+    area: &Instance,
+    q: &'a Queue,
+    item: Uuid,
+    revision: u64,
+) -> Result<(&'a Value, RowActions)> {
+    let id = item.to_string();
+    let row = q
+        .items
+        .iter()
+        .find(|row| row["itemId"] == id && row["revision"] == revision)
+        .ok_or(Error::StaleRevision)?;
+    Ok((row, row_actions(access, area, q, row)))
+}
+
+pub(super) fn row_actions(access: &Access, area: &Instance, q: &Queue, row: &Value) -> RowActions {
+    let invalid = RowActions::denied(Error::InvalidReference);
+    if !access.owns(row)
+        || !row["revision"]
+            .as_u64()
+            .is_some_and(|n| (1..SAFE).contains(&n))
+    {
+        return invalid;
+    }
     let binding = access.binding();
     let Ok(receipt) = binding.row_receipt(q, row) else {
-        return actions;
+        return invalid;
     };
-    if submission::disposition(q, &receipt) != Ok("waiting") {
-        return actions;
+    // A state label alone does not prove that a competing writer won. Verify
+    // the unique submission, physical claim, phase and result first.
+    let mut actions = RowActions::denied(Error::StaleRevision);
+    match submission::disposition(q, &receipt) {
+        Ok("active") => {
+            // A legitimate claim conflicts even before its first user write.
+            // A rebound execution or contradictory report is not that claim.
+            if receipt.execution.is_some_and(|owner| {
+                area.owns_turn(owner) && binding.check_reports(q, &row["itemId"], owner).is_ok()
+            }) {
+                return actions;
+            }
+            return invalid;
+        }
+        Ok("waiting") => (),
+        _ => return invalid,
     }
     let caption = row["text"].as_str().is_some_and(|text| {
         images::caption(
@@ -60,12 +99,18 @@ pub(super) fn row_actions(access: &Access, q: &Queue, row: &Value) -> RowActions
             row["attachments"].as_array().is_some_and(|a| !a.is_empty()),
         )
     });
+    // A caption cannot grant an edit, but it need not be displayed to
+    // remove a waiting item or release the caller's own edit lock.
     if row["state"] == "waiting" {
-        actions.begin = caption;
-        actions.remove = row["taskFlow"] != true;
+        actions.begin = caption.then_some(()).ok_or(Error::InvalidReference);
+        actions.remove = (row["taskFlow"] != true)
+            .then_some(())
+            .ok_or(Error::InvalidReference);
     } else if row["editorId"] == access.editor().to_string() {
-        actions.editing = true;
-        actions.save = caption;
+        actions.cancel = Ok(());
+        actions.save = caption.then_some(()).ok_or(Error::InvalidReference);
+    } else if !Uuid::deserialize(&row["editorId"]).is_ok_and(|id| !id.is_nil()) {
+        return invalid;
     }
     actions
 }

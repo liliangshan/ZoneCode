@@ -175,6 +175,11 @@ struct Instance {
     #[cfg(all(test, target_os = "macos"))]
     read_gate: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
     #[cfg(test)]
+    before_user_write: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
+    #[cfg(test)]
     write_gate: Option<std::sync::mpsc::Receiver<()>>,
     #[cfg(test)]
     cut: Option<tests::checkpoints::Cut>,
@@ -242,6 +247,8 @@ impl Instance {
             exit_seen: None,
             #[cfg(all(test, target_os = "macos"))]
             read_gate: None,
+            #[cfg(test)]
+            before_user_write: None,
             #[cfg(test)]
             write_gate: None,
             #[cfg(test)]

@@ -3,7 +3,7 @@ import { languages } from '../../src/i18n/index.ts';
 import { desktop } from './executionDesktop';
 import { riverPng } from './riverPng';
 import { linkLayout, linkSample } from './inlineLinks';
-import {checkExampleDraft,checkExamples,checkProse,complete,copyExample,exampleOffsets,exampleRows,exampleSegments,exampleUser,partial,selectExample} from './tickExamples';
+import {boundaryText,checkLiteralBoundaries,checkExampleDraft,checkExamples,checkProse,complete,copyExample,exampleOffsets,exampleRows,exampleSegments,exampleUser,partial,selectExample} from './tickExamples';
 import {address,expectedMarks,expectedUser,layoutSegments,layoutUser,literalRows,longLine,markdownCases,
   markdownReport,punctuationRows,scanReport,tickLayout,userReport,userRows} from './tickLinks';
 
@@ -973,6 +973,15 @@ for(const language of Object.keys(languages))test(`Z68 desktop tick layout ${lan
 test('Z70 long line keeps example targets local with repeated title-like text',async({page,baseURL})=>{
   const {chat,actions,isolated}=await setup(page,baseURL!);
   await longLine(chat,true);expect(await actions()).toEqual(noActions);await isolated([]);
+});
+
+test('S-2 desktop file continuations cannot end inside another literal',async({page,baseURL})=>{
+  const {chat,history,actions,isolated}=await setup(page,baseURL!);
+  await history([{id:'body',kind:'text',text:'sample'}],boundaryText);
+  await page.setViewportSize({width:320,height:1080});
+  await expect.poll(()=>chat.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(320);
+  await checkLiteralBoundaries(chat.locator('[data-role=user] .userMessage_07S1Yg'),'desktop');
+  expect(await actions()).toEqual({...noActions,links:1});await isolated([]);
 });
 
 test('Z70 desktop file examples consume a single closing tick at the original offsets',async({page,baseURL})=>{

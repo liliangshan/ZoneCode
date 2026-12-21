@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { riverPng } from './riverPng';
 import { linkLayout, linkSample } from './inlineLinks';
 import {address,layoutSegments,layoutUser,tickLayout,userReport,userRows,expectedUser,literalRows} from './tickLinks';
-import {checkExampleDraft,checkExamples,checkProse,complete,copyExample,exampleRows,exampleSegments,exampleUser,partial,selectExample} from './tickExamples';
+import {boundaryText,checkLiteralBoundaries,checkExampleDraft,checkExamples,checkProse,complete,copyExample,exampleRows,exampleSegments,exampleUser,partial,selectExample} from './tickExamples';
 import { composerLayout, localeControls } from './composerLocale.mjs';
 
 test.use({ serviceWorkers: 'block', screenshot: 'off' });
@@ -986,6 +986,15 @@ async function examplePort(page,baseURL) {
       expect(errors).toEqual([]);expect(blocked()).toBe(0);
     }};
 }
+
+test('S-2 non-queue file continuations cannot end inside another literal',async({page,baseURL})=>{
+  const {frame,receive,verify}=await examplePort(page,baseURL);
+  await receive({type:'message/append',message:{id:'user',role:'user',text:boundaryText,segments:[]}});
+  await page.evaluate(()=>{document.querySelector('main').style.width='320px';});
+  await expect.poll(()=>frame.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(320);
+  await checkLiteralBoundaries(frame.locator('[data-id=user] .userMessage_07S1Yg'),'legacy');
+  await verify(1);
+});
 
 test('Z70 non-queue plain examples on append, history and edit cancellation',async({page,baseURL})=>{
   const {frame,receive,verify}=await examplePort(page,baseURL);

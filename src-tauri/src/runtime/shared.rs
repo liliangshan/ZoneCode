@@ -671,14 +671,14 @@ fn snapshot(
         });
         if access.owns(item) {
             let desktop = item["sharedDesktop"] == true;
-            let actions = controls::row_actions(access, q, item);
+            let actions = controls::row_actions(access, area, q, item);
             out["itemId"] = item["itemId"].clone();
             out["revision"] = item["revision"].clone();
             out["manageable"] = json!(true);
             out["owned"] = json!(!desktop);
-            out["canEdit"] = json!(actions.begin);
-            out["editableHere"] = json!(actions.begin || actions.editing);
-            out["canRemove"] = json!(actions.remove);
+            out["canEdit"] = json!(actions.begin.is_ok());
+            out["editableHere"] = json!(actions.begin.is_ok() || actions.cancel.is_ok());
+            out["canRemove"] = json!(actions.remove.is_ok());
             if desktop {
                 out["desktop"] = json!(true);
                 out["hasLocalAttachments"] = json!(false);
@@ -962,24 +962,11 @@ impl Runtimes {
                 | Cancel { item_id, item_revision }
                 | Remove { item_id, item_revision }
                 | Save { item_id, item_revision, .. } => {
-                    let row = q.items.iter().find(|row| {
-                        row["itemId"] == item_id.to_string() && row["revision"] == item_revision
-                    }).ok_or(Error::StaleRevision)?;
-                    let actions = controls::row_actions(access, &q, row);
-                    let allowed = match op {
-                        Begin { .. } => actions.begin,
-                        Remove { .. } => actions.remove,
-                        Save { .. } => actions.save,
-                        Cancel { .. } => actions.editing,
-                        _ => false,
-                    };
-                    if !allowed {
-                        return Err(Error::InvalidReference);
-                    }
+                    let (row, actions) = controls::action_row(access, area, &q, item_id, item_revision)?;
                     let revision = item_revision;
-                    reply["itemRevision"] = json!(revision + 1);
-                    match op {
+                    let action = match op {
                         Begin { .. } => {
+                            actions.begin?;
                             let files = images::authorized(row)?;
                             let text = row["text"].as_str().filter(|s| images::caption(s, !files.is_empty()))
                                 .ok_or(Error::InvalidReference)?;
@@ -989,6 +976,7 @@ impl Runtimes {
                             QueueAction::Begin { item_id, revision, editor_id }
                         }
                         Save { prompt, .. } => {
+                            actions.save?;
                             if command(&prompt).is_some() {
                                 failure = "QUEUE_COMMAND_UNSUPPORTED";
                                 return Err(Error::StaleRevision);
@@ -997,9 +985,18 @@ impl Runtimes {
                             replacement = Some((item_id, hashes));
                             QueueAction::Save { item_id, revision, editor_id, text: prompt, attachments }
                         }
-                        Cancel { .. } => QueueAction::Cancel { item_id, revision, editor_id },
-                        _ => QueueAction::Remove { item_id, revision },
-                    }
+                        Cancel { .. } => {
+                            actions.cancel?;
+                            QueueAction::Cancel { item_id, revision, editor_id }
+                        }
+                        Remove { .. } => {
+                            actions.remove?;
+                            QueueAction::Remove { item_id, revision }
+                        }
+                        _ => return Err(Error::InvalidData),
+                    };
+                    reply["itemRevision"] = json!(revision + 1);
+                    action
                 }
                 StopItem { queue_version, item_id, item_revision }
                 | ReviewStop { queue_version, item_id, item_revision, .. }
@@ -1127,6 +1124,23 @@ impl Runtimes {
     #[cfg(test)]
     pub(crate) fn control_timeout(&mut self, budget: std::time::Duration) {
         self.timeout = budget;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_user_write(
+        &self,
+        t: QueueTarget,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let slot = self.registry.lock().unwrap().slots[&(t.project_id, t.chat_area)].clone();
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let mut area = slot.lock().unwrap();
+        assert_eq!(area.state.generation, t.generation);
+        assert!(area.before_user_write.replace((entered, gate)).is_none());
+        (ready, release)
     }
 
     #[cfg(test)]
