@@ -3,6 +3,11 @@ import type { Translations } from './shell.ts';
 export const conversations = {
   '切换会话': ['Switch conversation','切換會話','会話を切り替え','대화 전환','Changer de conversation','Unterhaltung wechseln'],
   '新建会话': ['New conversation','新建會話','新しい会話','새 대화','Nouvelle conversation','Neue Unterhaltung'],
+  '编辑标题': ['Edit title','編輯標題','タイトルを編集','제목 편집','Modifier le titre','Titel bearbeiten'],
+  '修改会话标题': ['Edit conversation title','修改會話標題','会話タイトルを編集','대화 제목 편집','Modifier le titre de la conversation','Unterhaltungstitel bearbeiten'],
+  '会话标题': ['Conversation title','會話標題','会話タイトル','대화 제목','Titre de la conversation','Unterhaltungstitel'],
+  '留空可恢复默认标题。': ['Leave blank to restore the default title.','留空可恢復預設標題。','空欄にすると既定のタイトルに戻ります。','비워 두면 기본 제목으로 돌아갑니다.','Laissez vide pour rétablir le titre par défaut.','Leer lassen, um den Standardtitel wiederherzustellen.'],
+  '无法保存会话标题。请核对当前会话后重试。': ['Could not save the title. Check the current conversation and try again.','無法儲存會話標題。請確認目前會話後再試。','タイトルを保存できません。現在の会話を確認して再試行してください。','제목을 저장할 수 없습니다. 현재 대화를 확인한 후 다시 시도하세요.','Impossible d’enregistrer le titre. Vérifiez la conversation et réessayez.','Titel nicht gespeichert. Aktuelle Unterhaltung prüfen und erneut versuchen.'],
   '会话列表': ['Conversations','會話列表','会話一覧','대화 목록','Conversations','Unterhaltungen'],
   '当前会话': ['Current','目前會話','現在の会話','현재 대화','En cours','Aktuell'],
   '新会话': ['New chat','新會話','新しい会話','새 대화','Nouvelle discussion','Neuer Chat'],

@@ -8,6 +8,7 @@ import { Dropdown } from '../shell/Dropdown';
 import { Icon } from '../shell/Icon';
 import type { RuntimeState } from '../shell/projects';
 import { Providers } from './Providers';
+import { useVaultBlocked, VaultNotice } from './VaultNotice';
 import { WorkspaceModels, modelOptions, validModels, type Defaults } from './WorkspaceModels';
 import type { Provider, ProviderProps } from './preferences';
 import './onboarding.css';
@@ -62,7 +63,8 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
   const verifying = !!attempt.current && total > 0 && downloaded === total;
   const models = modelOptions(providers ?? []);
   const source = t(region === 'china' ? '中国大陆镜像 · npmmirror' : '海外官方节点');
-  const nextDisabled = busy || (step === 2 && !plan) || (step === 3 && (!models.length || editing)) ||
+  const vaultBlocked = useVaultBlocked();
+  const nextDisabled = busy || vaultBlocked || (step === 2 && !plan) || (step === 3 && (!models.length || editing)) ||
     (step === 4 && (!defaults || !validModels(defaults, models)));
 
   useLayoutEffect(() => {
@@ -225,6 +227,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
           {!editing && <p className="setup-intro">{t(models.length ? '可继续添加供应商。保存不会发送模型请求。' : noProviders)}</p>}
           <Providers providers={providers} addProvider={addProvider} imported={imported} onEditing={setEditing}/>
         </>}
+        {step !== 3 && vaultBlocked && <VaultNotice />}
         {step === 4 && defaults && <WorkspaceModels value={defaults} options={models} change={setDefaults} disabled={busy}/>}
         {progress && <p className="setup-feedback" role="status">{t(verifying && progress === '正在下载并校验…' ? '正在校验并安装…' : progress)}</p>}
         {(error || warning) && <p className="setup-feedback" role="alert">{t((error || warning)!)}</p>}
@@ -238,7 +241,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
             <button disabled={cancelling} onClick={cancel}>{t('取消下载')}</button>
           </> : <>
             {step > 1 && <button disabled={busy} onClick={back}>{t('返回')}</button>}
-            {step === 2 && <button className="recheck" disabled={busy} onClick={inspect}><Icon name="retry" size={14}/>{t('重新检测')}</button>}
+            {step === 2 && <button className="recheck" disabled={busy || vaultBlocked} onClick={inspect}><Icon name="retry" size={14}/>{t('重新检测')}</button>}
             <button className="filled" disabled={nextDisabled} onClick={next}>{t(step === 4 ? '完成配置' : step === 2 && plan && !ready ? '下载安装' : '下一步')}</button>
           </>}
         </footer>}

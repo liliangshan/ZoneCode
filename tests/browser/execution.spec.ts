@@ -68,6 +68,7 @@ for (const structured of [false, true]) test(`Image result is one native user bu
   const users = messages.locator('[data-role=user]');
   await expect(users).toHaveCount(1);
   await expect(users).toHaveAttribute('data-id', /^image-result-/);
+  await expect(users.locator('.user-message-copy')).toHaveCount(0);
   const id = await users.getAttribute('data-id');
   await expect(users.locator('.chat-image-preview img')).toBeVisible();
   await expect.poll(async () => (await calls()).filter(c => c.command === 'watch_execution').length).toBe(1);

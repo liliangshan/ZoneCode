@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { checkVersion } from './check-version.mjs';
 import { developmentPin } from './mac-signing.mjs';
 import { chatAssets, renderChatPage } from '../packages/chat-ui/assets.js';
 
@@ -18,7 +19,9 @@ export const json = path => JSON.parse(readFileSync(path, 'utf8'));
 
 // Only the inputs to the test build. Do not traverse target, dist, .git or the user's environment.
 export function buildInputs() {
-  const paths = ['package.json', 'package-lock.json', 'index.html', 'tsconfig.json', 'vite.config.ts',
+  checkVersion();
+  const paths = ['package.json', 'package-lock.json', 'CHANGELOG.md', 'scripts/check-version.mjs',
+    'index.html', 'tsconfig.json', 'vite.config.ts',
     'rust-toolchain.toml', 'scripts/build-test.mjs', 'scripts/package-policy.mjs', 'scripts/mac-signing.mjs',
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/build.rs', 'src-tauri/tauri.conf.json',
     'src-tauri/tauri.macos.conf.json', 'src-tauri/tauri.windows.conf.json',

@@ -105,7 +105,16 @@ impl Client {
 
     /// Negotiate protocol support and enumerate only explicitly read-only, non-destructive tools.
     pub(super) async fn discover(&mut self) -> Result<Vec<Tool>> {
-        let init = self.request("initialize",json!({"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"desktop-client","version":"0.1.0"}})).await?;
+        let init = self
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "desktop-client", "version": env!("CARGO_PKG_VERSION")}
+                }),
+            )
+            .await?;
         let version = init["protocolVersion"]
             .as_str()
             .filter(|s| matches!(*s, "2024-11-05" | "2025-03-26" | VERSION | "2025-11-25"))

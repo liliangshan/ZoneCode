@@ -86,6 +86,10 @@ fn server(drop_call: bool) -> (String, thread::JoinHandle<usize>) {
             assert_eq!(frame["jsonrpc"], "2.0");
             let result = match method {
                 "initialize" => {
+                    assert_eq!(
+                        frame["params"]["clientInfo"]["version"],
+                        env!("CARGO_PKG_VERSION")
+                    );
                     json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"local-http","version":"1"}})
                 }
                 "notifications/initialized" => {
@@ -346,7 +350,7 @@ async fn reuse_compatible_node_without_installing() {
     );
     mcp.disconnect(scope);
     assert!(crate::runtime::environment::Inspection::present(
-        &store.runtime_root(),
+        &store,
         &store.workspace_roots().unwrap()
     ));
 }

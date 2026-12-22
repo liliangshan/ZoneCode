@@ -106,10 +106,33 @@ pub async fn list_conversations(
     webview: Webview,
     state: State<'_, Owner>,
     project_id: Uuid,
+    selected_only: Option<bool>,
 ) -> Reply<Vec<zonecode::storage::conversations::Conversation>> {
-    owner(&webview, &state)?
-        .conversations(project_id)
-        .map_err(|e| super::storage_message(e, "无法加载会话列表。"))
+    let store = owner(&webview, &state)?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.conversation_rows(project_id, selected_only == Some(true))
+    })
+    .await
+    .map_err(|_| "无法加载会话列表。")?
+    .map_err(|e| super::storage_message(e, "无法加载会话列表。"))
+}
+
+#[tauri::command]
+pub async fn rename_conversation(
+    webview: Webview,
+    state: State<'_, Owner>,
+    runtimes: State<'_, Runtimes>,
+    target: QueueTarget,
+    title: String,
+) -> Reply<String> {
+    runtimes
+        .rename_conversation(owner(&webview, &state)?, target, &title)
+        .map_err(|e| match e {
+            zonecode::storage::Error::InvalidName => {
+                "名称无效。请输入不超过 120 个字符的单行名称。"
+            }
+            _ => super::storage_message(e, "无法保存会话标题。请核对当前会话后重试。"),
+        })
 }
 
 #[tauri::command]

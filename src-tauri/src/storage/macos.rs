@@ -91,7 +91,7 @@ pub(super) fn put_secret(service: &str, account: &str, bytes: &[u8]) -> Result<(
     result
 }
 
-/// Resolve only the exact app-owned item; update receipts always get an independent read.
+/// Resolve only the exact app-owned item. Runtime receipts use the shared profile vault.
 pub(super) fn get_secret(service: &str, account: &str) -> Result<Vec<u8>> {
     let load = || get_generic_password(service, account).map_err(|_| Error::KeyStore);
     if !account.starts_with("provider/") && !account.starts_with("cloud/") {

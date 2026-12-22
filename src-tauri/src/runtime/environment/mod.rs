@@ -243,11 +243,12 @@ impl Tool {
 
 impl Inspection {
     /// Digest-only startup check for configured users without an open project. No process is launched.
-    pub fn present(root: &Path, roots: &[PathBuf]) -> bool {
+    pub fn present(store: &Store, roots: &[PathBuf]) -> bool {
+        let root = &store.runtime_root();
         if check_root(root, roots) != Ok(true) {
             return false;
         }
-        match updates::active(root) {
+        match updates::active(store) {
             Ok(Some(_)) => true,
             Err(_) => false,
             Ok(None) => [Component::Cli, Component::Node, Component::Npx]
@@ -256,13 +257,14 @@ impl Inspection {
         }
     }
 
-    pub fn discover(root: &Path, roots: &[PathBuf]) -> Result<Self> {
-        Self::review(root, roots, Region::International)
+    pub fn discover(store: &Store, roots: &[PathBuf]) -> Result<Self> {
+        Self::review(store, roots, Region::International)
     }
 
     /// No runtime directory means a clean install. Build the pinned manifest without
     /// looking for individual executables or launching any version probes.
-    pub fn review(root: &Path, roots: &[PathBuf], region: Region) -> Result<Self> {
+    pub fn review(store: &Store, roots: &[PathBuf], region: Region) -> Result<Self> {
+        let root = &store.runtime_root();
         if !check_root(root, roots)? {
             let missing = |component| -> Result<Tool> {
                 Ok(Tool {
@@ -282,7 +284,7 @@ impl Inspection {
                 program: None,
             });
         }
-        if let Some(active) = updates::active(root)? {
+        if let Some(active) = updates::active(store)? {
             return active.inspect(region);
         }
         let cli = Tool::check(root, Component::Cli, None)?;
@@ -309,12 +311,13 @@ impl Inspection {
     /// One authorization covers exactly the missing entries shown by this review.
     pub fn install_missing(
         &self,
-        root: &Path,
+        store: &Store,
         roots: &[PathBuf],
         token: Uuid,
         cancelled: &(dyn Fn() -> bool + Sync),
         progress: &(dyn Fn(TransferProgress) + Sync),
     ) -> Result<Self> {
+        let root = &store.runtime_root();
         check_root(root, roots)?;
         if self.token != token || cancelled() || self.program.is_some() {
             return Err(Issue::Stale);
@@ -328,8 +331,13 @@ impl Inspection {
         if missing.is_empty() {
             return Err(Issue::Stale);
         }
+        // Recheck the vault before downloading. A missing directory must not
+        // silently replace a currently selected, but unavailable, tool set.
+        if store.runtime_seal().map_err(|_| Issue::Storage)?.is_some() {
+            return Err(Issue::Integrity);
+        }
         packages::install_batch(root, &missing, cancelled, progress)?;
-        let next = Self::review(root, roots, self.region)?;
+        let next = Self::review(store, roots, self.region)?;
         if next.program.is_none() {
             return Err(Issue::Integrity);
         }
@@ -339,12 +347,13 @@ impl Inspection {
 
 /// MCP uses the same pinned private Node, never the system executable.
 pub(crate) fn tool_node(
-    root: &Path,
+    store: &Store,
     roots: &[PathBuf],
     engines: &[semver::VersionReq],
 ) -> Option<PathBuf> {
+    let root = &store.runtime_root();
     check_root(root, roots).ok()?;
-    if let Some(active) = updates::active(root).ok()? {
+    if let Some(active) = updates::active(store).ok()? {
         let path = active.program.node;
         let version = probe_version(&path, None, Component::Node).ok()?;
         return (version.to_string() == active.versions[1]
@@ -359,12 +368,13 @@ pub(crate) fn tool_node(
 }
 
 pub(crate) fn install_tool_node(
-    root: &Path,
+    store: &Store,
     roots: &[PathBuf],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
+    let root = &store.runtime_root();
     check_root(root, roots)?;
-    if updates::active(root)?.is_some() {
+    if updates::active(store)?.is_some() {
         return Err(Issue::Incompatible);
     }
     Package::current(Component::Node)?.install_cancellable(root, cancelled)
@@ -387,7 +397,10 @@ pub fn stage_fixture(store: &Store) -> Result<Inspection> {
         }
         Package::current(kind)?.replay(&root, &file)?;
     }
-    let plan = Inspection::discover(&root, &roots)?;
+    if store.unlock_vault(false) != "ready" {
+        return Err(Issue::Storage);
+    }
+    let plan = Inspection::discover(store, &roots)?;
     plan.program.as_ref().ok_or(Issue::Incompatible)?;
     Ok(plan)
 }

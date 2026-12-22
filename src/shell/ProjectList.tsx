@@ -17,6 +17,7 @@ interface Props {
   folded: ReadonlySet<string>;
   picking: boolean;
   onFold: (id: string) => void;
+  conversationTitle: (project: Project, area: Area) => string | undefined;
   onSelect: (project: Project, area: Area) => void;
   onRetry: (id: string, area: Area) => void;
   onHide: () => void;
@@ -33,7 +34,7 @@ interface Props {
 }
 
 /** Project disclosure and search only affect the navigation tree, never the active destination. */
-export function ProjectList({ projects, projectError, target, folded, picking, onFold, onSelect, onRetry, onHide, onOpen, onRemote, preferences, onSettings, onCreate, onReview, onCommand, reveal, onRevealed, actionError }: Props) {
+export function ProjectList({ projects, projectError, target, folded, picking, conversationTitle, onFold, onSelect, onRetry, onHide, onOpen, onRemote, preferences, onSettings, onCreate, onReview, onCommand, reveal, onRevealed, actionError }: Props) {
   const t = useText();
   const { snapshot: { email } } = useOffice();
   const searchInput = useRef<HTMLInputElement>(null);
@@ -103,12 +104,17 @@ export function ProjectList({ projects, projectError, target, folded, picking, o
           const waiting = status === 'running' && runtime?.waitingFor;
           const stateLabel = t(waiting === 'permission' ? '等待授权' : waiting === 'question' ? '待回答' : labels[status]);
           const description = problem || (runtime?.pid ? `${stateLabel} · PID ${runtime.pid} · ${runtime.cwd ?? p.path}` : undefined);
-          const retryLabel = t('重试{area}', { area: t(areaName[area]) });
+          const areaLabel = t(areaName[area]);
+          const summary = conversationTitle(p, area);
+          const title = summary === undefined ? areaLabel : summary || t('新会话');
+          const retryLabel = t('重试{area}', { area: areaLabel });
           return <div className="area-row" data-active={active} key={area}>
             <button className="area-link" data-area={area} aria-current={active ? 'page' : undefined}
               aria-describedby={problem ? `issue-${p.id}-${area}` : undefined}
-              title={`${p.path} · ${t(areaName[area])}`} onClick={() => onSelect(p, area)}>
-              <span>{t(areaName[area])}</span>
+              title={summary === undefined ? `${p.path} · ${areaLabel}` : `${p.path} · ${areaLabel} · ${title}`} onClick={() => onSelect(p, area)}>
+              <span className="area-title"><span className="area-symbol" role="img" aria-label={areaLabel} aria-hidden={summary === undefined} title={areaLabel}><Icon name={area} size={15} /></span>
+                <span className="truncate" dir="auto" title={title}>{title}</span>
+              </span>
               <span className="small-status" data-status={waiting ? 'waiting' : status} title={description}>{p.closing || uncertain ? t('待核对') : p.archived ? t('只读') : <><span className="dot" />{stateLabel}</>}</span>
             </button>
             {(!uncertain || runtime?.recoveryPending === true) && (status === 'failed' || status === 'missing') && !p.archived && !p.closing && <button className="retry" aria-label={retryLabel} title={p.example ? t('重试示例状态') : retryLabel}

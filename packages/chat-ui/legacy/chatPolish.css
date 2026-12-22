@@ -109,14 +109,14 @@ button.chat-image-preview:focus-visible { outline: 2px solid var(--vscode-focusB
 .thinking-disclosure__anchor > .requestUsageHeader { width: 100%; }
 
 /* A task has one process disclosure. Its final Markdown is a sibling, not a clone. */
-.task-process__toggle, .task-tools__toggle, .task-final-copy {
+.task-process__toggle, .task-tools__toggle, .task-final-copy, .user-message-copy {
     display: inline-flex; align-items: center; gap: 7px; text-align: start;
     padding: 3px 0; max-width: 100%; min-width: 0; background: transparent;
     border: 0; border-radius: 4px; cursor: pointer; color: var(--lls-fg-muted);
     font: inherit; font-size: var(--lls-font-sm); line-height: 1.7; overflow-wrap: anywhere;
 }
-.task-process__toggle:hover, .task-tools__toggle:hover, .task-final-copy:hover { color: var(--lls-fg); }
-:is(.task-process__toggle,.task-tools__toggle,.task-final-copy):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 3px; }
+.task-process__toggle:hover, .task-tools__toggle:hover, .task-final-copy:hover, .user-message-copy:hover { color: var(--lls-fg); }
+:is(.task-process__toggle,.task-tools__toggle,.task-final-copy,.user-message-copy):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 3px; }
 :is(.task-process__toggle,.task-tools__toggle)[aria-expanded=true] .thinking-disclosure__chevron { transform: rotate(90deg); }
 .task-process__body { margin: 6px 0 9px 5px; padding: 1px 0 1px 13px; border-inline-start: 2px solid var(--lls-polish-line); }
 .task-process__body, .task-tools__body, .task-answer { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
@@ -134,8 +134,14 @@ button.chat-image-preview:focus-visible { outline: 2px solid var(--vscode-focusB
 .task-process-note { color: var(--lls-fg-muted); font-size: var(--lls-font-sm); }
 .task-notice { margin-block-start: 8px; overflow-wrap: anywhere; }
 .task-answer:not(:first-child) { margin-top: 10px; }
-.task-final-copy { margin-block-start: 4px; font-size: var(--lls-font-xs); padding-inline: 5px; }
-.task-final-copy:hover { background: var(--lls-bg-hover); }
+.task-final-copy, .user-message-copy { font-size: var(--lls-font-xs); padding-inline: 5px; user-select: none; white-space: nowrap; }
+.task-answer > .task-final-copy { margin-block-start: 4px; }
+.assistantUsageFooter_07S1Yg > .task-final-copy { margin-inline-start: 5px; padding-block: 0; line-height: inherit; vertical-align: baseline; }
+.user-message-copy { padding-block: 0; min-height: 20px; }
+/* Localized action text is not part of the message's searchable or selectable text. */
+.user-message-copy::before { content: attr(aria-label); }
+.userMessageContainer_07S1Yg > .user-message-copy { margin-block-start: -5px; }
+.task-final-copy:hover, .user-message-copy:hover { background: var(--lls-bg-hover); }
 
 /* Quiet code toolbar and input surface retain the native running-only border animation. */
 .root_-a7MRw, .root_-a7MRw:hover { border-radius: 8px; border-color: var(--lls-polish-line); background: var(--lls-polish-code); box-shadow: none; }

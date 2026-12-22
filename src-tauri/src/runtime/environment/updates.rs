@@ -1,10 +1,10 @@
 //! Private tool updates. Only this native module chooses versions, URLs and filenames.
-//! A verified generation is committed by one pointer change; live processes keep their paths.
+//! The vault selects one verified generation atomically; live processes keep their paths.
 use super::{
     Component, Inspection, Issue, Package, Program, Region, Result, Tool, check_root, npm,
     packages, private_root, probe_version,
 };
-use crate::storage::system::runtime_seal;
+use crate::storage::Store;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 use semver::Version;
@@ -19,7 +19,7 @@ use std::{
 use uuid::Uuid;
 
 const COMPONENTS: [Component; 3] = [Component::Cli, Component::Node, Component::Npx];
-const POINTER: &str = "active-tools.json";
+const RECEIPT: &str = "receipt.json";
 const MB: u64 = 1024 * 1024;
 // Public npm registry package-signing key, not a key fetched alongside an update.
 const KEY_ID: &str = "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U";
@@ -108,36 +108,48 @@ fn fingerprints(dir: &Path) -> Result<[(u64, usize, String); 3]> {
     ])
 }
 
-fn receipt(root: &Path) -> Result<Option<Receipt>> {
-    let path = root.join(POINTER);
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Ok(m) if m.is_file() && m.len() <= 4096 && path.canonicalize()? == path => {}
-        _ => return Err(Issue::Integrity),
+/// Only the authenticated vault selects the set. A receipt cannot authorize itself.
+fn receipt(dir: &Path, id: Uuid, digest: &[u8; 32]) -> Result<Receipt> {
+    if !private_root(dir) {
+        return Err(Issue::Integrity);
     }
-    let data = fs::read(path)?;
-    let saved: Receipt = serde_json::from_slice(&data).map_err(|_| Issue::Integrity)?;
-    if saved.schema != 1
-        || saved.id.is_nil()
-        || runtime_seal(saved.id, None).map_err(|_| Issue::Storage)?
-            != Sha256::digest(&data).as_slice()
+    let path = dir.join(RECEIPT);
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 4096)
+        || path.canonicalize()? != path
     {
         return Err(Issue::Integrity);
     }
-    Ok(Some(saved))
+    let mut data = Vec::new();
+    fs::File::open(path)?.take(4097).read_to_end(&mut data)?;
+    if data.len() > 4096 || Sha256::digest(&data).as_slice() != digest {
+        return Err(Issue::Integrity);
+    }
+    let saved: Receipt = serde_json::from_slice(&data).map_err(|_| Issue::Integrity)?;
+    if saved.schema != 1 || saved.id != id {
+        return Err(Issue::Integrity);
+    }
+    Ok(saved)
 }
 
-/// An edited pointer, binary or single npm dependency cannot authorize a probe.
-pub(super) fn active(root: &Path) -> Result<Option<Active>> {
-    let Some(saved) = receipt(root)? else {
-        return Ok(None);
-    };
-    let dir = root.join(format!("set-{}", saved.id));
-    for (entry, (size, count, digest)) in saved.entries.iter().zip(fingerprints(&dir)?) {
+fn verify_files(dir: &Path, saved: &Receipt) -> Result<()> {
+    for (entry, (size, count, digest)) in saved.entries.iter().zip(fingerprints(dir)?) {
         if entry.bytes != size || entry.files != count || entry.digest != digest {
             return Err(Issue::Integrity);
         }
     }
+    Ok(())
+}
+
+/// An edited receipt, binary or single npm dependency cannot authorize a probe.
+pub(super) fn active(store: &Store) -> Result<Option<Active>> {
+    let Some((id, digest)) = store.runtime_seal().map_err(|_| Issue::Storage)? else {
+        return Ok(None);
+    };
+    let dir = store.runtime_root().join(format!("set-{id}"));
+    let saved = receipt(&dir, id, &digest)?;
+    verify_files(&dir, &saved)?;
     Ok(Some(Active {
         program: paths(&dir),
         versions: saved.entries.each_ref().map(|e| e.version.clone()),
@@ -451,7 +463,8 @@ fn install_one(dir: &Path, kind: Component, archive: &Path, member: Option<&str>
     }
 }
 fn publish(
-    root: &Path,
+    store: &Store,
+    previous: Option<Uuid>,
     dir: tempfile::TempDir,
     versions: [String; 3],
     region: Region,
@@ -476,43 +489,64 @@ fn publish(
         sizes,
     }
     .inspect(region)?;
-    let bytes = serde_json::to_vec(&record).map_err(|_| Issue::Storage)?;
-    let digest = Sha256::digest(&bytes);
-    if runtime_seal(id, Some(&digest)).map_err(|_| Issue::Storage)? != digest.as_slice() {
-        return Err(Issue::Storage);
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-    tmp.write_all(&bytes)?;
-    tmp.as_file().sync_all()?;
-    let target = root.join(format!("set-{id}"));
-    if target.try_exists()? {
-        return Err(Issue::Stale);
-    }
-    fs::rename(dir.path(), &target)?;
-    #[cfg(unix)]
-    fs::File::open(root)?.sync_all()?;
-    tmp.persist(root.join(POINTER))
-        .map_err(|_| Issue::Storage)?;
-    #[cfg(unix)]
-    fs::File::open(root)?.sync_all()?;
+    let target = commit_set(store, previous, dir, &record)?;
     Ok(Inspection {
         program: Some(paths(&target)),
         ..selected
     })
 }
 
+/// First stage an immutable set with its receipt. Only the subsequent vault
+/// commit makes it discoverable. Never borrow the vault across probes or downloads.
+fn commit_set(
+    store: &Store,
+    previous: Option<Uuid>,
+    dir: tempfile::TempDir,
+    record: &Receipt,
+) -> Result<PathBuf> {
+    let root = store.runtime_root();
+    let target = root.join(format!("set-{}", record.id));
+    if dir.path().parent() != Some(&root) || !private_root(dir.path()) || target.try_exists()? {
+        return Err(Issue::Stale);
+    }
+    // Recheck the staged files after the version probes and before selecting the set.
+    verify_files(dir.path(), record)?;
+    let bytes = serde_json::to_vec(record).map_err(|_| Issue::Storage)?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let mut file = fs::File::create_new(dir.path().join(RECEIPT))?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    #[cfg(unix)]
+    fs::File::open(dir.path())?.sync_all()?;
+    fs::rename(dir.path(), &target)?;
+    #[cfg(unix)]
+    fs::File::open(&root)?.sync_all()?;
+    // The new generation may already be selected on a late sync failure. Never
+    // delete either generation or switch back based on an ambiguous error.
+    store
+        .save_runtime_seal(previous, record.id, &digest)
+        .map_err(|_| Issue::Storage)?;
+    Ok(target)
+}
+
 /// Called only on a dedicated blocking worker, after an explicit settings click.
 pub fn update_tools(
-    root: &Path,
+    store: &Store,
     roots: &[PathBuf],
     region: Region,
     progress: &(dyn Fn(UpdateProgress) + Sync),
 ) -> Result<(Inspection, bool)> {
+    let root = &store.runtime_root();
     progress(UpdateProgress::Checking);
     if !check_root(root, roots)? {
         return Err(Issue::Incompatible);
     }
-    let old = Inspection::review(root, roots, region)?;
+    let previous = store
+        .runtime_seal()
+        .map_err(|_| Issue::Storage)?
+        .map(|s| s.0);
+    let old = Inspection::review(store, roots, region)?;
     let current = old.program.clone().ok_or(Issue::Incompatible)?;
     let reactor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -576,7 +610,7 @@ pub fn update_tools(
             }
         }
         progress(UpdateProgress::Verifying);
-        Ok((publish(root, dir, versions, region)?, true))
+        Ok((publish(store, previous, dir, versions, region)?, true))
     })
 }
 

@@ -68,6 +68,56 @@ fn per_user_root_and_file_preferences_survive_restart() {
 }
 
 #[test]
+fn last_workspace_is_scoped_to_an_open_project_and_survives_restart() {
+    use system::WorkspaceLocation;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = folder(tmp.path(), "profile").unwrap();
+    let store = Store::open_profile(&home).unwrap();
+    assert_eq!(store.last_workspace().unwrap(), None);
+    let project = store
+        .register(&folder(tmp.path(), "site").unwrap())
+        .unwrap();
+    let id = project.project_id;
+    let target = WorkspaceLocation {
+        project_id: id,
+        chat_area: Area::Parallel,
+    };
+    store.remember_workspace(target).unwrap();
+    store.save_preferences(&prefs()).unwrap();
+    store.save_setup(&Setup::default()).unwrap();
+    let file = store.root.join("last-workspace.json");
+    let saved = fs::read(&file).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
+        serde_json::json!({
+            "schemaVersion": 1, "target": { "projectId":id, "chatArea":"parallel" }
+        })
+    );
+    let main = WorkspaceLocation {
+        chat_area: Area::Main,
+        ..target
+    };
+    failing("last-workspace.json", Fault::Replace, || {
+        store.remember_workspace(main)
+    });
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    drop(store);
+    let store = Store::open_profile(&home).unwrap();
+    assert_eq!(store.last_workspace().unwrap(), Some(target));
+    store.remember_workspace(main).unwrap();
+    assert_eq!(store.last_workspace().unwrap(), Some(main));
+    store
+        .change_project(id, ProjectState::Open, &ProjectAction::Archive)
+        .unwrap();
+    assert_eq!(store.last_workspace().unwrap(), None);
+    assert_eq!(store.remember_workspace(target), Err(Error::StaleRevision));
+    fs::write(&file, br#"{"schemaVersion":99}"#).unwrap();
+    assert_eq!(store.last_workspace(), Err(Error::UnsupportedVersion));
+    assert_eq!(store.list_projects().unwrap().len(), 1);
+    assert!(store.load_preferences().unwrap() == Some(prefs()));
+}
+
+#[test]
 fn fresh_install_ignores_occupied_old_profiles_on_all_platforms() {
     for legacy in [
         "AppData/Roaming/dev.zonecode.desktop",

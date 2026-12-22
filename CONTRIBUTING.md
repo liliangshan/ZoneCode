@@ -11,6 +11,12 @@ Use the [source build instructions](README.md#build-from-source) with the pinned
 - Keep compatibility changes explicit. Provide a synthetic old-format fixture and test interruption, recovery and rejection of unknown future formats. Configuration restore must not roll back the queue.
 - Reuse adjacent controls and layout. Update all seven locales. Check keyboard focus, hover, loading, error, retry and cancellation in a local browser. Compare the changed view with the reference view at normal and 320 px widths, including long translations, large text and both themes. Record what actually happened.
 
+## Version and changelog
+
+For each completed batch of changes, increment the patch version once unless the maintainer specifies another version. Do not increment again for retesting or rebuilding the same changes. Update `package.json`, both root version fields in `package-lock.json`, `src-tauri/Cargo.toml` and only the `zonecode` package in `src-tauri/Cargo.lock` together. Tauri inherits the Cargo version. Leave dependency and data-format versions alone.
+
+Prepend a dated entry to [CHANGELOG.md](CHANGELOG.md) in the form `## X.Y.Z — YYYY-MM-DD — unreleased internal test build`. Describe user-visible changes and any upgrade steps; keep earlier entries intact. Refresh the seven localized summaries in Settings → About for user-facing changes. Run `npm run version:check` before handoff. The build runs this offline check too. A new version number does not authorize a tag, package, push or release.
+
 ## Verify a change
 
 With the pinned dependencies, Rust caches and both browsers already available, use `npm run verify` for the [offline, non-packaging gates](docs/verification-ci.md). Preview the steps with `npm run verify -- --plan`. Stop if a prerequisite is missing; the verifier does not provision it. The manual setup and individual checks below are separate from that offline run:

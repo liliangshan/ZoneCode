@@ -19,7 +19,12 @@ pub(super) async fn post(h: &Held, last: &'static str) -> TcpStream {
         tokio::task::spawn_blocking(move || read_post(socket.into_std().unwrap(), "responses"))
             .await
             .unwrap();
-    assert!(b["instructions"] == "base\nmiddle\ntail");
+    if last == PROMPT {
+        assert!(b["instructions"] == "base\nmiddle\ntail");
+    } else {
+        assert_eq!(last, "hold");
+        assert_chat_identity(&b["instructions"], "base\nmiddle\ntail\n");
+    }
     let input = b["input"].as_array().unwrap();
     assert!(input.len() == 3 && input[0]["role"] == "user" && input[0]["content"] == PROMPT);
     assert!(input[1]["role"] == "assistant" && input[1]["content"] == "prior");

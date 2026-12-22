@@ -9,7 +9,10 @@ const label = '项目导航 · 新版';
 type Request = { projectId?: string; chatArea?: string; expected?: string; action?: { kind: ProjectCommand; name?: string }; child?: string };
 
 /** Keep the actual project list, chat, modal and menu. Only native disk and picker replies are simulated. */
-async function desktop(page: Page, narrow = false, savedAreas = false) {
+async function desktop(page: Page, narrow = false, savedAreas = false, remember = false) {
+  type Selection = { projectId: string; chatArea: string };
+  let lastWorkspace: Selection | null = null;
+  const saved: Selection[] = [];
   const providerId = crypto.randomUUID(), revision = crypto.randomUUID();
   const rows: StoredProject[] = [
     { projectId: other, path: '/workspace/docs', displayName: 'docs', state: 'open' },
@@ -28,7 +31,13 @@ async function desktop(page: Page, narrow = false, savedAreas = false) {
     if (command === 'load_preferences') return { theme: 'dark', language: narrow ? 'de' : 'zh-cn', size: 'normal', uiFont: 'system', chatFont: 'inherit' };
     if (command === 'list_projects') {
       const projects = rows.filter(row => !row.removed);
-      return savedAreas ? { setup: { finished: true }, projects } : projects;
+      return savedAreas ? { setup: { finished: true }, projects, ...(remember ? {lastWorkspace} : {}) } : projects;
+    }
+    if (remember && command==='remember_workspace') {
+      expect(Object.keys(args).sort()).toEqual(['chatArea','projectId']);
+      lastWorkspace={projectId:args.projectId!,chatArea:args.chatArea!};
+      saved.push(lastWorkspace);
+      return;
     }
     if (savedAreas && command === 'list_providers') return [{ id: providerId, revision, enabled: true,
       name: '本地样例', protocol: 'anthropic', models: ['local/main', 'local/parallel'] }];
@@ -88,7 +97,7 @@ async function desktop(page: Page, narrow = false, savedAreas = false) {
   if (narrow) await page.locator('.topbar > .icon-button').first().click();
   const site = page.locator(`[data-project="${path}"]`);
   await expect(site).toHaveCount(1);
-  return { site, ipc, calls, reads, picks, errors, chat: page.frameLocator('iframe').locator('[data-id=first]'),
+  return { site, ipc, calls, reads, picks, errors, rows, saved, chat: page.frameLocator('iframe').locator('[data-id=first]'),
     /** Reject exactly the next requested mutation without applying it. */
     fail(kind: ProjectCommand) { reject = kind; },
     /** Simulate cancellation inside the OS dialog, not in the name form. */
@@ -101,6 +110,48 @@ async function action(page: Page, row: Locator, kind: ProjectCommand) {
   await row.locator('.more-project').click();
   await page.locator(`[data-command=${kind}]`).click();
 }
+
+test('last workspace: restore the selected area by ID without a new pick, submit or switch', async ({page},info)=>{
+  const {site,rows,saved,chat,reads,errors,calls,picks,ipc}=await desktop(page,false,true,true);
+  await expect(page.locator('.welcome')).toBeVisible();
+  await site.locator('[data-area=main]').click();await expect(chat).toContainText('原记录 · main');
+  await site.locator('[data-area=parallel]').click();await expect(chat).toContainText('原记录 · parallel');
+  await site.locator('.disclosure').click();await page.getByRole('textbox',{name:'搜索项目'}).fill('docs');
+  rows.reverse();rows[0]!.displayName='另一个显示名';
+  await page.reload();
+  await expect(site.locator('[data-area=parallel]')).toHaveAttribute('aria-current','page');
+  await expect(page.locator('.destination .truncate')).toHaveText('另一个显示名');
+  await expect(chat).toContainText('原记录 · parallel');
+  await expect(page.frameLocator('iframe').locator('[data-role=composer]')).toHaveValue('草稿 parallel');
+  await expect(page.frameLocator('iframe').locator('[data-state=waiting]')).toContainText('待办 parallel');
+  await page.locator('.topbar').screenshot({path:info.outputPath('restored.png')});
+  expect(saved).toEqual([{projectId:id,chatArea:'main'},{projectId:id,chatArea:'parallel'}]);
+  expect(reads.every(r=>r.startsWith(id+':'))).toBe(true);
+  await page.locator('[data-project="/workspace/docs"] [data-area=main]').click();await expect(chat).toContainText('文档 · main');
+  await page.setViewportSize({width:320,height:710});await page.reload();
+  await expect(chat).toContainText('文档 · main');await expect(page.locator('.sidebar')).toHaveCount(0);
+  await expect(page.locator('.destination .truncate')).toHaveText('docs');
+  expect(saved.at(-1)).toEqual({projectId:other,chatArea:'main'});
+  expect(ipc.filter(c=>['submit_execution','change_conversation','retry_runtime'].includes(c))).toEqual([]);
+  expect(calls).toEqual([]);expect(picks).toEqual([]);expect(errors).toEqual([]);
+});
+
+test('last workspace: closed, closing, archived and removed targets do not open or steal selection',async({page})=>{
+  const {site,saved,rows,reads,chat,errors}=await desktop(page,false,true,true);
+  await site.locator('[data-area=parallel]').click();await expect(chat).toContainText('原记录 · parallel');
+  await expect.poll(()=>saved.length).toBe(1);
+  const original=rows[1]!;
+  for(const patch of [{state:'closed'},{closing:{kind:'close',token:crypto.randomUUID()}},{state:'archived'},{removed:true}] as const){
+    const count=reads.length;
+    rows[1]={...original,...patch};await page.reload();await expect(page.locator('.welcome')).toBeVisible();
+    await expect(page.locator('iframe')).toHaveCount(0);expect(reads).toHaveLength(count);
+    if('state' in patch && patch.state==='archived'){
+      await page.locator('button.archive').click();await site.locator('[data-area=main]').click();
+      await expect(chat).toContainText('原记录 · main');
+    }
+  }
+  expect(saved).toHaveLength(1);expect(errors).toEqual([]);
+});
 
 test('sidebar shows projects immediately and filters the loaded list without desktop calls', async ({ page }, info) => {
   const { ipc, site, errors } = await desktop(page);

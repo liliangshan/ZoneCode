@@ -697,8 +697,10 @@ mod tests {
     #[ignore = "requires pinned local China mirror CLI, Node and npm archives; no network"]
     fn batch_keeps_verified_siblings_and_retries_only_missing_files() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap().join("runtime");
-        let review = || super::super::Inspection::review(&root, &[], Region::China).unwrap();
+        let store = crate::storage::Store::open(temp.path()).unwrap();
+        assert_eq!(store.unlock_vault(false), "ready");
+        let root = store.runtime_root();
+        let review = || super::super::Inspection::review(&store, &[], Region::China).unwrap();
         let plan = review();
         let all = plan.tools.each_ref().map(|tool| &tool.package);
         let copy = |package: &Package, path: &Path| -> Result<()> {

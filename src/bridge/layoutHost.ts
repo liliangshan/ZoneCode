@@ -66,7 +66,8 @@ async function preview(file: Blob) {
 }
 
 /** One offline presentation fixture per destination. No file execution, provider or CLI. */
-function layoutArea(key: string, catalog: () => readonly Model[], language: () => Language) {
+function layoutArea(key: string, catalog: () => readonly Model[], language: () => Language, titleChanged: () => void) {
+  let customTitle = '';
   /** Bind each new UI message to the live preference without mutating prior transcript entries. */
   function t(key: Label, values?: Record<string, string | number>) { return translator(language())(key, values); }
   let selection: Selection = { normal: null, taskFlow: null, compaction: null };
@@ -108,6 +109,7 @@ function layoutArea(key: string, catalog: () => readonly Model[], language: () =
   /** Update history before delivery, including while its renderer is detached. */
   function append(row: Row) {
     history.push(row);
+    if (history.length === 1 && row.role === 'user' && !customTitle) titleChanged();
     output?.({ type: 'message/append', message: row });
   }
 
@@ -331,7 +333,8 @@ function layoutArea(key: string, catalog: () => readonly Model[], language: () =
   }
   return {
     connect, refreshModels,
-    summary() { return { summary: history.find(row => row.role === 'user')?.text?.split('\n')[0] ?? '',
+    rename(title: string) { customTitle = title; titleChanged(); },
+    summary() { return { summary: customTitle || history.find(row => row.role === 'user')?.text?.trim().split('\n')[0] || '',
       lastModified: history.at(-1)?.createdAt, busy: !!items.length }; },
     /** Reset only subsequent context, retaining history and rejecting unresolved work. */
     reset() {
@@ -354,7 +357,7 @@ const promptLabels = Object.fromEntries((Object.keys(languages) as Language[]).m
 }));
 
 /** One layout host for the lifetime of the window. Nothing here dispatches executable work. */
-export function createLayoutHost(initial: Language, onDefault: (model: ModelKey, revision: string) => void) {
+export function createLayoutHost(initial: Language, onDefault: (model: ModelKey, revision: string) => void, titleChanged: () => void = () => {}) {
   let language = initial;
   const drafts = new Map<string, ChatDraft>();
   // Only booleans and opaque identities survive a webview switch, not chat payloads.
@@ -397,12 +400,13 @@ export function createLayoutHost(initial: Language, onDefault: (model: ModelKey,
   function area(target: Target) {
     const key = sampleKey(target);
     let state = areas.get(key);
-    if (!state) { state = layoutArea(key, () => models, () => language); areas.set(key, state); }
+    if (!state) { state = layoutArea(key, () => models, () => language, titleChanged); areas.set(key, state); }
     return state;
   }
   let refreshOutcomes: ((next: Language) => void) | undefined;
   return {
     drafts, area, sampleKey,
+    sampleTitle(target: Target) { return areas.get(sampleKey(target))?.summary().summary ?? ''; },
     sampleList(target: Target) {
       const state = sample(target.projectId);
       return [...state.entries].map(([id, created]) => {

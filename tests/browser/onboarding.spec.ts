@@ -15,7 +15,7 @@ type Scenario = 'fresh' | 'installed' | 'repair' | 'offline' | 'cancel' | 'late'
 const offline = '下载失败。请检查网络后重试，已选配置已保留。';
 
 /** Only the native boundary is simulated. Exercise the actual provider editor and wizard. */
-async function desktop(page: Page, scenario: Scenario) {
+async function desktop(page: Page, scenario: Scenario, vault?: 'locked' | 'recoveryRequired' | 'ready') {
   const narrow = scenario === 'narrow';
   const setup: Setup = { finished: false, repair: scenario === 'repair' };
   const installed = new Set<Kind>(['installed','stale','disabled'].includes(scenario) ? ['cli','node','npx'] :
@@ -42,8 +42,12 @@ async function desktop(page: Page, scenario: Scenario) {
     switch(cmd) {
       case 'load_preferences': return { language, theme:narrow?'light':'dark', size:'normal', uiFont:'system', chatFont:'inherit' };
       case 'save_preferences': language=args.preferences!.language; return;
-      case 'list_projects': return {setup,projects:[]};
+      case 'list_projects': return {setup,projects:[],vault};
+      case 'credential_vault':
+        if (vault === 'locked' && Reflect.get(args,'retry')) vault = 'ready';
+        return vault;
       case 'inspect_environment':
+        if (vault && vault !== 'ready') throw '凭据库已锁定';
         if (!args.region || Object.keys(args).length!==1) throw new Error('invalid inspection');
         setup.region=args.region;
         if(scenario==='invalid' && !failed){ failed=true;return {region:args.region,token:'old',tools:[]}; }
@@ -124,6 +128,32 @@ async function pick(trigger: Locator, value: string | number) {
   const option = typeof value === 'number' ? list.getByRole('option').nth(value) : list.locator(`[data-value="${value}"]`);
   await option.click();
   await expect(list).toHaveCount(0);
+}
+
+for (const state of ['locked','recoveryRequired'] as const) {
+  test(`runtime vault: ${state} must not trigger a tool download or an implicit unlock`,async({page},info)=>{
+    const {dialog,primary,requests,batches,errors}=await desktop(page, state==='locked'?'installed':'narrow',state);
+    const notice=dialog.locator('.vault-notice');
+    await expect(notice).toBeVisible();await expect(primary).toBeDisabled();
+    const retry=notice.locator('button');
+    if(state==='locked')await retry.hover();
+    for(const width of [760,320]) {
+      await page.setViewportSize({width,height:720});
+      expect(await notice.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+      await dialog.locator('.setup-body').screenshot({path:info.outputPath(`${state}-${width}.png`)});
+    }
+    const attempts=()=>requests('credential_vault').filter(r=>Reflect.get(r,'retry'));
+    expect(attempts()).toHaveLength(0);
+    if(state==='locked') {
+      await retry.click();await expect(notice).toHaveCount(0);await expect(primary).toBeEnabled();
+      expect(attempts()).toHaveLength(1);expect(requests('inspect_environment')).toHaveLength(0);
+      await primary.click();await expect(dialog.locator('[data-ready=true]')).toHaveCount(3);
+      expect(attempts()).toHaveLength(1);
+    } else {
+      await expect(retry).toHaveCount(0);expect(requests('inspect_environment')).toHaveLength(0);
+    }
+    expect(batches).toEqual([]);expect(errors).toEqual([]);
+  });
 }
 
 test('four screens: language, one installation, provider gate, workspace roles and switches',async({page},info)=>{

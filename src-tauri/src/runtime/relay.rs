@@ -16,6 +16,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod chat_identity;
+
 type Slot = Weak<Mutex<Instance>>;
 /// Never relay credentials, upstream error bodies or private tool arguments.
 /// An SDK retry after a rejected response must not open another provider route.
@@ -396,6 +398,9 @@ pub(super) async fn dispatch(
     };
     let child = parent.is_some();
     let compact = request.identity().2 == crate::providers::ModelRole::Compaction;
+    if !child {
+        chat_identity::append(&mut body, &request);
+    }
     let request_id = Uuid::new_v4();
     let (mut reader, mut writer) = tokio::io::split(socket);
     let mut extra = [0];

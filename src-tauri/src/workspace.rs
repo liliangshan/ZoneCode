@@ -188,6 +188,10 @@ pub struct ProjectIndex {
     office: zonecode::remote::Snapshot,
     #[serde(rename = "systemEvents")]
     system_events: bool,
+    #[serde(rename = "conversationTitles")]
+    conversation_titles: bool,
+    #[serde(rename = "lastWorkspace")]
+    last_workspace: Option<storage::system::WorkspaceLocation>,
 }
 
 /// List projects without touching model metadata, vault entries, session files or source folders.
@@ -221,7 +225,30 @@ pub async fn list_projects(
         setup: guide.progress(),
         office: office.snapshot().await,
         system_events: true,
+        conversation_titles: true,
+        // Navigation metadata is optional; an unreadable hint must not hide the project list.
+        last_workspace: store.last_workspace().ok().flatten(),
     })
+}
+
+/// Record only the view chosen in the main window. This never opens or resumes a project.
+#[tauri::command]
+pub async fn remember_workspace(
+    webview: Webview,
+    state: State<'_, Owner>,
+    project_id: Uuid,
+    chat_area: Area,
+) -> Reply<()> {
+    let store = owner(&webview, &state)?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.remember_workspace(storage::system::WorkspaceLocation {
+            project_id,
+            chat_area,
+        })
+    })
+    .await
+    .map_err(|_| "无法保存上次打开的工作区。")?
+    .map_err(|e| storage_message(e, "无法保存上次打开的工作区。"))
 }
 
 /// Require the main local document and its original data lease before any account operation.

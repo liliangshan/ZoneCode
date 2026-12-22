@@ -51,6 +51,23 @@ impl Runtimes {
             .ok_or(Error::ProjectBusy)
     }
 
+    /// Keep the original generation and conversation bound through the metadata write.
+    pub fn rename_conversation(
+        &self,
+        store: &Store,
+        target: QueueTarget,
+        title: &str,
+    ) -> Result<String> {
+        self.with_queue(store, target, |_, queue| {
+            store.save_conversation_title(
+                target.project_id,
+                target.chat_area,
+                queue.queue_id,
+                title,
+            )
+        })
+    }
+
     fn reserve_conversation(
         &self,
         store: &Store,

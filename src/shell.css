@@ -98,6 +98,9 @@ svg { flex: none; }
 .folder-row button:hover:not(:disabled) { background: transparent; }
 .folder-row .disclosure:hover:not(:disabled) { background: var(--hover); }
 .area-link { flex: 1; justify-content: space-between; height: 33px; padding: 0 9px 0 32px; }
+.area-title { display: inline-flex; min-width: 0; align-items: center; gap: 7px; }
+.area-symbol { display: inline-flex; flex: none; align-items: center; color: var(--muted); }
+.area-row[data-active=true] .area-symbol { color: var(--text); }
 .area-row[data-active=true], .folder-row.folded-current { background: var(--active); color: var(--text); }
 .small-status { font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .dot { width: 6px; height: 6px; background: var(--muted); border-radius: 50%; flex: none; }
@@ -118,7 +121,15 @@ svg { flex: none; }
 .topbar { flex: none; height: 48px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--rule); }
 .destination, .toolbar { display: flex; align-items: center; gap: 8px; }
 .destination { flex: 1; min-width: 0; color: var(--quiet); }
-.destination strong { flex: none; color: var(--text); font-weight: 500; }
+.destination > .truncate { flex: none; max-width: 38%; }
+.conversation-heading, .edit-conversation-title { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; gap: 6px; }
+.destination .conversation-heading strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font-weight: 500; }
+.edit-conversation-title { height: 28px; padding: 0 5px; margin-inline-start: -5px; }
+.edit-conversation-title svg { color: var(--muted); }
+.edit-conversation-title:is(:hover,:focus-visible) svg { color: var(--text); }
+.panel-dialog.title-dialog { width: min(360px, calc(100vw - 32px)); }
+.title-dialog .settings-actions { justify-content: flex-end; }
+.title-dialog #edit-title-hint { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
 .slash { color: var(--muted); }
 .toolbar { gap: 4px; flex: none; }
 .remote-button { height: 28px; background: var(--hover); border: 1px solid var(--rule); padding: 0 9px; margin-right: 4px; font-size: 12px; gap: 6px; }
@@ -172,7 +183,9 @@ svg { flex: none; }
 }
 @media (max-width: 460px) {
   .destination { flex-direction: column; align-items: flex-start; gap: 0; line-height: 17px; font-size: 12px; }
-  .destination .truncate { max-width: 100%; }
+  .destination > .truncate { max-width: 100%; }
+  .edit-conversation-title { height: 21px; }
+  .conversation-heading, .edit-conversation-title { gap: 4px; }
   .slash { display: none; }
   .remote-button svg { display: none; }
 }

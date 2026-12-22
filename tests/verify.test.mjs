@@ -337,6 +337,37 @@ test('Z27 browser failures identify only source, line and engine for a focused r
   assert.ok(!JSON.stringify(bad).includes(root));
 });
 
+test('Layout failures retain the first attempt’s cell and source without retaining free text', async () => {
+  const data = browser('unexpected');
+  const spec = data.suites[0].specs[1];
+  Object.assign(spec, {file:'chat-content.spec.ts', line:964, title:'Z68 desktop tick layout zh-tw'});
+  const attempt = spec.tests[0].results[0];
+  attempt.annotations = [{type:'chat-layout',description:'underline:320:dark:tool:target'}];
+  attempt.error = {message:'unretained-synthetic-value', location:{file:join(root,'tests/browser/tickLinks.ts'),line:208}};
+  attempt.stdout = [{text:'unretained-synthetic-value'}];
+  attempt.attachments = [{body:'unretained-synthetic-value'}];
+  const check = async () => {
+    const report = await simulate('browser', JSON.stringify(data), 1);
+    assert.equal(report.exitCode, 1);
+    assert.ok(!JSON.stringify(report).includes(root));
+    return report.steps[0].tests.failures[0];
+  };
+  const base = {engine:'webkit',file:spec.file,line:964,status:'failed'};
+  const expected = {...base,layout:{language:'zh-tw',stage:'underline',width:320,theme:'dark',region:'tool',link:'target',
+    source:'tickLinks.ts',sourceLine:208}};
+  assert.deepEqual(await check(),expected);
+  spec.tests[0].results.push({status:'passed',annotations:[{type:'chat-layout',description:'selection'}]});
+  assert.deepEqual(await check(),expected);
+  attempt.annotations[0].description='hover:320:light:body:unretained-synthetic-value';
+  attempt.error.location.file='/unretained-synthetic-value/tickLinks.ts';
+  assert.deepEqual(await check(),{...base,layout:{language:'zh-tw'}});
+  attempt.annotations[0].description='history';
+  attempt.errorLocation={file:join(root,'tests/browser/chat-content.spec.ts'),line:74};
+  assert.deepEqual(await check(),{...base,layout:{language:'zh-tw',stage:'history',source:spec.file,sourceLine:74}});
+  spec.title+=' unretained-synthetic-value';
+  assert.deepEqual(await check(),base);
+});
+
 test('Z27 both engines must execute the listed identities; failures, skips and flaky retries are separate', async () => {
   const check = report => simulate('browser', 'prelude\n' + JSON.stringify(report));
   assert.equal((await check(browser())).exitCode, 0);

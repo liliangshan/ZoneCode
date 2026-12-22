@@ -256,6 +256,17 @@ fn read_post(socket: TcpStream, route: &str) -> (TcpStream, Value) {
     (socket, body)
 }
 
+/// At the upstream socket the entire native prefix must precede one desktop
+/// instruction bound to the same model already checked by read_post.
+fn assert_chat_identity(value: &Value, prefix: &str) {
+    let rule = value.as_str().unwrap().strip_prefix(prefix).unwrap();
+    assert!(rule.starts_with("[ZoneCode identity]\n"));
+    assert_eq!(rule.matches("[ZoneCode identity]").count(), 1);
+    assert!(rule.contains("ZoneCode desktop app") && rule.contains("Claude Code CLI"));
+    assert!(rule.contains(concat!("ZoneCode ", env!("CARGO_PKG_VERSION"))));
+    assert!(rule.ends_with("Configured model ID: \"fixture\""));
+}
+
 /// Emit a single valid provider event and flush, so the client cannot wait for an aggregate reply.
 pub(super) fn event(socket: &mut TcpStream, value: Value) {
     write!(
@@ -311,7 +322,10 @@ async fn installed_responses_cache() {
         let mut previous = None;
         for cached in [0, 70] {
             let (mut socket, mut body) = read_route(&listener, "responses");
-            assert!(body["instructions"].as_str().is_some_and(|s| !s.is_empty()));
+            let instructions = body["instructions"].as_str().unwrap();
+            assert!(instructions.contains("[ZoneCode identity]"));
+            assert_eq!(instructions.matches("[ZoneCode identity]").count(), 1);
+            assert!(instructions.ends_with("Configured model ID: \"fixture\""));
             assert!(
                 body["prompt_cache_key"]
                     .as_str()
@@ -459,6 +473,7 @@ async fn installed_stream_and_interrupt() {
         for n in 0..2 {
             let (mut socket, mut body) = read_request(&listener);
             let system = body["system"].as_array().unwrap();
+            assert_chat_identity(&system.last().unwrap()["text"], "");
             let ephemeral = |part: &Value| part["cache_control"]["type"] == "ephemeral";
             assert!(system.iter().any(ephemeral), "system cache hint lost");
             assert!(

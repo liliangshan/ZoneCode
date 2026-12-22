@@ -104,14 +104,17 @@ function playwright(output) {
 function browserTests(output, ids) {
   const data = playwright(output);
   const seen = { chromium: [], webkit: [] };
-  // Locate failed cases without persisting titles, assertion text, attachments or call logs.
+  // Only the allowlisted layout coordinates below may accompany the first failure.
   const failures = [];
-  const tests = browserReport(data, ({ id, file, line }, test, project) => {
+  const tests = browserReport(data, ({ id, file, line, title }, test, project) => {
     assert(['expected', 'unexpected', 'skipped', 'flaky'].includes(test.status));
     const first = test.results[0]?.status;
     if (first !== 'passed' && /^[\w-]+\.spec\.(ts|mjs)$/.test(file) && Number.isSafeInteger(line) && line > 0) {
       const status = ['failed', 'timedOut', 'interrupted', 'skipped'].includes(first) ? first : 'unknown';
-      failures.push({ engine: test.projectName, file, line, status });
+      const failure = { engine: test.projectName, file, line, status };
+      const layout = layoutFailure(file, title, test.results[0]);
+      if (layout) failure.layout = layout;
+      failures.push(failure);
     }
     project.firstPassed = (project.firstPassed ?? 0) + Number(first === 'passed');
     project.firstFailed = (project.firstFailed ?? 0) + Number(['failed', 'timedOut', 'interrupted'].includes(first));
@@ -131,6 +134,32 @@ function browserTests(output, ids) {
     }
   }
   return { tests, reason: data.errors.length ? 'browser-error' : undefined };
+}
+
+// The reporter shares a declaration line across seven languages. Never copy a
+// title, annotation, path, assertion message, attachment or call log verbatim.
+function layoutFailure(file, title, attempt) {
+  const match = /^(Z68|Z70) (desktop|non-queue) (tick|examples) layout (zh-cn|zh-tw|en|ja|ko|fr|de)$/.exec(title);
+  if (!match || file !== (match[2] === 'desktop' ? 'chat-content.spec.ts' : 'chat-adapter.spec.mjs')) return;
+  const result = { language: match[4] };
+  const label = Array.isArray(attempt?.annotations) && attempt.annotations.find(a => a?.type === 'chat-layout')?.description;
+  const cell = typeof label === 'string' && /^(setup|history|language|expand|input|resize|theme|width|reflow|focus|hover|focused|underline|style|count|compare|accessible|geometry|destination|screenshot|collapse|selection|draft|actions|isolation)(?::(320|760):(light|dark)(?::(user|body|tool)(?::(reference|target|long))?)?)?$/.exec(label);
+  if (cell) {
+    result.stage = cell[1];
+    if (cell[2]) Object.assign(result, { width: Number(cell[2]), theme: cell[3] });
+    if (cell[4]) result.region = cell[4];
+    if (cell[5]) result.link = cell[5];
+  }
+  const sources = [file, 'tickLinks.ts', 'tickExamples.ts', 'executionDesktop.ts'];
+  for (const location of [attempt?.error?.location, attempt?.errorLocation]) {
+    if (!Number.isSafeInteger(location?.line) || location.line <= 0) continue;
+    const source = sources.find(name => location.file === join(root, 'tests/browser', name) || location.file === name);
+    if (source) {
+      Object.assign(result, { source, sourceLine: location.line });
+      break;
+    }
+  }
+  return result;
 }
 
 export function evaluate(descriptor, result, inventory) {

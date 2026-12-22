@@ -157,6 +157,17 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
         assert!(id == [CHILD, PARENT, LAST][step - 2]);
     }
     let pass = mode == (Passthrough, false);
+    if matches!(step, 0 | 4) {
+        let value = match p {
+            Anthropic => &wire["system"],
+            V1Response if !pass => &wire["instructions"],
+            _ => {
+                assert_eq!(rows[0]["role"], "system");
+                &rows[0]["content"]
+            }
+        };
+        assert_chat_identity(value, if step == 0 { "" } else { "  end\n\n\n" });
+    }
     if step == 2 {
         match p {
             Anthropic => assert!(wire["system"] == json!([]) && rows.len() == 1),
@@ -175,7 +186,17 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
             } else {
                 &rows[0]["content"]
             };
-            assert_eq!(blocks.as_array().unwrap().len(), 3);
+            assert_eq!(blocks.as_array().unwrap().len(), 4);
+            assert_chat_identity(&blocks[3]["text"], "");
+            assert!(blocks[3].get("cache_control").is_none());
+            assert_eq!(
+                blocks[3]["type"],
+                if p == V1Response {
+                    "input_text"
+                } else {
+                    "text"
+                }
+            );
             for (i, text) in ["base", "middle", "tail"].iter().enumerate() {
                 assert!(blocks[i]["text"] == *text);
                 assert_eq!(
@@ -184,12 +205,13 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
                 );
             }
         } else if p == V1Response {
-            assert!(wire["instructions"] == "base\nmiddle\ntail");
+            assert_chat_identity(&wire["instructions"], "base\nmiddle\ntail\n");
         } else {
-            assert!(rows[0]["content"] == "base\nmiddle\ntail");
+            assert_chat_identity(&rows[0]["content"], "base\nmiddle\ntail\n");
         }
     }
-    let keyed = p != Anthropic && mode.1 && step >= 3;
+    // A main turn now has a stable, nonempty prefix even if the CLI supplied none.
+    let keyed = p != Anthropic && mode.1 && matches!(step, 0 | 3 | 4);
     assert_eq!(wire.get("prompt_cache_key").is_some(), keyed);
     assert_eq!(wire.get("prompt_cache_options").is_some(), keyed);
     if keyed {
@@ -418,12 +440,20 @@ async fn z66_three_protocol_posts_and_single_owner_with_or_without_slots() {
                 |posts: &[Value]| posts[..2].iter().filter(|v| v["system"].is_array()).count();
             let pass = mode == (Passthrough, false);
             let row = usize::from(p == OpenaiCompatible || p == V1Response && pass);
-            assert_eq!(counts(&control), [1, 1, 1 + row, 2 + row, 1 + row]);
-            assert!(
-                control[0].get("system").is_none()
-                    && control[1].get("system") == (p == Anthropic).then_some(&Value::Null)
+            assert_eq!(counts(&control), [1 + row, 1, 1 + row, 2 + row, 1 + row]);
+            assert_eq!(control[0]["system"].is_string(), p == Anthropic);
+            assert_eq!(control[0].get("system").is_some(), p == Anthropic);
+            assert_eq!(
+                control[0].get("instructions").is_some(),
+                p == V1Response && !pass
             );
-            assert!(control[..3].iter().all(|v| v.get("instructions").is_none()));
+            assert!(control[1].get("system") == (p == Anthropic).then_some(&Value::Null));
+            assert!(
+                control[1..3]
+                    .iter()
+                    .all(|v| v.get("instructions").is_none())
+            );
+            assert_eq!(arrays(&control), 0);
             let diff: Vec<_> = control
                 .iter()
                 .zip(&padded)

@@ -86,6 +86,118 @@ fn exclusive_conversations_survive_restart() {
 }
 
 #[test]
+fn titles_follow_the_conversation_without_changing_the_queue_or_transcript() {
+    let (tmp, store, [p, _], mut startup) = setup();
+    let id = p.project_id;
+    let main = (id, Area::Main);
+    let parallel = (id, Area::Parallel);
+    let r = controlled(fixture, 8);
+    r.open(&store, &startup, id);
+    let a = target(&r, &store, main);
+    let b = target(&r, &store, parallel);
+    r.submit_text(&store, input(&store, a, "First line\nSecond line"))
+        .unwrap();
+    saved(&store, a, |q| q.results.len() == 1);
+    let session = store.session(id, Area::Main).unwrap();
+    let before = session.queue().unwrap().fingerprint().unwrap();
+    let transcript = tmp
+        .path()
+        .join("data/sessions")
+        .join(id.to_string())
+        .join("main/messages.jsonl");
+    let bytes = fs::read(&transcript).unwrap();
+    let title = |store: &Store, owner| {
+        store
+            .conversation_rows(id, true)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.owner == Some(owner))
+            .unwrap()
+            .summary
+    };
+    assert_eq!(title(&store, Area::Main), "First line");
+    for invalid in ["a\nb".to_owned(), "a".repeat(121), "🙂".repeat(61)] {
+        assert_eq!(
+            r.rename_conversation(&store, a, &invalid),
+            Err(Error::InvalidName)
+        );
+    }
+    assert_eq!(
+        r.rename_conversation(&store, a, "  标题 🙂  ").unwrap(),
+        "标题 🙂"
+    );
+    assert_eq!(title(&store, Area::Parallel), "");
+    assert_eq!(session.queue().unwrap().fingerprint().unwrap(), before);
+    assert_eq!(fs::read(&transcript).unwrap(), bytes);
+    assert_eq!(target(&r, &store, main).generation, a.generation);
+    assert_eq!(
+        r.rename_conversation(
+            &store,
+            QueueTarget {
+                generation: a.generation + 1,
+                ..a
+            },
+            "stale"
+        ),
+        Err(Error::StaleRevision)
+    );
+    r.change_conversation(&store, &mut startup, a, None)
+        .unwrap();
+    assert_eq!(title(&store, Area::Main), "");
+    assert_eq!(
+        r.rename_conversation(&store, a, "late"),
+        Err(Error::StaleRevision)
+    );
+    r.change_conversation(&store, &mut startup, b, Some(a.queue_id))
+        .unwrap();
+    assert_eq!(title(&store, Area::Parallel), "标题 🙂");
+    assert_eq!(store.conversation_rows(id, true).unwrap().len(), 2);
+    assert_eq!(store.conversations(id).unwrap().len(), 3);
+    assert!(r.shutdown());
+    drop(r);
+    drop(store);
+    let store = Store::open(&tmp.path().join("data")).unwrap();
+    assert_eq!(title(&store, Area::Parallel), "标题 🙂");
+    assert_eq!(
+        store.save_conversation_title(id, Area::Main, a.queue_id, "wrong"),
+        Err(Error::StaleRevision)
+    );
+    assert_eq!(
+        store
+            .save_conversation_title(id, Area::Parallel, a.queue_id, " ")
+            .unwrap(),
+        "First line"
+    );
+    assert_eq!(title(&store, Area::Parallel), "First line");
+    assert_eq!(fs::read(&transcript).unwrap(), bytes);
+}
+
+#[test]
+fn optional_title_rejects_invalid_lines_and_never_overwrites_an_unknown_schema() {
+    let (tmp, store, [p, _], _startup) = setup();
+    let id = p.project_id;
+    let area = Area::Main;
+    let queue = store.session(id, area).unwrap().queue().unwrap();
+    let save = |text| store.save_conversation_title(id, area, queue.queue_id, text);
+    let path = tmp
+        .path()
+        .join("data/sessions")
+        .join(id.to_string())
+        .join("main/title.json");
+    for invalid in ["\u{2028}title", "title\u{2029}", "title\t"] {
+        assert_eq!(save(invalid), Err(Error::InvalidName));
+    }
+    assert!(!path.exists());
+    let newer = br#"{"schemaVersion":9999,"text":"future title"}"#;
+    fs::write(&path, newer).unwrap();
+    let list = store.conversation_rows(id, true).unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|row| row.summary.is_empty()));
+    assert_eq!(save("replacement"), Err(Error::UnsupportedVersion));
+    assert_eq!(fs::read(path).unwrap(), newer);
+}
+
+#[test]
 fn running_or_queued_conversation_is_not_displaced() {
     let (_tmp, store, [p, _], mut startup) = setup();
     let id = p.project_id;
@@ -186,10 +298,10 @@ async fn verify_handoff(update: bool) {
             0 => a,
             1 => {
                 if update {
-                    let root = store.runtime_root();
+                    let worker = store.clone();
                     let plan = tokio::task::spawn_blocking(move || {
                         environment::update_tools(
-                            &root,
+                            &worker,
                             &[],
                             environment::Region::International,
                             &|_| {},

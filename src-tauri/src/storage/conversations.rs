@@ -91,6 +91,37 @@ pub struct Conversation {
     pub owner: Option<Area>,
 }
 
+/// Optional display metadata belongs to the conversation, not its current area.
+/// A title never participates in queue recovery, execution, or CLI history.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Title {
+    schema_version: u32,
+    conversation_id: Uuid,
+    text: String,
+}
+
+impl Title {
+    fn valid(text: &str) -> bool {
+        text.encode_utf16().count() <= 120
+            && !text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    }
+
+    fn read(dir: &std::path::Path, id: Uuid) -> Result<Option<Self>> {
+        let path = dir.join("title.json");
+        if !exists(&path, false)? {
+            return Ok(None);
+        }
+        let title: Self = read(&path)?;
+        if title.conversation_id != id || !Self::valid(&title.text) {
+            return Err(Error::InvalidData);
+        }
+        Ok(Some(title))
+    }
+}
+
 impl Store {
     fn session_root(&self, id: Uuid) -> Result<PathBuf> {
         let root = self.dir("sessions")?.join(id.to_string());
@@ -154,6 +185,11 @@ impl Store {
     }
     /// Read only this application's own project inventory; never enumerate a user's external CLI home.
     pub fn conversations(&self, id: Uuid) -> Result<Vec<Conversation>> {
+        self.conversation_rows(id, false)
+    }
+
+    /// The sidebar needs at most two rows, even in a project with years of history.
+    pub fn conversation_rows(&self, id: Uuid, selected_only: bool) -> Result<Vec<Conversation>> {
         let index = {
             let _gate = lock(&self.projects)?;
             self.recovery_project(id)?
@@ -164,6 +200,9 @@ impl Store {
         let mut ids = HashSet::new();
         let mut rows = Vec::new();
         for loc in index.locations() {
+            if selected_only && index.owner(loc).is_none() {
+                continue;
+            }
             let key = match loc {
                 Location::Original(_) => self.conversation_queue(id, loc)?.queue_id,
                 Location::Saved(key) => key,
@@ -171,14 +210,19 @@ impl Store {
             if !ids.insert(key) {
                 return Err(Error::InvalidData);
             }
-            let path = self.conversation_dir(id, loc)?.join("messages.jsonl");
+            let dir = self.conversation_dir(id, loc)?;
+            let path = dir.join("messages.jsonl");
             let snapshot = transcript::snapshot(&path)?;
             let last_modified = fs::metadata(&path)?
                 .modified()?
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
-            let summary = transcript::summary(snapshot)?;
+            // A damaged optional label cannot hide an otherwise readable chat.
+            let summary = match Title::read(&dir, key).ok().flatten() {
+                Some(title) if !title.text.is_empty() => title.text,
+                _ => transcript::summary(snapshot)?,
+            };
             rows.push(Conversation {
                 id: key,
                 summary,
@@ -188,6 +232,49 @@ impl Store {
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.last_modified));
         Ok(rows)
+    }
+
+    /// Serialize title publication with selection. Never create or touch a transcript,
+    /// mutate a queue or use a caller-provided filesystem path for a display edit.
+    pub(crate) fn save_conversation_title(
+        &self,
+        id: Uuid,
+        area: Area,
+        expected: Uuid,
+        text: &str,
+    ) -> Result<String> {
+        if !Title::valid(text) {
+            return Err(Error::InvalidName);
+        }
+        let title = Title {
+            schema_version: SCHEMA,
+            conversation_id: expected,
+            text: text.trim().to_owned(),
+        };
+        let _gate = lock(&self.projects)?;
+        self.recovery_project(id)?
+            .filter(|p| !p.removed)
+            .ok_or(Error::UnknownProject)?;
+        let loc = self.location(id, area)?;
+        let writer = self.session_writer(id, area)?;
+        let _guard = lock(&writer)?;
+        if self.conversation_queue(id, loc)?.queue_id != expected {
+            return Err(Error::StaleRevision);
+        }
+        let dir = self.conversation_dir(id, loc)?;
+        let path = dir.join("title.json");
+        let previous = Title::read(&dir, expected)?;
+        let summary = if title.text.is_empty() {
+            transcript::summary(transcript::snapshot(&dir.join("messages.jsonl"))?)?
+        } else {
+            title.text.clone()
+        };
+        if previous.is_some() {
+            atomic::write(&path, &title)?;
+        } else if !title.text.is_empty() {
+            atomic::json(&path, &title)?.create()?;
+        }
+        Ok(summary)
     }
 
     /// Registry and slot locks are held by the caller. Only publication of the

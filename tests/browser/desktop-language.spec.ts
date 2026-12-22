@@ -201,7 +201,7 @@ test('Z34 sample resend labels, unsent edits and return focus follow live langua
   await draft.fill('sample'); await draft.press('Enter');
   const row = chat.locator('[data-role=user]');
   await row.hover();
-  const trigger = row.locator('.userMessageActions_07S1Yg button');
+  const trigger = row.locator('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg');
   await trigger.press('Enter');
   const editor = row.locator('textarea');
   await expect(editor).toBeFocused();
@@ -419,6 +419,11 @@ for (const code of codes) test(`Z34 desktop prompt, keyboard, tool labels and er
   await submit();
   await expect(chat.locator('[data-role=user]')).toHaveCount(1);
   await expect(chat.locator('.userMessageActions_07S1Yg')).toHaveCount(0);
+  const copy = chat.locator('[data-role=user] .user-message-copy');
+  const copyNames = { 'zh-cn':'复制','zh-tw':'複製',en:'Copy',ja:'コピー',ko:'복사',fr:'Copier',de:'Kopieren' };
+  await expect(copy).toHaveAccessibleName(copyNames[code]);
+  await copy.press('Enter');
+  await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'probe').copied)).toBe('测试任务');
   const task = chat.locator('[data-state=running]');
   const identity = await task.getAttribute('data-item-id');
   const stats = [];

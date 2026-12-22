@@ -31,7 +31,7 @@ export function Releases() {
   }
   return <>
     <details className="release-notes"><summary>{t('版本说明')}</summary>
-      <p>{t('支持项目双区队列、只读归档和模型配置备份。远程任务派发尚未开放。')}</p>
+      <p>{t('助手自我介绍时会说明 ZoneCode 版本号和所选模型。启动时恢复上次打开的工作区。远程任务派发尚未开放。')}</p>
     </details>
     <div className="settings-actions">
       <button disabled={busy || !isTauri()} onClick={() => request(false)}>{t('检查更新')}</button>

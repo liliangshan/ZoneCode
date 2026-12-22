@@ -311,6 +311,68 @@ for (const fast of ['saved','missing']) test(`task process: watch missed, ${fast
   expect(errors).toEqual([]);
 });
 
+for (const hit of [false,true]) test(`message copy: ${hit?'high':'low'} hit rate, user bubble and restored answer`,async({page},info)=>{
+  const {chat,submit,push,calls,errors,input}=await desktop(page);
+  await page.evaluate(()=>Reflect.get(window,'probe').structured=true);
+  await submit();
+  const executionId=await page.evaluate(()=>Reflect.get(window,'probe').owner.executionId);
+  const usage={input:hit?1:36927,output:36,cached:hit?99:0,cacheWrite:0};
+  const request={executionId,modelRequestId:'only',ordinal:0,origin:'main',state:'completed',usageRevision:1,usage};
+  const answer='说明：**保留原文**\n第二行。';
+  await push({type:'request',modelRequestId:'only',request});
+  await push({type:'text',segment:0,modelRequestId:'only',delta:answer});
+  await push({type:'finalParts',segments:[0]});
+  await push({type:'taskState',phase:'succeeded'});await push({type:'terminal',outcome:'succeeded'});
+  const user=chat.locator('[data-role=user]'), reply=chat.locator('.task-answer');
+  const foot=reply.locator('.assistantUsageFooter_07S1Yg'),copy=reply.locator('.task-final-copy');
+  const userCopy=user.getByRole('button',{name:'复制',exact:true});
+  const copied=()=>page.evaluate(()=>Reflect.get(window,'probe').copied);
+  await expect(copy).toBeVisible();await user.hover();
+  await chat.locator('[data-role=messages]').screenshot({path:info.outputPath('messages.png')});
+  await expect.soft(userCopy).toHaveCount(1);
+  await expect(foot.locator(':scope > .task-final-copy')).toHaveCount(1);
+  for(const restored of [false,true]) {
+    if(restored){
+      await page.locator('[data-area=parallel]').click();await expect(reply).toHaveCount(0);
+      await page.locator('[data-area=main]').click();
+    }
+    await expect(copy).toHaveCount(1);await expect(foot.locator('.task-final-copy')).toHaveCount(1);
+    await expect(foot).toContainText(hit?'99%':'0%');
+    await expect(foot.locator('.assistantUsageFooter_07S1Yg__solution')).toHaveCount(hit?0:1);
+    if(!hit){
+      const help=foot.locator('.assistantUsageFooter_07S1Yg__solution');
+      await help.press('Enter');await expect(chat.locator('[data-role=cache-solution-dialog]')).toBeVisible();
+      await page.keyboard.press('Escape');await expect(help).toBeFocused();
+    }
+    await expect(userCopy).toBeVisible();await expect(user.locator('button')).toHaveCount(1);
+    await input.fill('保留未发送草稿');
+    for(const width of [760,320]){
+      const colorScheme=width===320?'light':'dark';
+      await page.setViewportSize({width:width===320?320:width+550,height:820});await page.emulateMedia({colorScheme});
+      await expect(chat.locator('html')).toHaveAttribute('data-theme',colorScheme);
+      await userCopy.hover();await userCopy.click();await expect.poll(copied).toBe('测试任务');
+      expect(await user.evaluate(e=>{
+        const b=e.querySelector('.userMessage_07S1Yg')!.getBoundingClientRect(), c=e.querySelector('button')!.getBoundingClientRect();
+        return c.top>=b.bottom && Math.abs(c.right-b.right)<3 && c.width>16 && c.height>=16;
+      })).toBe(true);
+      if(!restored)await user.screenshot({path:info.outputPath(`user-${width}.png`)});
+      await copy.hover();await copy.press('Enter');await expect.poll(copied).toBe(answer);
+      await expect(input).toHaveValue('保留未发送草稿');
+      const layout=await foot.evaluate(el=>{
+        const node=el.querySelector('.task-final-copy')!, r=node.getBoundingClientRect(), range=el.ownerDocument.createRange();
+        range.selectNodeContents(el.querySelector('.assistantUsageFooter_07S1Yg__solution')||el.firstChild!);
+        const prior=Array.from(range.getClientRects()).at(-1)!;
+        return {inline:r.left>=prior.right && r.top<prior.bottom && r.bottom>prior.top,overflow:el.scrollWidth-el.clientWidth};
+      });
+      if(width===760)expect(layout.inline).toBe(true);
+      expect(layout.overflow).toBeLessThanOrEqual(1);
+      if(!restored)await reply.screenshot({path:info.outputPath(`reply-${width}.png`)});
+    }
+    await page.setViewportSize({width:1120,height:740});
+  }
+  expect((await calls()).map(c=>c.command)).toEqual(['submit_execution','watch_execution']);expect(errors).toEqual([]);
+});
+
 for (const scoped of [false,true]) test(`task process: direct answer with ${scoped?'scoped':'turn'} usage needs no process`,async({page},info)=>{
   const {chat,submit,push,calls,errors}=await desktop(page);
   await page.evaluate(()=>Reflect.get(window,'probe').structured=true);

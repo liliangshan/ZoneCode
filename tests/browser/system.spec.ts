@@ -137,7 +137,8 @@ test('Keyboard from composer stops only one area; search and dialogs do not forw
   const chat=page.frameLocator('iframe');const draft=chat.locator('[data-role=composer]');
   const running=chat.locator('[data-state=running]');const selected=page.locator('.destination');
   await draft.fill('主区保留');await draft.press('Enter');await expect(running).toContainText('主区保留');
-  await draft.press('Control+[');await expect(selected).toContainText('并行任务区');
+  await draft.press('Control+[');await expect(selected.locator('.area-symbol')).toHaveAccessibleName('并行任务区');
+  await expect(selected.locator('strong')).toHaveText('新会话');
   await expect(chat.locator('[data-role=messages]')).toContainText('在并行任务区中输入任务');
   await draft.fill('只停止并行区');await draft.press('Enter');await expect(running).toContainText('只停止并行区');
   const search=page.getByRole('textbox',{name:'搜索项目'});await search.click();

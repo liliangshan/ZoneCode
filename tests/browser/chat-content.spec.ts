@@ -4,7 +4,7 @@ import { desktop } from './executionDesktop';
 import { riverPng } from './riverPng';
 import { linkLayout, linkSample } from './inlineLinks';
 import {boundaryText,checkLiteralBoundaries,checkExampleDraft,checkExamples,checkProse,complete,copyExample,exampleOffsets,exampleRows,exampleSegments,exampleUser,partial,selectExample} from './tickExamples';
-import {address,expectedMarks,expectedUser,layoutSegments,layoutUser,literalRows,longLine,markdownCases,
+import {address,expectedMarks,expectedUser,layoutSegments,layoutStage,layoutUser,literalRows,longLine,markdownCases,
   markdownReport,punctuationRows,scanReport,tickLayout,userReport,userRows} from './tickLinks';
 
 test.use({ serviceWorkers: 'block', screenshot: 'off' });
@@ -866,6 +866,29 @@ test('Z68 Markdown compatibility, split, terminal, history and expanded tool',as
   await isolated(['submit_execution','watch_execution']);
 });
 
+test('message copy: user originals, private attachment labels and language switches stay isolated',async({page,baseURL})=>{
+  const {chat,input,history,copied,actions,isolated}=await setup(page,baseURL!);
+  const original='  first  `literal`\n\n**next** '+address+'  \n';
+  await history([{kind:'text',id:'body',text:'sample'}],original);
+  await input.fill('draft');
+  const button=chat.locator('[data-id=sample-user] .user-message-copy');
+  await button.press('Enter');await copied(original);
+  await chat.locator('html').evaluate(el=>{
+    const send=Reflect.get(el.ownerDocument.defaultView!,'emitSample');
+    send({type:'message/append',message:{id:'private',role:'user',privateAttachmentPrompt:true,text:'not displayed',segments:[
+      {kind:'text',id:'first',text:'public line'}, {kind:'text',id:'second',sourceText:'second line'}]}});
+    send({type:'message/append',message:{id:'blank',role:'user',text:'  ',segments:[]}});
+    send({type:'message/append',message:{id:'image-result-fixture',role:'user',segments:[{kind:'text',text:'status'}]}});
+    send({type:'i18n/update',language:'de'});
+  });
+  await expect(button).toHaveAccessibleName('Kopieren');
+  await expect(chat.locator('[data-id=blank] .user-message-copy,[data-id=image-result-fixture] .user-message-copy')).toHaveCount(0);
+  const label=chat.locator('[data-id=private] .user-message-copy');
+  await expect(label).toHaveAccessibleName('Kopieren');await label.hover();await label.click();
+  await copied('public line\nsecond line');await expect(input).toHaveValue('draft');
+  expect(await actions()).toEqual({...noActions,copies:2});await isolated([]);
+});
+
 test('Z68 selected text and bare target after a literal tick survive copy and language change',async({page,baseURL})=>{
   const {chat,history,copied,actions,input,isolated}=await setup(page,baseURL!);
   const text='literal ` **plain** '+address+' end';
@@ -962,12 +985,15 @@ test('Z68 long line scan and plain rendering stay bounded',async({page,baseURL})
 });
 
 for(const language of Object.keys(languages))test(`Z68 desktop tick layout ${language}`,async({page,baseURL},info)=>{
+  layoutStage(info,'setup');
   const {chat,history,actions,isolated}=await setup(page,baseURL!,language);
+  layoutStage(info,'history');
   await history(layoutSegments,layoutUser);
   await tickLayout(chat,language,info,async(width,theme)=>{
     await page.setViewportSize({width:width===320?320:1310,height:1080});await page.emulateMedia({colorScheme:theme});
   });
-  expect(await actions()).toEqual(noActions);await isolated([]);
+  layoutStage(info,'actions');expect(await actions()).toEqual(noActions);
+  layoutStage(info,'isolation');await isolated([]);
 });
 
 test('Z70 long line keeps example targets local with repeated title-like text',async({page,baseURL})=>{
@@ -1040,13 +1066,17 @@ test('Z70 desktop right single quote in live text, tool and completed history',a
 });
 
 for(const language of Object.keys(languages))test(`Z70 desktop examples layout ${language}`,async({page,baseURL},info)=>{
+  layoutStage(info,'setup');
   const {chat,history,actions,isolated}=await setup(page,baseURL!,language);
+  layoutStage(info,'history');
   await history(exampleSegments,exampleUser);
   await tickLayout(chat,language,info,async(width,theme)=>{
     await page.setViewportSize({width:width===320?320:1310,height:1080});await page.emulateMedia({colorScheme:theme});
   },true);
+  layoutStage(info,'draft',320,'dark');
   await page.setViewportSize({width:320,height:1080});
   await expect.poll(()=>chat.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(320);
   await checkExampleDraft(chat,message=>chat.locator('html').evaluate((el,m)=>Reflect.get(el.ownerDocument.defaultView!,'emitSample')(m),message));
-  expect(await actions()).toEqual(noActions);await isolated([]);
+  layoutStage(info,'actions');expect(await actions()).toEqual(noActions);
+  layoutStage(info,'isolation');await isolated([]);
 });

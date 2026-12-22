@@ -87,21 +87,22 @@ fn normal_and_resumed_chats_use_cli_defaults_with_isolated_settings() {
 #[test]
 fn empty_private_directory_never_uses_global_tools_or_downloads() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap().join("private");
-    let plan = Inspection::discover(&root, &[]).unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let root = store.runtime_root();
+    let plan = Inspection::discover(&store, &[]).unwrap();
     assert!(plan.program.is_none() && plan.tools.iter().all(|t| !t.installed && !t.ready));
-    assert!(tool_node(&root, &[], &[semver::VersionReq::STAR]).is_none());
+    assert!(tool_node(&store, &[], &[semver::VersionReq::STAR]).is_none());
     assert_eq!(
-        plan.install_missing(&root, &[], Uuid::new_v4(), &|| false, &|_| {})
+        plan.install_missing(&store, &[], Uuid::new_v4(), &|| false, &|_| {})
             .unwrap_err(),
         Issue::Stale
     );
     assert_eq!(
-        plan.install_missing(&root, &[], plan.token, &|| true, &|_| {})
+        plan.install_missing(&store, &[], plan.token, &|| true, &|_| {})
             .unwrap_err(),
         Issue::Stale
     );
-    let cn = Inspection::review(&root, &[], Region::China).unwrap();
+    let cn = Inspection::review(&store, &[], Region::China).unwrap();
     assert_ne!(cn.token, plan.token);
     assert!(
         cn.tools
@@ -109,19 +110,20 @@ fn empty_private_directory_never_uses_global_tools_or_downloads() {
             .all(|t| t.package.source == "cdn.npmmirror.com")
     );
     assert_eq!(
-        cn.install_missing(&root, &[], plan.token, &|| false, &|_| {})
+        cn.install_missing(&store, &[], plan.token, &|| false, &|_| {})
             .unwrap_err(),
         Issue::Stale
     );
     assert!(!root.exists());
-    assert!(Inspection::discover(&root, &[root.parent().unwrap().to_owned()]).is_err());
+    assert!(Inspection::discover(&store, &[root.parent().unwrap().to_owned()]).is_err());
 }
 
 #[test]
 fn invalid_or_linked_tools_cannot_be_probed() {
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
-    let root = base.join("private");
+    let store = Store::open(temp.path()).unwrap();
+    assert_eq!(store.unlock_vault(false), "ready");
+    let root = store.runtime_root();
     fs::create_dir(&root).unwrap();
     for kind in [Component::Cli, Component::Node, Component::Npx] {
         let path = Package::current(kind).unwrap().path(&root);
@@ -129,7 +131,7 @@ fn invalid_or_linked_tools_cannot_be_probed() {
         fs::write(path, b"unverified").unwrap();
     }
     assert!(
-        Inspection::discover(&root, &[])
+        Inspection::discover(&store, &[])
             .unwrap()
             .tools
             .iter()
@@ -137,10 +139,11 @@ fn invalid_or_linked_tools_cannot_be_probed() {
     );
     #[cfg(unix)]
     {
-        let alias = base.join("link");
-        std::os::unix::fs::symlink(root, &alias).unwrap();
+        let linked = Store::open(&temp.path().join("linked")).unwrap();
+        assert_eq!(linked.unlock_vault(false), "ready");
+        std::os::unix::fs::symlink(root, linked.runtime_root()).unwrap();
         assert_eq!(
-            Inspection::discover(&alias, &[]).unwrap_err(),
+            Inspection::discover(&linked, &[]).unwrap_err(),
             Issue::Storage
         );
     }
@@ -164,14 +167,15 @@ fn fresh_profile_ignores_verified_tools_in_old_directory() {
             .replay(&old.runtime_root(), &archive)
             .unwrap();
     }
-    assert!(Inspection::present(&old.runtime_root(), &[]));
+    assert_eq!(old.unlock_vault(false), "ready");
+    assert!(Inspection::present(&old, &[]));
     let profile = Store::open_profile(&home).unwrap();
     let root = home.join(".zonecode/.runtime");
     assert_eq!(profile.runtime_root(), root);
-    let plan = Inspection::discover(&root, &[]).unwrap();
+    let plan = Inspection::discover(&profile, &[]).unwrap();
     assert!(plan.program.is_none() && plan.tools.iter().all(|t| !t.installed));
     assert!(!root.exists());
-    assert!(Inspection::present(&old.runtime_root(), &[]));
+    assert!(Inspection::present(&old, &[]));
 }
 
 #[test]
@@ -183,9 +187,9 @@ fn private_toolchain_rechecks_all_three_and_reuses_valid_files() {
     let plan = stage_fixture(&store).unwrap();
     let active = plan.program.unwrap();
     assert!(plan.tools.iter().all(|tool| tool.ready));
-    assert!(Inspection::present(&root, &[]));
+    assert!(Inspection::present(&store, &[]));
     assert_eq!(
-        tool_node(&root, &[], &[semver::VersionReq::STAR]),
+        tool_node(&store, &[], &[semver::VersionReq::STAR]),
         Some(active.node.clone())
     );
     let command = active
@@ -199,7 +203,7 @@ fn private_toolchain_rechecks_all_three_and_reuses_valid_files() {
     );
     let node = fs::read(&active.node).unwrap();
     fs::remove_file(&active.node).unwrap();
-    let partial = Inspection::discover(&root, &[]).unwrap();
+    let partial = Inspection::discover(&store, &[]).unwrap();
     assert!(
         partial.program.is_none()
             && partial.tools[0].ready
@@ -216,21 +220,21 @@ fn private_toolchain_rechecks_all_three_and_reuses_valid_files() {
     assert_eq!(fs::read(&active.node).unwrap(), node);
     let dep = active.npx.parent().unwrap().join("npm-cli.js");
     fs::write(&dep, b"invalid").unwrap();
-    let damaged = Inspection::discover(&root, &[]).unwrap();
+    let damaged = Inspection::discover(&store, &[]).unwrap();
     assert!(
         damaged.program.is_none()
             && damaged.tools[0].ready
             && damaged.tools[1].ready
             && !damaged.tools[2].ready
     );
-    assert!(!Inspection::present(&root, &[]));
+    assert!(!Inspection::present(&store, &[]));
     let source = PathBuf::from(env::var_os("ZONECODE_TEST_NPM_ARCHIVE").unwrap());
     Package::current(Component::Npx)
         .unwrap()
         .replay(&root, &source)
         .unwrap();
     assert_eq!(
-        Inspection::discover(&root, &[]).unwrap().program,
+        Inspection::discover(&store, &[]).unwrap().program,
         Some(active)
     );
     println!(

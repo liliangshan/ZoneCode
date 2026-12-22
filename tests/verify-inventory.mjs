@@ -10,7 +10,7 @@ const read = file => readFileSync(join(root, file), 'utf8');
 const git = (...args) => execFileSync('git', ['--no-optional-locks', ...args], {
   cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
 });
-const inputs = ['.gitattributes', '.gitignore', 'CHANGELOG.md', 'CONTRIBUTING.md', 'DISTRIBUTION.md',
+const inputs = ['.gitattributes', '.gitignore', 'CHANGELOG.md', 'CLAUDE.md', 'CONTRIBUTING.md', 'DISTRIBUTION.md',
   'LICENSE', 'README.md', 'TEST_BUILD.txt', 'THIRD_PARTY_NOTICES.txt', 'index.html', 'package-lock.json',
   'package.json', 'playwright.config.ts', 'rust-toolchain.toml', 'tsconfig.json', 'tsconfig.chat.json', 'vite.config.ts',
   'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/build.rs', 'src-tauri/tauri.conf.json',

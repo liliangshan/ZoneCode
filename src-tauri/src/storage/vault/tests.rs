@@ -152,6 +152,73 @@ fn shared_unlock_denial_retry_and_restart() {
     assert!(store.provider_key(&p).unwrap().unwrap().as_slice() == b"rotated");
 }
 #[test]
+fn runtime_selection_uses_the_same_cold_read_and_survives_reconciliation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let backend = Arc::new(Memory::default());
+    let store = open(&root, &backend);
+    let provider = Uuid::new_v4();
+    store
+        .write_provider(
+            edit(provider, None),
+            true,
+            Some(Zeroizing::new("key".into())),
+        )
+        .unwrap();
+    let [first, second, late] = [(); 3].map(|_| Uuid::new_v4());
+    assert_eq!(store.runtime_seal().unwrap(), None);
+    store.save_runtime_seal(None, first, &[1; 32]).unwrap();
+    assert_eq!(
+        failing(VAULT, Fault::Full, || store.save_runtime_seal(
+            Some(first),
+            second,
+            &[2; 32]
+        )),
+        Error::StorageFull
+    );
+    assert_eq!(store.runtime_seal().unwrap(), Some((first, [1; 32])));
+    store
+        .save_runtime_seal(Some(first), second, &[2; 32])
+        .unwrap();
+    assert_eq!(
+        store.save_runtime_seal(Some(first), late, &[3; 32]),
+        Err(Error::StaleRevision)
+    );
+    let bytes = fs::read(root.join(VAULT)).unwrap();
+    assert!(!bytes.windows(32).any(|w| w == [2; 32]));
+    assert!(!bytes.windows(16).any(|w| w == first.as_bytes()));
+    store.close_vault();
+    assert!(store.runtime_seal().is_err());
+    drop(store);
+    let store = open(&root, &backend);
+    backend.reads.store(0, SeqCst);
+    parallel(&store, "ready");
+    for _ in 0..3 {
+        assert_eq!(
+            store.clone().runtime_seal().unwrap(),
+            Some((second, [2; 32]))
+        );
+        let p = store.catalog().unwrap().providers.remove(0);
+        assert_eq!(store.provider_key(&p).unwrap().unwrap().as_slice(), b"key");
+    }
+    assert_eq!(backend.reads.load(SeqCst), 1);
+    assert_eq!(backend.creates.load(SeqCst), 1);
+    assert_eq!(fs::read(root.join(VAULT)).unwrap(), bytes);
+    drop(store);
+    let store = open(&root, &backend);
+    backend.denied.store(true, SeqCst);
+    assert_eq!(store.unlock_vault(false), "locked");
+    assert!(store.runtime_seal().is_err());
+    assert!(
+        store
+            .save_runtime_seal(Some(second), late, &[3; 32])
+            .is_err()
+    );
+    assert_eq!(backend.reads.load(SeqCst), 2);
+    assert_eq!(fs::read(root.join(VAULT)).unwrap(), bytes);
+}
+
+#[test]
 fn legacy_is_never_anonymous_or_imported() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("data");

@@ -59,6 +59,8 @@ test('About: offline notes, explicit check, one failure, retry, stable result an
   await expect(modal).toContainText(`ZoneCode ${version} · 测试版 · 无发行签名`);
   await modal.locator('.release-notes summary').press('Enter');
   await expect(modal.locator('.release-notes p')).toBeVisible();
+  await expect(modal.locator('.release-notes')).toContainText('ZoneCode 版本号');
+  await expect(modal.locator('.release-notes')).toContainText('恢复上次打开的工作区');
   await expect(modal.locator('.release-notes')).toContainText('远程任务派发尚未开放');
   expect(commands).toEqual([]);
   await button('检查更新').click();

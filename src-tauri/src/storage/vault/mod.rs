@@ -55,6 +55,18 @@ pub(super) struct Binding {
     entry: Uuid,
     scope: Scope,
 }
+const RUNTIME: u8 = 4;
+impl Binding {
+    // The authenticated owner is the immutable set ID, not a path from disk or IPC.
+    fn runtime(vault: Uuid, id: Uuid) -> Self {
+        Self {
+            vault,
+            entry: id,
+            scope: Scope::new(RUNTIME, id, b"zonecode/runtime/receipt/sha256/v1"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Stamp {
@@ -328,6 +340,10 @@ impl Store {
         let mut file = session.load(&path)?;
         session.revision = file.revision;
         let mut live = HashSet::new();
+        // Unlike provider bindings, the active runtime has no external selector.
+        if let Some(runtime) = file.runtime()? {
+            live.insert(runtime.entry);
+        }
         for b in refs {
             if !live.insert(b.entry) || !file.contains(b) {
                 return Err(BAD);
@@ -502,6 +518,51 @@ impl Store {
         }
         result
     }
+    /// The startup worker already unlocked this profile. Never prompt while inspecting
+    /// tools, and never interpret a locked or damaged vault as a fresh install.
+    pub(crate) fn runtime_seal(&self) -> Result<Option<(Uuid, [u8; 32])>> {
+        self.with_vault(|s, _, file| {
+            let Some(binding) = file.runtime()? else {
+                return Ok(None);
+            };
+            let digest = file.open(&s.key, binding)?;
+            Ok(Some((
+                binding.entry,
+                digest.as_slice().try_into().map_err(|_| BAD)?,
+            )))
+        })
+    }
+
+    /// Publish the selected set and its receipt together, only after staging has
+    /// completed. Keep the previous selection on a pre-publication failure.
+    pub(crate) fn save_runtime_seal(
+        &self,
+        previous: Option<Uuid>,
+        id: Uuid,
+        digest: &[u8; 32],
+    ) -> Result<()> {
+        self.with_vault(|s, path, file| {
+            let current = file.runtime()?;
+            if current.map(|b| b.entry) != previous || previous == Some(id) || id.is_nil() {
+                return Err(Error::StaleRevision);
+            }
+            let binding = Binding::runtime(s.id, id);
+            // Seal before retiring the old record, including its nonce in collision checks.
+            file.insert(&s.key, binding, digest)?;
+            if let Some(old) = current {
+                file.remove(old)?;
+            }
+            s.commit(path, file, false)?;
+            let saved = s.load(path)?;
+            if saved.runtime()?.map(|b| b.entry) != Some(id)
+                || saved.open(&s.key, binding)?.as_slice() != digest
+            {
+                return Err(BAD);
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn vault_save(&self, b: Binding, key: &[u8]) -> Result<()> {
         self.with_vault(|s, path, file| {
             file.insert(&s.key, b, key)?;

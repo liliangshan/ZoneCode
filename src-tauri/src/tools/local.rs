@@ -97,7 +97,7 @@ impl Entry {
     pub(super) fn inspect_with(
         store: &Store,
         path: &Path,
-        find: impl FnOnce(&Path, &[PathBuf], &[VersionReq]) -> Option<PathBuf>,
+        find: impl FnOnce(&Store, &[PathBuf], &[VersionReq]) -> Option<PathBuf>,
     ) -> Result<Self> {
         let roots = store.workspace_roots().map_err(|_| Issue::Stale)?;
         if !path.is_absolute() || roots.iter().any(|root| path.starts_with(root)) {
@@ -116,7 +116,7 @@ impl Entry {
         let mut install = None;
         if javascript {
             engines = requirement(&path)?;
-            node = find(&store.runtime_root(), &roots, &engines);
+            node = find(store, &roots, &engines);
             if node.is_none() {
                 let package = Package::current(Component::Node).map_err(|_| Issue::Dependency)?;
                 let version = Version::parse(&package.version).map_err(|_| Issue::Dependency)?;
@@ -175,10 +175,9 @@ impl Entry {
             return Err(Issue::Dependency);
         }
         let roots = store.workspace_roots().map_err(|_| Issue::Stale)?;
-        let root = store.runtime_root();
         let node = if install {
             Some(
-                environment::install_tool_node(&root, &roots, &|| session.live().is_err())
+                environment::install_tool_node(store, &roots, &|| session.live().is_err())
                     .map_err(|_| {
                         if session.live().is_err() {
                             Issue::Cancelled
@@ -197,7 +196,7 @@ impl Entry {
             return Err(Issue::Stale);
         }
         let mut cmd = if let Some(node) = node {
-            if environment::tool_node(&root, &roots, &self.engines).as_ref() != Some(&node) {
+            if environment::tool_node(store, &roots, &self.engines).as_ref() != Some(&node) {
                 return Err(Issue::Dependency);
             }
             let mut cmd = Command::new(node);

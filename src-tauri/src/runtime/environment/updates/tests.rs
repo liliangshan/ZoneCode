@@ -36,15 +36,104 @@ fn registry_signature_is_bound_to_package_version_and_digest() {
 }
 
 #[test]
+fn fresh_profile_ignores_legacy_pointer_without_granting_a_launch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::storage::Store::open(&tmp.path().join("data")).unwrap();
+    assert_eq!(store.unlock_vault(false), "ready");
+    let root = store.runtime_root();
+    fs::create_dir(&root).unwrap();
+    let legacy = root.join("active-tools.json");
+    fs::write(&legacy, b"unused legacy pointer").unwrap();
+    let plan = Inspection::discover(&store, &[]).unwrap();
+    assert!(plan.program.is_none() && plan.tools.iter().all(|t| !t.ready));
+    assert_eq!(fs::read(legacy).unwrap(), b"unused legacy pointer");
+}
+
+#[test]
 fn forged_pointer_is_not_a_launch_grant() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    fs::write(root.join(POINTER), b"{}").unwrap();
-    assert!(!Inspection::present(&root, &[]));
+    let store = Store::open(temp.path()).unwrap();
+    assert_eq!(store.unlock_vault(false), "ready");
+    let id = Uuid::new_v4();
+    let dir = store.runtime_root().join(format!("set-{id}"));
+    fs::create_dir_all(&dir).unwrap();
+    store.save_runtime_seal(None, id, &[1; 32]).unwrap();
+    fs::write(dir.join(RECEIPT), b"{}").unwrap();
+    assert!(!Inspection::present(&store, &[]));
     assert_eq!(
-        Inspection::discover(&root, &[]).unwrap_err(),
+        Inspection::discover(&store, &[]).unwrap_err(),
         Issue::Integrity
     );
+}
+
+/// Real private directories and hashes, synthetic contents. No subprocess or network.
+#[test]
+fn vault_selects_only_the_committed_set_and_rechecks_every_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let root = store.runtime_root();
+    fs::create_dir(&root).unwrap();
+    assert!(matches!(active(&store), Err(Issue::Storage)));
+    assert_eq!(store.unlock_vault(false), "ready");
+    let stage = |previous| {
+        let dir = tempfile::tempdir_in(&root).unwrap();
+        let p = paths(dir.path());
+        fs::create_dir_all(p.npx.parent().unwrap()).unwrap();
+        for binary in [p.cli, p.node] {
+            fs::write(&binary, b"test binary").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(binary, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        fs::write(&p.npx, b"test entry").unwrap();
+        fs::write(p.npx.with_file_name("dep.js"), b"dependency").unwrap();
+        let record = Receipt {
+            schema: 1,
+            id: Uuid::new_v4(),
+            entries: fingerprints(dir.path())
+                .unwrap()
+                .map(|(bytes, files, digest)| Entry {
+                    version: "1.2.3".into(),
+                    digest,
+                    bytes,
+                    files,
+                }),
+        };
+        commit_set(&store, previous, dir, &record)
+    };
+    let first = stage(None).unwrap();
+    assert_eq!(active(&store).unwrap().unwrap().program, paths(&first));
+    let first_id = store.runtime_seal().unwrap().unwrap().0;
+    let current = stage(Some(first_id)).unwrap();
+    assert!(stage(Some(first_id)).is_err());
+    assert_eq!(active(&store).unwrap().unwrap().program, paths(&current));
+    assert!(!root.join("active-tools.json").exists());
+    assert!(Inspection::present(&store, &[]));
+    let p = paths(&current);
+    for path in [
+        p.cli,
+        p.node,
+        p.npx.with_file_name("dep.js"),
+        current.join(RECEIPT),
+    ] {
+        let original = fs::read(&path).unwrap();
+        let mut edited = original.clone();
+        edited[0] ^= 1;
+        fs::write(&path, edited).unwrap();
+        assert!(matches!(active(&store), Err(Issue::Integrity)));
+        assert!(!Inspection::present(&store, &[]));
+        fs::write(&path, original).unwrap();
+        assert!(Inspection::present(&store, &[]));
+    }
+    fs::copy(first.join(RECEIPT), current.join(RECEIPT)).unwrap();
+    assert!(matches!(active(&store), Err(Issue::Integrity)));
+    fs::remove_file(current.join(RECEIPT)).unwrap();
+    assert!(matches!(active(&store), Err(Issue::Integrity)));
+    assert_eq!(store.unlock_vault(false), "ready");
+    store.close_vault();
+    assert!(matches!(active(&store), Err(Issue::Storage)));
 }
 
 #[test]
@@ -59,7 +148,7 @@ fn live_private_update() {
     } else {
         Region::International
     };
-    let (next, updated) = update_tools(&root, &[], region, &|e| match e {
+    let (next, updated) = update_tools(&store, &[], region, &|e| match e {
         UpdateProgress::Checking => println!("checking {region:?}"),
         UpdateProgress::Downloading {
             component,
@@ -73,26 +162,27 @@ fn live_private_update() {
     println!("verified {:?} -> {:?}", versions(&base), versions(&next));
     assert!(updated && next.program.is_some());
     assert!(base.program.unwrap().cli.is_file());
-    let (unchanged, changed) = update_tools(&root, &[], region, &|e| {
+    let (unchanged, changed) = update_tools(&store, &[], region, &|e| {
         assert!(matches!(e, UpdateProgress::Checking))
     })
     .unwrap();
     assert!(!changed);
     assert_eq!(versions(&unchanged), versions(&next));
-    assert!(Inspection::present(&root, &[]));
+    assert!(Inspection::present(&store, &[]));
     assert_eq!(
-        super::super::tool_node(&root, &[], &[semver::VersionReq::STAR]).unwrap(),
+        super::super::tool_node(&store, &[], &[semver::VersionReq::STAR]).unwrap(),
         next.program.as_ref().unwrap().node
     );
     let blocked = publish(
-        &root,
+        &store,
+        store.runtime_seal().unwrap().map(|(id, _)| id),
         tempfile::tempdir_in(&root).unwrap(),
         versions(&next),
         region,
     );
     assert!(blocked.is_err());
     assert_eq!(
-        Inspection::discover(&root, &[]).unwrap().program,
+        Inspection::discover(&store, &[]).unwrap().program,
         next.program
     );
     let program = next.program.unwrap();
@@ -101,5 +191,5 @@ fn live_private_update() {
         b"tampered",
     )
     .unwrap();
-    assert!(!Inspection::present(&root, &[]));
+    assert!(!Inspection::present(&store, &[]));
 }

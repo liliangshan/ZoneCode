@@ -189,37 +189,64 @@ const text=['A · [Guide]('+long+')','B · `sample` [Guide]('+long+')','C · ![b
 export const layoutSegments=[{id:'body',kind:'text',text:text+'\n\n```ts\n'+'long_code '.repeat(52)+'\n```'},
   {id:'tool',kind:'tool',tool:{name:'Read',status:'success',input:{file_path:'sample'},resultText:text}}];
 
+// Keep one checkpoint per attempt. The JSON reporter serializes it even on
+// timeout; the verifier accepts only fixed stage names and layout coordinates.
+export function layoutStage(info:TestInfo, stage:string, width?:number, theme?:string, region?:string, link?:string) {
+  if (info.errors.length) return; // keep the first soft failure
+  const description=[stage,width,theme,region,link].filter(v=>v!==undefined).join(':');
+  const current=info.annotations.find(a=>a.type==='chat-layout');
+  if (current) current.description=description;
+  else info.annotations.push({type:'chat-layout',description});
+}
+
 export async function tickLayout(frame:FrameLocator,language:string,info:TestInfo,
   resize:(width:number,theme:'light'|'dark')=>Promise<void>, examples=false){
   const input=frame.locator('[data-role=composer]'),user=frame.locator('[data-role=user] .userMessage_07S1Yg');
   const assistant=frame.locator('[data-id=sample]'),body=assistant.locator('[data-segment-id=body]');
   const tool=assistant.locator('.toolResultMarkdown_ZUQaOA'),toggle=assistant.locator('.toolSummary_ZUQaOA');
+  layoutStage(info,'language');
   await expect(frame.locator('html')).toHaveAttribute('lang',language);
+  layoutStage(info,'expand');
   await toggle.hover();await toggle.press('Space');await expect(toggle).toHaveAttribute('aria-expanded','true');
+  layoutStage(info,'input');
   await input.fill('draft\nsecond line');await input.evaluate((el:HTMLTextAreaElement)=>el.setSelectionRange(1,9,'backward'));
   const misses:string[]=[];
+  let firstMiss:()=>void=()=>{};
   for(const width of [320,760])for(const theme of ['light','dark'] as const){
-    await resize(width,theme);await expect(frame.locator('html')).toHaveAttribute('data-theme',theme);
-    await expect.poll(()=>frame.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(width);
+    const mark=(stage:string,region?:string,link?:string)=>layoutStage(info,stage,width,theme,region,link);
+    mark('resize');await resize(width,theme);
+    mark('theme');await expect(frame.locator('html')).toHaveAttribute('data-theme',theme);
+    mark('width');await expect.poll(()=>frame.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(width);
+    mark('reflow');
     await assistant.evaluate(el=>new Promise<void>(done=>{const w=el.ownerDocument.defaultView!;w.requestAnimationFrame(()=>w.requestAnimationFrame(()=>done()));}));
     for(const [name,root]of [['user',user],['body',body],['tool',tool]] as const){
       const anchors=root.locator('a[href]');
-      const style=async (a:Locator)=>{
-        await a.focus();await a.hover();await expect(a).toBeFocused();await expect(a).toHaveCSS('text-decoration-line','underline');
+      const style=async (a:Locator,link:string)=>{
+        mark('focus',name,link);await a.focus();
+        mark('hover',name,link);await a.hover();
+        mark('focused',name,link);await expect(a).toBeFocused();
+        mark('underline',name,link);await expect(a).toHaveCSS('text-decoration-line','underline');
+        mark('style',name,link);
         return a.evaluate(el=>{
           const s=getComputedStyle(el);return [el.matches(':hover:focus'),s.fontSize,s.lineHeight,s.color,s.padding,s.borderWidth,s.outlineStyle];
         });
       };
-      const reference=await style(anchors.first());const count=await anchors.count();
+      const reference=await style(anchors.first(),'reference');
+      mark('count',name);const count=await anchors.count();
       if(count===3){
         const targets=examples?[anchors.nth(1),anchors.last()]:[anchors.nth(1)];
-        for(const target of targets) {
-          expect(await style(target)).toEqual(reference);
-          await expect(target).toHaveAccessibleName((await target.textContent())!);
+        for(const [i,target] of targets.entries()) {
+          const link=i===0?'target':'long';
+          const actual=await style(target,link);
+          mark('compare',name,link);expect(actual).toEqual(reference);
+          mark('accessible',name,link);await expect(target).toHaveAccessibleName((await target.textContent())!);
         }
-        expect(reference[0]).toBe(true);
+        mark('compare',name,'reference');expect(reference[0]).toBe(true);
+      } else {
+        if(!misses.length)firstMiss=()=>mark('count',name);
+        misses.push(`${name}/${width}/${theme}`);
       }
-      else misses.push(`${name}/${width}/${theme}`);
+      mark('geometry',name);
       const m=await root.evaluate((el,{long,address,name})=>{
         const doc=el.ownerDocument,css=getComputedStyle(el),p=Array.from(el.querySelectorAll('p'));
         const a=Array.from(el.querySelectorAll('a')),pre=el.querySelector('pre');
@@ -233,11 +260,20 @@ export async function tickLayout(frame:FrameLocator,language:string,info:TestInf
       },{long,address,name});
       console.log((examples?'Z70:':'Z68:')+JSON.stringify({phase:'layout',language,name,width,theme,reference,count,...m}));
       expect(m.overflow).toBeLessThanOrEqual(1);expect(m).toMatchObject({local:true,align:true,hidden:false});
-      if(!m.correct && count===3)misses.push(`${name}/destination`);
-      if(language==='ja' && (width===320?theme==='light':theme==='dark'))await root.screenshot({path:info.outputPath(`${name}-${width}.png`),animations:'disabled'});
+      if(!m.correct && count===3){
+        if(!misses.length)firstMiss=()=>mark('destination',name);
+        misses.push(`${name}/destination`);
+      }
+      if(language==='ja' && (width===320?theme==='light':theme==='dark')){
+        mark('screenshot',name);
+        await root.screenshot({path:info.outputPath(`${name}-${width}.png`),animations:'disabled'});
+      }
     }
   }
+  layoutStage(info,'collapse');
   await toggle.press('Enter');await expect(toggle).toHaveAttribute('aria-expanded','false');await expect(toggle).toBeFocused();
+  layoutStage(info,'selection');
   expect(await input.evaluate((el:HTMLTextAreaElement)=>el.value==='draft\nsecond line'&&el.selectionStart===1&&el.selectionEnd===9&&el.selectionDirection==='backward')).toBe(true);
+  firstMiss();
   expect.soft(misses).toEqual([]);
 }

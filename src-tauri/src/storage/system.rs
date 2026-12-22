@@ -19,6 +19,22 @@ pub(super) const DOMAIN: &str = "dev.zonecode.desktop.storage-tests";
 pub(super) const DOMAIN: &str = "dev.zonecode.desktop";
 const PREFERENCES: &str = "preferences.json";
 const SETUP: &str = "setup.json";
+const LAST_WORKSPACE: &str = "last-workspace.json";
+
+/// UI selection only. No paths, history, queue handles or execution rights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLocation {
+    pub project_id: Uuid,
+    pub chat_area: super::Area,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceFile {
+    schema_version: u32,
+    target: WorkspaceLocation,
+}
 
 /// Non-sensitive setup state, kept separate so ordinary UI preference writes cannot reset onboarding.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,6 +138,41 @@ impl Store {
         }
     }
 
+    pub fn last_workspace(&self) -> Result<Option<WorkspaceLocation>> {
+        let Some(saved) = self.profile_value::<WorkspaceFile>(LAST_WORKSPACE)? else {
+            return Ok(None);
+        };
+        let p = self.project(saved.target.project_id)?;
+        Ok(
+            (p.state == super::ProjectState::Open && !p.removed && p.closing.is_none())
+                .then_some(saved.target),
+        )
+    }
+
+    /// Navigation is independent of both area snapshots and general preference saves.
+    pub fn remember_workspace(&self, target: WorkspaceLocation) -> Result<()> {
+        let _writer = lock(&self.preferences)?;
+        let p = self.project(target.project_id)?;
+        if p.state != super::ProjectState::Open || p.removed || p.closing.is_some() {
+            return Err(Error::StaleRevision);
+        }
+        let previous = self.profile_value::<WorkspaceFile>(LAST_WORKSPACE)?;
+        if previous
+            .as_ref()
+            .is_some_and(|saved| saved.target == target)
+        {
+            return Ok(());
+        }
+        self.save_value(
+            LAST_WORKSPACE,
+            &WorkspaceFile {
+                schema_version: SCHEMA,
+                target,
+            },
+            previous.is_some(),
+        )
+    }
+
     pub fn load_preferences(&self) -> Result<Option<Preferences>> {
         let saved = self.profile_value::<Preferences>(PREFERENCES)?;
         if let Some(value) = &saved {
@@ -151,28 +202,6 @@ impl Store {
         };
         self.save_value(SETUP, &row, self.load_setup()?.is_some())
     }
-}
-
-/// An update receipt cannot authorize arbitrary binaries just by editing a JSON file.
-/// Only a native update writes its digest, never a path or a user credential.
-#[cfg(not(test))]
-pub(crate) fn runtime_seal(id: Uuid, digest: Option<&[u8]>) -> Result<Vec<u8>> {
-    let name = format!("runtime/{id}");
-    if let Some(bytes) = digest {
-        platform::put_secret(DOMAIN, &name, bytes)?;
-    }
-    platform::get_secret(DOMAIN, &name)
-}
-
-#[cfg(test)]
-pub(crate) fn runtime_seal(id: Uuid, digest: Option<&[u8]>) -> Result<Vec<u8>> {
-    use std::sync::{LazyLock, Mutex};
-    static TEST_SEALS: LazyLock<Mutex<BTreeMap<Uuid, Vec<u8>>>> = LazyLock::new(Default::default);
-    let mut seals = lock(&TEST_SEALS)?;
-    if let Some(bytes) = digest {
-        seals.insert(id, bytes.to_vec());
-    }
-    seals.get(&id).cloned().ok_or(Error::KeyStore)
 }
 
 /// Native-only office secrets. Preferences contain a random pointer, never an email, session or

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkVersion } from '../scripts/check-version.mjs';
 import { developmentPin, signingArgs } from '../scripts/mac-signing.mjs';
 import { hash, inspectBytes, inventory, resources } from '../scripts/package-policy.mjs';
 import { test } from 'node:test';
@@ -48,6 +49,19 @@ test('both desktop targets bundle the frontend from this repository', () => {
 });
 
 const text = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+
+test('current version has dated notes and matches both dependency locks', () => {
+  const { version, scripts } = json('package.json');
+  assert.equal(checkVersion(), version);
+  assert.match(scripts.build, /^npm run version:check && /);
+  for (const file of ['package-lock.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'CHANGELOG.md']) {
+    const changed = text(file).replaceAll(version, '999.999.999');
+    assert.throws(() => checkVersion(name => name === file ? changed : text(name)), /mismatch|current version/);
+  }
+  for (const entry of [`## ${version} — no date\n- Change`, `## ${version} — 2026-12-22\n`, text('CHANGELOG.md').repeat(2)]) {
+    assert.throws(() => checkVersion(name => name === 'CHANGELOG.md' ? entry : text(name)), /changelog/i);
+  }
+});
 
 test('test-only packaging has explicit labels, notices, matching versions and no release step', () => {
   const { scripts, version, private: local } = json('package.json');

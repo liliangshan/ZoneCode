@@ -97,7 +97,9 @@ test('seven languages: active queue, inline edit, selection and attachments surv
     await page.locator(languageSelect).selectOption(code);
     await expect(chat.locator('html')).toHaveAttribute('lang', code);
     await expect(chat.locator('.task-queue__title')).toHaveText(queueNames[codes.indexOf(code)]!);
-    await expect(page.locator('.destination strong')).toHaveText(translator(code)('主工作区'));
+    await expect(page.locator('.destination .area-symbol')).toHaveAccessibleName(translator(code)('主工作区'));
+    await expect(page.locator('.edit-conversation-title')).toHaveAccessibleName(translator(code)('编辑标题'));
+    await expect(page.locator('.destination strong')).toHaveText('主工作区 · Kein Ersatz');
     await expect(chat.locator('[data-role=user]')).toHaveText('主工作区 · Kein Ersatz');
     await expect(chat.locator('[data-role=attachments]')).toContainText(file);
     await expect(active).toHaveAttribute('data-item-id', item!);

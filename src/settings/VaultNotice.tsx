@@ -24,6 +24,12 @@ export function VaultProvider({ initial, children }: { initial: Startup['vault']
   return <Vault.Provider value={initial ? { state, busy, check } : null}>{children}</Vault.Provider>;
 }
 
+/** The native startup result is shared. Reading it here never requests access. */
+export function useVaultBlocked() {
+  const vault = useContext(Vault);
+  return !!vault && vault.state !== 'ready';
+}
+
 /** Reuse the normal settings row. No dialog, per-key controls or automatic request replay. */
 export function VaultNotice({ refresh }: { refresh?: unknown }) {
   const t = useText();

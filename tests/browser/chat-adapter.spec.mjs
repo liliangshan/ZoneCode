@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { riverPng } from './riverPng';
 import { linkLayout, linkSample } from './inlineLinks';
-import {address,layoutSegments,layoutUser,tickLayout,userReport,userRows,expectedUser,literalRows} from './tickLinks';
+import {address,layoutSegments,layoutStage,layoutUser,tickLayout,userReport,userRows,expectedUser,literalRows} from './tickLinks';
 import {boundaryText,checkLiteralBoundaries,checkExampleDraft,checkExamples,checkProse,complete,copyExample,exampleRows,exampleSegments,exampleUser,partial,selectExample} from './tickExamples';
 import { composerLayout, localeControls } from './composerLocale.mjs';
 
@@ -115,7 +115,7 @@ for (const mode of ['null', 'stale', 'outside', 'textarea', 'invalidated', 'lega
     const field = editing ? row.locator('textarea') : frame.locator('[data-role=composer]');
     if (editing) {
       await row.hover();
-      await row.locator('.userMessageActions_07S1Yg button').press('Enter');
+      await row.locator('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg').press('Enter');
       await expect(field).toBeFocused();
     }
     const draft = editing ? 'Unsent edit. '.repeat(60) : 'Unsaved draft';
@@ -181,7 +181,7 @@ for (const mode of ['null', 'stale', 'outside', 'textarea', 'invalidated', 'lega
     }
     if (editing) {
       await field.press('Escape');
-      await expect(row.locator('.userMessageActions_07S1Yg button')).toBeFocused();
+      await expect(row.locator('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg')).toBeFocused();
       await expect(row).toHaveText('Edit this sample');
     }
     await verify();
@@ -928,7 +928,7 @@ test('Z68 non-queue raw, edit cancellation and history preserve original text an
   },userRows);
   const root=frame.locator('[data-id=sample-user]'),user=root.locator('.userMessage_07S1Yg');
   const countsBefore=await userReport(user,userRows,expectedUser,'legacy-raw');
-  await root.hover();await root.locator('.userMessageActions_07S1Yg button').press('Enter');
+  await root.hover();await root.locator('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg').press('Enter');
   const editor=root.locator('textarea');await expect(editor).toBeFocused();await expect(editor).toHaveValue(userRows.join('\n'));
   await editor.fill('draft\nchanged');await editor.press('Escape');await expect(editor).toHaveCount(0);
   await userReport(user,userRows,expectedUser,'legacy-cancel');
@@ -943,8 +943,10 @@ test('Z68 non-queue raw, edit cancellation and history preserve original text an
 });
 
 for(const language of Object.keys(cacheFallback))test(`Z68 non-queue tick layout ${language}`,async({page,baseURL},info)=>{
+  layoutStage(info,'setup');
   const errors=[];page.on('pageerror',e=>errors.push(e.name));
   const {frame,counts,blocked}=await mount(page,baseURL,'legacy');
+  layoutStage(info,'history');
   await page.evaluate(({language,segments,text})=>{
     window.chat.updateLanguage(language);
     window.oldReceive({type:'session/init',replace:true,messages:[{id:'sample-user',role:'user',createdAt:1,text,segments:[]},
@@ -954,6 +956,7 @@ for(const language of Object.keys(cacheFallback))test(`Z68 non-queue tick layout
   await tickLayout(frame,language,info,(width,theme)=>page.evaluate(({width,theme})=>{
     document.querySelector('main').style.width=`${width}px`;window.chat.updateTheme(theme);
   },{width,theme}));
+  layoutStage(info,'isolation');
   expect((await counts()).other).toBe(0);expect(blocked()).toBe(0);expect(errors).toEqual([]);
 });
 
@@ -1002,7 +1005,7 @@ test('Z70 non-queue plain examples on append, history and edit cancellation',asy
   await receive({type:'message/append',message:{id:'user',role:'user',text,segments:[]}});
   const root=frame.locator('[data-id=user]'),user=root.locator('.userMessage_07S1Yg');
   await checkExamples(user,'legacy-raw');
-  await root.hover();await root.locator('.userMessageActions_07S1Yg button').press('Enter');
+  await root.hover();await root.locator('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg').press('Enter');
   const edit=root.locator('textarea');await expect(edit).toBeFocused();await expect(edit).toHaveValue(text);
   await edit.fill('new draft');await edit.press('Escape');await expect(edit).toHaveCount(0);
   await checkExamples(user,'legacy-cancel');
@@ -1034,7 +1037,9 @@ test('Z70 non-queue literal copy, right quote stream and expanded file action',a
 });
 
 for(const language of Object.keys(cacheFallback))test(`Z70 non-queue examples layout ${language}`,async({page,baseURL},info)=>{
+  layoutStage(info,'setup');
   const {frame,receive,verify}=await examplePort(page,baseURL);
+  layoutStage(info,'history');
   await page.evaluate(code=>window.chat.updateLanguage(code),language);
   await receive({type:'session/init',replace:true,messages:[{id:'sample-user',role:'user',createdAt:1,text:exampleUser,segments:[]},
     {id:'sample',role:'assistant',createdAt:2,segments:exampleSegments}]});
@@ -1042,9 +1047,11 @@ for(const language of Object.keys(cacheFallback))test(`Z70 non-queue examples la
   await tickLayout(frame,language,info,(width,theme)=>page.evaluate(({width,theme})=>{
     document.querySelector('main').style.width=`${width}px`;window.chat.updateTheme(theme);
   },{width,theme}),true);
+  layoutStage(info,'draft',320,'dark');
   await page.evaluate(()=>{document.querySelector('main').style.width='320px';});
   await expect.poll(()=>frame.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(320);
-  await checkExampleDraft(frame,receive);await verify();
+  await checkExampleDraft(frame,receive);
+  layoutStage(info,'isolation');await verify();
 });
 
 for (const queued of [true, false]) {

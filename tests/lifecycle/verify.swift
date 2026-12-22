@@ -220,7 +220,9 @@ func verify() throws {
             // Exercise the local version APIs, without opening external links or requesting an update.
             try press(try until("About") { find(main, "AXButton", ["关于", "About"]) })
             try press(try until("runtime version") { find(main, "AXButton", ["检查运行环境", "Check runtime"]) })
-            _ = try until("native app and Tauri versions") { find(main, "AXStaticText", ["ZoneCode 0.1.0 · Tauri 2.13.1"]) }
+            struct Manifest: Decodable { let version: String }
+            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: URL(fileURLWithPath: "package.json")))
+            _ = try until("native app and Tauri versions") { find(main, "AXStaticText", ["ZoneCode \(manifest.version) · Tauri 2.13.1"]) }
             _ = try until("update action") { find(main, "AXButton", ["检查更新", "Check for updates"]) }
             _ = try until("release page action") { find(main, "AXButton", ["下载安装", "Download and install"]) }
             let shot = Process()

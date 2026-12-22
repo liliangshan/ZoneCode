@@ -129,8 +129,11 @@ export function storageError(reason: unknown, fallback: Label): Label {
 
 export type Region = 'china' | 'international';
 export type Setup = { projectId?: string | null; region?: Region | null; mode?: 'local' | 'import' | null; finished: boolean; repair?: boolean };
-type ProjectIndex = { vault?: Startup['vault']; projects: StoredProject[]; setup: Setup; office?: OfficeSnapshot; systemEvents?: boolean };
+type ProjectIndex = { vault?: Startup['vault']; projects: StoredProject[]; setup: Setup; office?: OfficeSnapshot; systemEvents?: boolean; conversationTitles?: boolean; lastWorkspace?: Target | null };
 export type Startup = {
+  /** Null means no eligible selection; absent means the host has no navigation store. */
+  lastWorkspace?: Target | null;
+  conversationTitles?: boolean;
   vault?: 'ready' | 'locked' | 'recoveryRequired';
   systemEvents?: boolean;
   office?: OfficeSnapshot;
@@ -148,12 +151,18 @@ export async function loadWorkspace(): Promise<Startup> {
   ]);
   const indexValue = index.status === 'fulfilled' ? index.value : [];
   const rows = Array.isArray(indexValue) ? indexValue : indexValue.projects;
+  const projects = rows.filter(row => !row.removed && ['open', 'closed', 'archived'].includes(row.state)).map(desktopProject);
+  const last = Array.isArray(indexValue) ? undefined : indexValue.lastWorkspace;
+  const eligible = last && areas.includes(last.chatArea) && projects.some(p =>
+    p.id === last.projectId && !p.closed && !p.archived && !p.closing && !p.pendingRelease && !p.pendingConfirmation);
   return {
+    lastWorkspace: last === undefined ? undefined : eligible ? {projectId: last.projectId, chatArea: last.chatArea} : null,
     vault: Array.isArray(indexValue) ? undefined : indexValue.vault,
     systemEvents: !Array.isArray(indexValue) && indexValue.systemEvents === true,
+    conversationTitles: !Array.isArray(indexValue) && indexValue.conversationTitles === true,
     setup: Array.isArray(indexValue) ? undefined : indexValue.setup,
     office: Array.isArray(indexValue) ? undefined : indexValue.office,
-    projects: rows.filter(row => !row.removed && ['open', 'closed', 'archived'].includes(row.state)).map(desktopProject),
+    projects,
     projectError: index.status === 'rejected' ? storageError(index.reason, '项目列表读取失败。请检查项目配置和版本，原文件未改动。') : undefined,
     preferences: settings.status === 'fulfilled' ? settings.value : null,
     preferenceError: settings.status === 'rejected' ? storageError(settings.reason, '无法读取系统偏好，原设置未改动。本次更改仅在当前窗口生效。') : undefined,

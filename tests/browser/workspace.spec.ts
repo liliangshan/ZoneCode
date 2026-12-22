@@ -10,7 +10,8 @@ async function openSample(page: Page, path: string) {
   await open.click();
   await page.getByRole('dialog').getByRole('button', { name: path, exact: true }).click();
   await expect(page.locator('.destination .truncate')).toHaveAttribute('title', path);
-  await expect(page.locator('.destination strong')).toHaveText('主工作区');
+  await expect(page.locator('.destination .area-symbol')).toHaveAccessibleName('主工作区');
+  await expect(page.locator('.destination strong')).toHaveText('新会话');
   await expect(page.locator('iframe')).toHaveCount(1);
   await expect(page.frameLocator('iframe').locator('html')).toHaveAttribute('lang', 'zh-cn');
 }
@@ -53,11 +54,14 @@ test('main window: same leaf names, disclosure, filtering and real composer send
   await draft.press('Enter');
   await expect(users).toHaveCount(1);
   await expect(users).toHaveText('second main only');
+  await expect(page.locator('.destination strong')).toHaveText('second main only');
+  await expect(b.locator('[data-area=main] .truncate')).toHaveText('second main only');
   await b.getByRole('button', { name: '重试并行任务区' }).click();
   await expect(b.locator('[data-area=parallel]')).toContainText('启动中');
   await page.screenshot({ path: info.outputPath('same-name.png') });
   await a.locator('[data-area=parallel]').click();
-  await expect(page.locator('.destination')).toContainText('并行任务区');
+  await expect(page.locator('.destination .area-symbol')).toHaveAccessibleName('并行任务区');
+  await expect(page.locator('.destination strong')).toHaveText('新会话');
   await expect(chat.locator('html')).toHaveAttribute('lang', 'zh-cn');
   await expect(users).toHaveCount(0);
   await draft.fill('first parallel only');
@@ -66,7 +70,8 @@ test('main window: same leaf names, disclosure, filtering and real composer send
   await a.locator('.disclosure').click();
   await expect(a.locator('[data-area=parallel]')).toBeHidden();
   await expect(page.locator('.destination')).toContainText('first/website');
-  await expect(page.locator('.destination strong')).toHaveText('并行任务区');
+  await expect(page.locator('.destination strong')).toHaveText('新会话');
+  await expect(page.locator('.destination .area-symbol')).toHaveAccessibleName('并行任务区');
   const search = page.getByRole('textbox', { name: '搜索项目' });
   await expect(search).toBeVisible();
   await search.fill('second');
@@ -137,7 +142,8 @@ test('main window: resizing, right tools and remote entry points preserve the or
   await page.setViewportSize({ width: 320, height: 420 });
   await expect.poll(() => dimensions(page)).toEqual([0, 320, 0, 48]);
   await expect(page.locator('.remote-button')).toBeInViewport({ ratio: 1 });
-  await expect(page.locator('.destination strong')).toHaveText('主工作区');
+  await expect(page.locator('.destination strong')).toHaveText('新会话');
+  await expect(page.locator('.destination .area-symbol')).toHaveAccessibleName('主工作区');
   await expect(chat.locator('[data-role=send]')).toBeInViewport({ ratio: 1 });
   await page.getByRole('button', { name: '展开左栏' }).click();
   await expect(project(page, long)).toBeVisible();

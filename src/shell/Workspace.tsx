@@ -2,7 +2,7 @@ import { translator, type Label } from '../i18n';
 import { VaultProvider } from '../settings/VaultNotice';
 import { desktopProject, mergeRuntimes, storageError, type Startup, type StoredProject } from '../bridge/storage';
 import { DisplayLanguage, useText } from '../i18n/context';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { Onboarding } from '../settings/Onboarding';
 import { useSystemControls } from './systemControls';
 import { SettingsDialog } from '../settings/SettingsDialog';
@@ -23,7 +23,8 @@ import { CloseDialog, type CloseRequest } from './CloseDialog';
 import type { ClosePlan } from './projects';
 import { ProjectList } from './ProjectList';
 import { ProjectDialog, type ProjectPrompt, type ProjectCommand } from './ProjectActions';
-import { areaName, displayName, makeExample, targetKey, type Project, type RuntimeState, type Status, type Target } from './projects';
+import { ConversationHeading, ConversationTitleDialog, useConversationTitles, type TitleEdit } from './ConversationTitle';
+import { displayName, makeExample, targetKey, type Project, type RuntimeState, type Status, type Target } from './projects';
 
 const tools = [
   { id: 'preview', label: '浏览器预览', icon: 'preview', empty: '尚未连接预览页面' },
@@ -77,11 +78,12 @@ export function Workspace({ startup }: { startup: Startup }) {
   const t = translator(prefs.language);
   const office = useOfficeState(startup.office);
   const [providers, setProviders] = useState<Provider[] | null>(() => isTauri() ? null : []);
+  const [, refreshSampleTitles] = useReducer((n: number) => n + 1, 0);
   const [host] = useState(() => createLayoutHost(prefs.language, (key, revision) => {
     setProviders(rows => rows?.[0]?.revision === revision ? rows.map(row => ({
       ...row, defaultModel: row.id === key.providerId ? key.modelId : null,
     })) : rows);
-  }));
+  }, refreshSampleTitles));
   useLayoutEffect(() => {
     document.documentElement.lang = prefs.language;
     host.setLanguage(prefs.language);
@@ -145,7 +147,16 @@ export function Workspace({ startup }: { startup: Startup }) {
       applyRuntime([{ ...slot, failure: 'unavailable' }]);
     } finally { pendingRestarts.current.delete(key); }
   }
-  const [target, setTarget] = useState<Target | null>(null);
+  const [target, setTarget] = useState<Target | null>(() => guide ? null : startup.lastWorkspace ?? null);
+  const pendingRestore = useRef(guide ? startup.lastWorkspace : null);
+  // Serialize writes so a slow earlier selection cannot win after a rapid area switch.
+  const navigationWrite = useRef(Promise.resolve());
+  const [navigationWarning, setNavigationWarning] = useState<Label>();
+  function remember(next: Target) {
+    if (startup.lastWorkspace === undefined) return;
+    navigationWrite.current = navigationWrite.current.then(() => invoke<void>('remember_workspace', { ...next }))
+      .then(() => setNavigationWarning(undefined), () => setNavigationWarning('无法保存上次打开的工作区。'));
+  }
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const [panel, setPanel] = useState<Panel | 'settings' | null>(null);
   const [providerError, setProviderError] = useState<Label>();
@@ -189,6 +200,18 @@ export function Workspace({ startup }: { startup: Startup }) {
   const overlay = (compact && left) || (singleSide && right);
   const runtime = target && current ? current.runtimes?.[target.chatArea] : undefined;
   const conversationId = target && current?.example ? host.sampleKey(target) : runtime?.conversationId;
+  const titles = useConversationTitles(projects, host, !!startup.conversationTitles);
+  const [editing, setEditing] = useState<TitleEdit>();
+  const currentTitle = current && target ? titles.title(current, target.chatArea) : undefined;
+  const canEditTitle = current && target && conversationId && currentTitle !== undefined && !current.archived && !current.closed && !current.closing
+    && (current.example || (startup.conversationTitles && runtime && !runtime.recoveryPending && runtime.status !== 'starting'));
+  const editTitle = canEditTitle ? () => setEditing({ ...target, queueId: conversationId,
+    generation: runtime?.generation, title: currentTitle }) : undefined;
+  const editingCurrent = editing && editing.projectId === target?.projectId && editing.chatArea === target.chatArea
+    && editing.queueId === conversationId && editing.generation === runtime?.generation && canEditTitle;
+  useLayoutEffect(() => {
+    if (editing && !editingCurrent) setEditing(undefined);
+  }, [editing, editingCurrent]);
   const delays = useRef(new Set<number>());
 
   useEffect(() => {
@@ -216,7 +239,11 @@ export function Workspace({ startup }: { startup: Startup }) {
   }
   /** Resolve a concrete project/area at the user gesture, never by filtered row index. */
   function select(project: Project, chatArea: Area) {
-    setTarget({ projectId: project.id, chatArea });
+    const nextTarget = { projectId: project.id, chatArea };
+    setTarget(nextTarget);
+    if (!project.example && !project.archived && !project.closed && !project.closing && !project.pendingRelease && !project.pendingConfirmation) {
+      remember(nextTarget);
+    }
     setFolded(previous => {
       if (!previous.has(project.id)) return previous;
       const next = new Set(previous);
@@ -419,13 +446,13 @@ export function Workspace({ startup }: { startup: Startup }) {
     projects, current, target, select, settings: () => setPanel('settings'),
     // Reveal history in an existing sidebar only. Do not cover it with a drawer or focus Restore.
     reveal: row => { if (left && !compact) setReveal({ id: row.id, archived: true, historyOnly: true }); },
-    blocked: !!(panel || prompt || closeRequest || guide || picking),
+    blocked: !!(panel || prompt || closeRequest || guide || picking || editing),
   });
-  const warning = preferences.warning || runtimeWarning || systemWarning;
+  const warning = preferences.warning || runtimeWarning || systemWarning || navigationWarning;
   return <DisplayLanguage.Provider value={prefs.language}><VaultProvider initial={startup.vault}><OfficeContext.Provider value={office}><div className="workspace-shell" data-left={left} data-right={right}>
     {warning && panel !== 'settings' && !guide && <div className="language-warning" role="alert">{t(warning)}</div>}
     {overlay && <button className="drawer-shade" aria-label={t('收起浮层')} onClick={() => setDrawer(null)} />}
-    {left && <ProjectList projects={projects} target={target} folded={folded} picking={picking}
+    {left && <ProjectList projects={projects} target={target} folded={folded} picking={picking} conversationTitle={titles.title}
       projectError={startup.projectError && t(startup.projectError)}
       onOpen={() => openProject()} onCreate={() => { setPromptError(undefined); setPrompt({ kind: 'create' }); }}
       onCommand={command} onReview={reviewClose} reveal={reveal} onRevealed={() => setReveal(undefined)}
@@ -438,7 +465,8 @@ export function Workspace({ startup }: { startup: Startup }) {
         <div className="destination" aria-live="polite">
           {current && target ? <>
             <span className="truncate" title={current.path}>{displayName(current, projects)}</span>
-            <span className="slash">/</span><strong>{t(areaName[target.chatArea])}</strong>
+            <span className="slash">/</span>
+            <ConversationHeading area={target.chatArea} title={currentTitle} edit={editTitle} />
           </> : <span className="truncate">{t('工作区')}</span>}
         </div>
         <div className="toolbar">
@@ -464,6 +492,8 @@ export function Workspace({ startup }: { startup: Startup }) {
           toggle={id => setTool(tool === id ? null : id)} />}
       </div>
     </div>
+    {editing && editingCurrent && <ConversationTitleDialog edit={editing} host={host} saved={titles.saved}
+      close={() => setEditing(current => current === editing ? undefined : current)} />}
     {closeRequest && <CloseDialog request={closeRequest} busy={picking} error={closeError} decide={decideClose} />}
     {prompt && <ProjectDialog prompt={prompt} busy={picking} error={promptError} cancel={() => setPrompt(undefined)}
       submit={name => prompt.kind === 'create' ? openProject(name) : command(prompt.project, prompt.kind, name)} />}
@@ -471,11 +501,14 @@ export function Workspace({ startup }: { startup: Startup }) {
       changeLanguage={preferences.changeLanguage} warning={preferences.warning} onRegion={setRegion}
       providers={providers} addProvider={addProvider} imported={setProviders} done={states => {
         applyRuntime(states); setGuide(false);
-        // Load a legacy wizard's project only after native inheritance has updated both areas.
-        if (firstProject.current) {
-          setTarget({ projectId: firstProject.current.id, chatArea: 'main' });
-          firstProject.current = undefined;
+        // A setup/repair screen must not mount a chat until native inheritance completes.
+        if (pendingRestore.current) {
+          setTarget(pendingRestore.current);
+          pendingRestore.current = null;
+        } else if (firstProject.current) {
+          select(firstProject.current, 'main');
         }
+        firstProject.current = undefined;
       }} />}
     {panel === 'settings' ? <SettingsDialog {...preferences} warning={warning} projects={projects} project={current} target={target} providers={providers}
       prepare={startup.setup ? () => { setPanel(null); setGuide(true); } : undefined}

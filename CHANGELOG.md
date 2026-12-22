@@ -1,5 +1,26 @@
 # Version notes
 
+## 0.1.2 — 2026-12-22 — unreleased internal test build
+
+- [Assistant identity](docs/verification/m3-4.md): when asked about its identity, model or app version, the assistant is instructed to name the running ZoneCode build separately from the configured model ID and CLI. The version comes from the app build, not the conversation history.
+
+## 0.1.1 — 2026-12-22 — unreleased internal test build
+
+### Added
+
+- [Workspace navigation](docs/verification/profile.md): restart in the last open project and area. Closed, archived and removed projects stay closed. Restoring the view does not resubmit tasks.
+- [Conversation titles](docs/verification/conversations.md): the sidebar and top bar show the selected conversation with distinct main and parallel icons. Use the pencil to rename it, or clear the name to restore the default summary.
+- [Message copy](docs/verification/reply-usage.md): copy your message below its bubble or the final response next to its cache hit rate, without copying usage counts.
+
+### Fixed
+
+- [Model identification](docs/verification/m3-4.md): ordinary and workflow requests identify ZoneCode and the configured model ID instead of relying on the CLI's default label. This does not verify the provider's underlying model.
+- [Runtime verification](docs/verification/credential-vault.md) shares the credential vault unlock instead of requesting separate Keychain access. **Upgrade note:** older component receipts are not imported. You may need to prepare the local tools again. After updating tools in this version, do not use the old build with the same profile.
+
+### Maintenance
+
+- Record the first failing layout check without storing chat text. Check version consistency across the desktop build, both lockfiles and these notes before building.
+
 ## 0.1.0 — unreleased internal test build
 
 **No publisher signature.** This entry describes candidate source, not a downloadable release or an upgrade recommendation. No store submission, notarization or public deployment has taken place as part of these checks.

@@ -1,6 +1,6 @@
 # ZoneCode 当前实现索引
 
-2026-12-21 · 0.1.0 本地工作树。最近一轮：[一期收口复查](phase1-final-recheck.md) · [实施方案](phase1-final-recheck-implementation.md#tasks) · [分项实测](verification/phase1-final-recheck-implementation.md) · [联合验收与限制](verification/phase1-final-recheck-implementation.md#z77)。上轮：[复查报告](extension-fixes-recheck.md) · [实施方案](extension-fixes-recheck-implementation.md#tasks) · [分项实测](verification/extension-fixes-recheck-implementation.md) · [联合验收与限制](verification/extension-fixes-recheck-implementation.md#z69)。此前的[扩展差异修补方案](extension-fixes-gap-implementation.md#tasks)、[分项实测](verification/extension-fixes-gap-implementation.md)、[联合验收](verification/extension-fixes-gap-implementation.md#z53)、[项目评审任务表](project-evaluation-implementation.md#tasks)和[验收记录](verification/project-evaluation-implementation.md)保留原结论。当前版本不是发行包，生产远程登记和派发保持关闭。
+本地工作树版本及变更见[版本记录](../CHANGELOG.md)。最近一轮：[一期收口复查](phase1-final-recheck.md) · [实施方案](phase1-final-recheck-implementation.md#tasks) · [分项实测](verification/phase1-final-recheck-implementation.md) · [联合验收与限制](verification/phase1-final-recheck-implementation.md#z77)。上轮：[复查报告](extension-fixes-recheck.md) · [实施方案](extension-fixes-recheck-implementation.md#tasks) · [分项实测](verification/extension-fixes-recheck-implementation.md) · [联合验收与限制](verification/extension-fixes-recheck-implementation.md#z69)。此前的[扩展差异修补方案](extension-fixes-gap-implementation.md#tasks)、[分项实测](verification/extension-fixes-gap-implementation.md)、[联合验收](verification/extension-fixes-gap-implementation.md#z53)、[项目评审任务表](project-evaluation-implementation.md#tasks)和[验收记录](verification/project-evaluation-implementation.md)保留原结论。当前版本不是发行包，生产远程登记和派发保持关闭。
 
 [发送卡住时](#recovery) · [双区与锁序](#areas) · [数据和权限](#trust) · [专题入口](#topics) · [验证](#verify) · [候选清单](#inventory) · [发行限制](#release)
 
@@ -22,6 +22,8 @@
 | 未受理或中断的执行变为 `unknown` | 先核对原执行及实际结果，再作明确决定。发现版本、身份或指纹冲突时保留原件和阻断，退回只读 | 核对不证明命令写入，旧执行的处置不能解除新执行的等待 |
 
 [挂载宿主](../src/bridge/layoutHost.ts)在本窗口区分项目、区域、会话队列与挂载。[静态输入框](../packages/chat-ui/legacy/index.html#L37-L40)在渲染器能[收取草稿](../packages/chat-ui/legacy/main.js#L7722-L7774)前只读；挂载完成后按原宿主和执行权限开放。共享组件保有输入、选区和文件对象；待核对表只保留身份与进度。桌面 [IPC](../src-tauri/src/workspace/execution.rs) 分开 `submit_execution`、`lookup_submission`、`watch_execution` 和 `change_queue`；[运行时命令](../src-tauri/src/workspace.rs)另管 `load_area` 和 `retry_runtime`。浏览器模拟 IPC 次数不是受控管道帧数。
+
+[工作区标题](../src/shell/ConversationTitle.tsx)通过 `list_conversations(selectedOnly: true)` 只读两区当前会话，按项目与会话 ID 显示；抽屉仍取全部会话。`rename_conversation` 核对项目、区域、队列和运行代后，在[会话目录](../src-tauri/src/storage/conversations.rs)原子保存可选的 `title.json`。标题不进入消息、执行上下文或队列。留空或标题文件损坏时显示原摘要；不覆盖损坏或版本不兼容的文件。
 
 原提交号与草稿修订属于原提交代，后续认领另绑定条目、执行号和执行代。[回执判定](../src/bridge/submissionEvidence.ts)要求普通消息有确认的 `saved`，直接命令有原执行的 `written`，且原稿未被修改，才允许清稿。处置证明只结束相应等待，保留稿件和其他阻断。[核对决定](../src/bridge/reviewEvidence.ts)和[提交索引](../src-tauri/src/runtime/submission.rs)不可由正文相同、版本增长或 PID 替代。
 
@@ -50,6 +52,8 @@
 
 <a id="trust"></a>
 ## 数据和权限边界
+
+[桌面身份说明](../src-tauri/src/runtime/relay/chat_identity.rs)由 [Rust 中转](../src-tauri/src/runtime/relay.rs)在请求归属核验完成后、协议转换前追加到 `system`。普通聊天与任务流使用[本次绑定](../src-tauri/src/providers/routing.rs)的模型 ID，不从 CLI 默认模型名、历史回复或当前侧栏推断。不改用户正文和原始缓存断点，不向压缩、标题生成、结构化输出、原生搜索或子请求追加。这里的 ID 是发给供应商的配置值，不证明网关背后的实际模型或窗口容量。
 
 [保险箱](../src-tauri/src/storage/vault/mod.rs)按配置根共享解锁决定，阻塞工作有并发上限。拒绝后需显式重试；旧等待不能借用新决定。不迁移 [v1 格式](../src-tauri/src/storage/vault/format.rs)。[本机代理](../src-tauri/src/runtime/relay.rs)拒绝歧义身份；用户配置的模型与 MCP、只读导入、云存储、服务返回的同源和跨源图片分别执行[目标与凭据规则](verification/project-evaluation-implementation.md#z32)。[旧导入库](../src-tauri/src/storage/import.rs)仍有兼容测试，[桌面入口已撤下](verification/provider-entry.md)。写锁不可信时停止写入，清理仍尽力回收受管资源。
 

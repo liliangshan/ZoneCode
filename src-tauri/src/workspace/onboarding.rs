@@ -140,17 +140,16 @@ impl Guide {
         let (Ok(rows), Ok(roots)) = (store.list_projects(), store.workspace_roots()) else {
             return;
         };
-        let root = store.runtime_root();
         if rows
             .iter()
             .any(|p| p.state == ProjectState::Open && p.closing.is_none())
         {
-            if let Ok(plan) = Inspection::discover(&root, &roots) {
+            if let Ok(plan) = Inspection::discover(store, &roots) {
                 choices.ready = plan.program.is_some();
                 runtimes.configure(plan.program);
             }
         } else {
-            choices.ready = Inspection::present(&root, &roots);
+            choices.ready = Inspection::present(store, &roots);
         }
     }
 
@@ -175,7 +174,7 @@ impl Guide {
         self.require_ready()?;
         if !runtimes.configured() {
             let roots = store.workspace_roots().map_err(|_| STALE)?;
-            let plan = Inspection::discover(&store.runtime_root(), &roots).map_err(message)?;
+            let plan = Inspection::discover(store, &roots).map_err(message)?;
             if let Some(program) = plan.program {
                 runtimes
                     .activate(store, startup, program)
@@ -284,9 +283,9 @@ fn version_report(plan: &Inspection, updated: bool) -> RuntimeVersions {
 #[tauri::command]
 pub async fn runtime_versions(webview: Webview, state: State<'_, Owner>) -> Reply<RuntimeVersions> {
     let store = owner(&webview, &state)?;
-    let root = store.runtime_root();
+    let worker = store.clone();
     let roots = store.workspace_roots().map_err(|_| STALE)?;
-    let plan = tauri::async_runtime::spawn_blocking(move || Inspection::discover(&root, &roots))
+    let plan = tauri::async_runtime::spawn_blocking(move || Inspection::discover(&worker, &roots))
         .await
         .map_err(|_| STALE)?
         .map_err(message)?;
@@ -305,7 +304,7 @@ pub async fn update_environment(
     progress: tauri::ipc::Channel<UpdateProgress>,
 ) -> Reply<RuntimeVersions> {
     let store = owner(&webview, &state)?;
-    let root = store.runtime_root();
+    let worker = store.clone();
     let roots = store.workspace_roots().map_err(|_| STALE)?;
     let region = {
         let mut choices = guide.choices.lock().map_err(|_| STALE)?;
@@ -324,7 +323,7 @@ pub async fn update_environment(
         region
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
-        update_tools(&root, &roots, region, &|event| {
+        update_tools(&worker, &roots, region, &|event| {
             let _ = progress.send(event);
         })
     })
@@ -353,7 +352,7 @@ pub async fn inspect_environment(
 ) -> Reply<Inspection> {
     let store = owner(&webview, &state)?;
     let roots = store.workspace_roots().map_err(|_| STALE)?;
-    let root = store.runtime_root();
+    let worker = store.clone();
     let saved = {
         let mut choices = guide.choices.lock().map_err(|_| STALE)?;
         if choices.updating || choices.transfer.is_some() {
@@ -370,7 +369,7 @@ pub async fn inspect_environment(
         choices.saved.clone()
     };
     let plan =
-        tauri::async_runtime::spawn_blocking(move || Inspection::review(&root, &roots, region))
+        tauri::async_runtime::spawn_blocking(move || Inspection::review(&worker, &roots, region))
             .await
             .map_err(|_| STALE)?
             .map_err(message)?;
@@ -402,7 +401,7 @@ pub async fn download_setup(
     progress: tauri::ipc::Channel<TransferProgress>,
 ) -> Reply<Inspection> {
     let store = owner(&webview, &state)?;
-    let root = store.runtime_root();
+    let worker = store.clone();
     let roots = store.workspace_roots().map_err(|_| STALE)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let plan = {
@@ -419,7 +418,7 @@ pub async fn download_setup(
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
         match plan.install_missing(
-            &root,
+            &worker,
             &roots,
             token,
             &|| cancelled.load(Ordering::Acquire),
@@ -466,11 +465,12 @@ pub async fn finish_setup(
     let guide = webview.state::<Guide>();
     guide.choices.lock().map_err(|_| STALE)?.can_start(token)?;
     let roots = store.workspace_roots().map_err(|_| STALE)?;
-    let root = store.runtime_root();
-    let checked = tauri::async_runtime::spawn_blocking(move || Inspection::discover(&root, &roots))
-        .await
-        .map_err(|_| STALE)?
-        .map_err(message)?;
+    let worker = store.clone();
+    let checked =
+        tauri::async_runtime::spawn_blocking(move || Inspection::discover(&worker, &roots))
+            .await
+            .map_err(|_| STALE)?
+            .map_err(message)?;
     authorize(&webview)?;
     let mut cache = recovery.write().map_err(|_| STALE)?;
     let startup = cache.as_mut().map_err(|_| STALE)?;
@@ -532,7 +532,7 @@ mod tests {
         assert!(!runtimes.configured() && !store.runtime_root().exists());
         assert!(serde_json::from_str::<Decision>("\"skip\"").is_err());
         assert!(serde_json::from_str::<Decision>("\"install\"").is_err());
-        let plan = Inspection::discover(&store.runtime_root(), &[]).unwrap();
+        let plan = Inspection::discover(store, &[]).unwrap();
         let token = plan.token;
         let mut choices = guide.choices.lock().unwrap();
         choices.plan = Some(plan);

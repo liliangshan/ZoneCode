@@ -1,6 +1,8 @@
 /** Compact stroke icons for the desktop toolbars. All artwork is local. */
 const paths = {
   left: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM9 4v16',
+  main: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM7 9h10M7 13h6',
+  parallel: 'M4 7h16m-4-4 4 4-4 4M4 17h16m-4-4 4 4-4 4',
   conversations: 'M3 11a9 9 0 1 1 2.5 7M3 5v6h6M12 7v5l3.5 2',
   newChat: 'M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M10 14l1-4 8-8 3 3-8 8-4 1Z',
   right: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM15 4v16',

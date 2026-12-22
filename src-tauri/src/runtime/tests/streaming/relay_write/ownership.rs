@@ -469,6 +469,56 @@ async fn z11_late_child_cannot_rejoin_a_new_main_answer() {
     r.shutdown();
 }
 
+/// The upstream model is selected by the native claim, not by the CLI's default label.
+#[tokio::test]
+async fn desktop_identity_reaches_the_bound_model_without_changing_the_user_turn() {
+    let (_tmp, store, [project, _], _) = setup();
+    let key = (project.project_id, Area::Parallel);
+    let listener = setup_route(&store);
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let r = controlled(fixture, 5);
+    r.open(&store, &store.recover_open().unwrap(), key.0);
+    let target = fifo::target(&r, &store, key);
+    let owner = r
+        .submit_confirmed(&store, fifo::input(&store, target, "hold"))
+        .await
+        .unwrap()
+        .execution
+        .unwrap();
+    let slot = locked(&r.registry).slots[&key].clone();
+    fifo::saved(&store, target, |q| q.items[0]["phase"] == "written");
+    let mut input = body(json!("hold"));
+    input["model"] = json!("claude-opus-4-7[1m]");
+    input["system"] = json!([{"type":"text","text":"CLI default: claude-opus-4-7[1m]","cache_control":{"type":"ephemeral"}}]);
+    let receive = async {
+        let (socket, peer) = listener.accept().await.unwrap();
+        assert!(peer.ip().is_loopback());
+        let (mut socket, wire) =
+            tokio::task::spawn_blocking(move || read_post(socket.into_std().unwrap(), "responses"))
+                .await
+                .unwrap();
+        response(
+            &mut socket,
+            json!([{"type":"message","content":[{"type":"output_text","text":"ok"}]}]),
+        );
+        wire
+    };
+    let (accepted, wire) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(dispatch(&slot, owner, input), receive)
+    })
+    .await
+    .unwrap();
+    r.shutdown();
+    assert!(accepted && wire["model"] == "fixture");
+    assert!(wire["input"] == json!([{"role":"user","content":"hold"}]));
+    let text = wire["instructions"].as_str().unwrap();
+    assert!(text.starts_with("CLI default: claude-opus-4-7[1m]"));
+    assert_eq!(text.matches("[ZoneCode identity]").count(), 1);
+    assert!(text.contains(concat!("ZoneCode ", env!("CARGO_PKG_VERSION"))));
+    assert!(text.contains("Configured model ID: \"fixture\""));
+}
+
 /// On every request the real relay must admit by the normalized last turn,
 /// then send only the current Responses layout and the owner's allowed tools.
 #[tokio::test]
@@ -526,7 +576,11 @@ async fn z49_responses_ownership_and_no_layout_retry() {
                 })
                 .await
                 .unwrap();
-                assert!(wire["instructions"] == "base\nmiddle\ntail");
+                if matches!(posts, 2 | 3) {
+                    assert!(wire["instructions"] == "base\nmiddle\ntail");
+                } else {
+                    assert_chat_identity(&wire["instructions"], "base\nmiddle\ntail\n");
+                }
                 let input = wire["input"].as_array().unwrap();
                 assert!(input.len() == 2 && input[0]["role"] == "assistant");
                 let tools = wire["tools"].as_array().unwrap();

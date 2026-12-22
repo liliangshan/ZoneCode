@@ -51,7 +51,7 @@ async function inputs(page: Page, field: Field, platform: Platform = 'mac') {
   }, platform);
   const chat = page.frameLocator('iframe');
   const draft = chat.locator('[data-role=composer]'), row = chat.locator('[data-role=user]');
-  const trigger = row.locator('.userMessageActions_07S1Yg button'), editor = row.locator('textarea');
+  const trigger = row.locator('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg'), editor = row.locator('textarea');
   const buttons = row.locator('.userMessageResendToolbar_07S1Yg button');
   const errors:string[] = [];
   page.on('pageerror', e => errors.push(e.name));
@@ -177,7 +177,7 @@ for (const field of ['composer','resend'] as const) {
         'blur','pointer','pointer-before','edge-one','edge-two','expired-one','expired-two','backwards',
       ] : ['candidate','ordinary'];
       for (const name of cases) {
-        if (field==='resend' && !row?.querySelector('textarea')) row!.querySelector<HTMLButtonElement>('.userMessageActions_07S1Yg button')!.click();
+        if (field==='resend' && !row?.querySelector('textarea')) row!.querySelector<HTMLButtonElement>('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg')!.click();
         const el = field==='composer' ? composer : row!.querySelector('textarea')!;
         el.focus(); el.value = 'abcd'; el.setSelectionRange(1,3,'backward');
         const before = counts[field];
@@ -366,7 +366,7 @@ for (const field of ['composer', 'resend'] as const) {
       const cases = [];
       function probe(name: string, first = 999, second = 999, modifier: KeyboardEventInit = {}) {
         if (field === 'resend' && !row?.querySelector('textarea')) {
-          row!.querySelector<HTMLButtonElement>('.userMessageActions_07S1Yg button')!.click();
+          row!.querySelector<HTMLButtonElement>('.userMessageActions_07S1Yg .userMessageActionBtn_07S1Yg')!.click();
         }
         const el = field === 'composer' ? composer : row!.querySelector('textarea')!;
         el.focus(); el.value = 'abcd'; el.setSelectionRange(1, 3, 'backward');

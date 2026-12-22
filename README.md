@@ -1,6 +1,6 @@
 # ZoneCode
 
-**0.1.0 is an unreleased test build, not a signed installer.** Production remote registration and dispatch are disabled. See [current architecture and recovery](docs/ARCHITECTURE.md), [version notes](CHANGELOG.md), [distribution checks](DISTRIBUTION.md) and [contributing](CONTRIBUTING.md).
+**The [current version](CHANGELOG.md) is an unreleased test build, not a signed installer.** Production remote registration and dispatch are disabled. See [current architecture and recovery](docs/ARCHITECTURE.md), [distribution checks](DISTRIBUTION.md) and [contributing](CONTRIBUTING.md).
 
 ZoneCode is a desktop workspace for editing a local project through chat. You can open a folder without signing in. The main and parallel areas have independent queues, drafts and history. Pause a queue to hold later requests without interrupting the current one. An uncertain result stays pending review and is never automatically resent. Archived projects are read-only.
 

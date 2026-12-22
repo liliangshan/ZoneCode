@@ -62,6 +62,22 @@ impl File {
             records: BTreeMap::new(),
         }
     }
+    /// Only the authenticated index selects the current set. A second selector,
+    /// mismatched owner, wrong purpose or non-SHA-256 payload is not a valid vault.
+    pub fn runtime(&self) -> Result<Option<Binding>> {
+        let mut found = None;
+        for (&id, record) in &self.records {
+            if record.scope.kind != super::RUNTIME {
+                continue;
+            }
+            let binding = Binding::runtime(self.id, id);
+            if found.is_some() || record.scope != binding.scope || record.sealed.len() != TAG + 32 {
+                return Err(BAD);
+            }
+            found = Some(binding);
+        }
+        Ok(found)
+    }
     pub fn contains(&self, b: Binding) -> bool {
         b.vault == self.id
             && self
@@ -192,7 +208,7 @@ impl File {
             let nonce = take(&mut body)?;
             let len = u32::from_be_bytes(take(&mut body)?) as usize;
             if entry.is_nil()
-                || !(1..=3).contains(&scope.kind)
+                || !(1..=super::RUNTIME).contains(&scope.kind)
                 || scope.owner.is_nil()
                 || !nonces.insert(nonce)
                 || !(TAG + 1..=MAX + TAG).contains(&len)
