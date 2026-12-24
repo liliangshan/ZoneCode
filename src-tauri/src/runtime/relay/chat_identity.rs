@@ -58,7 +58,11 @@ pub(super) fn append(body: &mut Value, request: &BoundRequest) {
     if role == ModelRole::Compaction || internal(body) {
         return;
     }
-    let rule = rule(model);
+    extend(body, rule(model));
+}
+
+/// Add one fixed text at the end, so that everything before it stays cacheable.
+pub(super) fn extend(body: &mut Value, rule: String) {
     match &mut body["system"] {
         Value::String(text)
             if text == &rule

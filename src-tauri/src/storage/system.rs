@@ -245,30 +245,6 @@ impl OfficeVault {
     }
 }
 
-/// Keep a remote MCP token outside JSON and outside provider accounts for one panel session only.
-pub(crate) struct ToolCredential(String);
-
-impl ToolCredential {
-    /// The native owner allocates an unguessable account and never falls back to a file.
-    pub(crate) fn create(bytes: &[u8]) -> Result<Self> {
-        let account = format!("mcp/{}", Uuid::new_v4());
-        platform::put_secret(DOMAIN, &account, bytes)?;
-        Ok(Self(account))
-    }
-
-    /// Return a zeroizing buffer only to the HTTP client bound to the original server.
-    pub(crate) fn resolve(&self) -> Result<Zeroizing<Vec<u8>>> {
-        platform::get_secret(DOMAIN, &self.0).map(Zeroizing::new)
-    }
-}
-
-impl Drop for ToolCredential {
-    /// Remove only the account allocated for this connection, including failed handshakes.
-    fn drop(&mut self) {
-        let _ = platform::remove_secret(DOMAIN, &self.0);
-    }
-}
-
 /// Only random identifiers are JSON-serializable. The service namespace is never supplied by a caller.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

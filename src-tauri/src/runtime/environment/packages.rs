@@ -49,7 +49,7 @@ pub struct Package {
 }
 
 impl Package {
-    /// Source: Claude Code 2.1.141 manifest.json and Node v22.22.0 SHASUMS256.txt, not a mutable latest URL.
+    /// Source: Claude Code 2.1.352 manifest.json and Node v22.22.0 SHASUMS256.txt, not a mutable latest URL.
     pub fn current(component: Component) -> Result<Self> {
         Self::target(component, std::env::consts::OS, std::env::consts::ARCH)
     }
@@ -74,20 +74,20 @@ impl Package {
                 "4bfba8a0c823024d1926ec9d97a37a00eb60fd2adf44b3d34a686fc32e8f51e4",
             ),
             (Component::Cli, false, true) => (
-                207076896,
-                "31ac95bb19a33b1d0cddd3f3ff594bf8bfd2be5051cd2af7867109641cab705e",
+                332306800,
+                "366bea1a9845844a54b928f99fb746a1c1924c3eaceac684b9f601e7a65d5148",
             ),
             (Component::Cli, false, false) => (
-                209591056,
-                "fa9000fdf4a522fcaf30ea283555aca2ba5d0e76cdb8842154b7735b558c7c25",
+                311676112,
+                "172c1ec0299008064dc4247800cdfa93099a24d820832b159ca30295f8e4bdc0",
             ),
             (Component::Cli, true, true) => (
-                224374432,
-                "f622af48157bce7a24905fa6121191f5a472800ed9f77fa41c59bd5ecd161285",
+                341121184,
+                "5ef1ffd5b1f2db85d5e26724dfc2e931635e8c28be4782b21c3279ffe89f5a14",
             ),
             (Component::Cli, true, false) => (
-                228410016,
-                "3ab326c39d195dbe394c173f31126d880a80270f98ade74ef555429e2dadb19f",
+                321807008,
+                "4302cbd6697cfa9e0d91c268092968c0b1b0b4e4a3865000d87e0d8c8381a7e7",
             ),
             (Component::Node, false, true) => (
                 49923798,
@@ -117,9 +117,9 @@ impl Package {
                 let name = if windows { "claude.exe" } else { "claude" };
                 (
                     "storage.googleapis.com",
-                    "2.1.141",
+                    "2.1.352",
                     format!(
-                        "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.141/{platform}-{cpu}/{name}"
+                        "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.352/{platform}-{cpu}/{name}"
                     ),
                     None,
                 )
@@ -180,23 +180,23 @@ impl Package {
                 let (target, bytes, hash) = match (os, arch) {
                     ("macos", "aarch64") => (
                         "darwin-arm64",
-                        61461972,
-                        "bb1424f8ea0b9db945aef6e7c05674e0e71fb34dfae80c9b353663e941f643b3",
+                        157098622,
+                        "99c8a19ae9d3586344030898302231c15bf10dca71df5b9c37fb5d2f8f2daa90",
                     ),
                     ("macos", "x86_64") => (
                         "darwin-x64",
-                        62945272,
-                        "1d3fa1ed5d42aa9a730c46cd3482f69d6ee968b8bf3dfc1f500a1b03593c987e",
+                        156324202,
+                        "da21aa37ad98e9868d788772cf1ebf15f3ac11b2359dbdafdf00df00becc8fec",
                     ),
                     ("windows", "aarch64") => (
                         "win32-arm64",
-                        70809897,
-                        "02c703f72c9f73b6e1291855d58a66c75cb240d8f8d4528f1adacd92e5dc697e",
+                        166135802,
+                        "ebfed390c0f849ec421a8396886aa0a714bbe6a746183623767668213c2601dd",
                     ),
                     ("windows", "x86_64") => (
                         "win32-x64",
-                        72142648,
-                        "fad6be899af8506f293fde460993f1e235502f02f1ae835dd131cccc93081371",
+                        165221307,
+                        "8d9d1c3f1445568bf4fd2ce7ed74da46d2bf257200ac7d7ce56f03c157351ffd",
                     ),
                     _ => return Err(Issue::Unsupported),
                 };
@@ -239,7 +239,7 @@ impl Package {
         Self::verify_file(path, self.bytes, self.hash)
     }
 
-    fn verify_file(path: &Path, bytes: u64, digest: &str) -> Result<()> {
+    pub(super) fn verify_file(path: &Path, bytes: u64, digest: &str) -> Result<()> {
         let mut file = fs::File::open(path)?;
         if file.metadata()?.len() != bytes {
             return Err(Issue::Integrity);
@@ -270,21 +270,6 @@ impl Package {
         self.transfer(out, &|| false, &|_| {})
     }
 
-    /// Report actual bytes written by curl, never time-based estimates or temporary paths.
-    fn report_size(&self, out: &Path, last: &mut u64, report: &dyn Fn(TransferProgress)) {
-        if let Ok(meta) = out.symlink_metadata()
-            && meta.is_file()
-            && meta.len() > *last
-            && meta.len() <= self.bytes
-        {
-            *last = meta.len();
-            report(TransferProgress {
-                component: self.component,
-                received: *last,
-            });
-        }
-    }
-
     /// Observe panel cancellation during transfer, reaping the downloader before staging is released.
     fn transfer(
         &self,
@@ -292,89 +277,19 @@ impl Package {
         cancelled: &dyn Fn() -> bool,
         report: &dyn Fn(TransferProgress),
     ) -> Result<()> {
-        if cancelled() {
-            return Err(Issue::Stale);
-        }
-        let parsed = url::Url::parse(&self.url).map_err(|_| Issue::Integrity)?;
-        if parsed.scheme() != "https"
-            || parsed.host_str() != Some(self.source)
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.port().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return Err(Issue::Integrity);
-        }
-        #[cfg(windows)]
-        let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or(Issue::Unsupported)?)
-            .join("System32/curl.exe");
-        #[cfg(not(windows))]
-        let curl = PathBuf::from("/usr/bin/curl");
-        if !curl.is_absolute() {
-            return Err(Issue::Unsupported);
-        }
-        let mut command = Command::new(curl);
-        command.env_clear();
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000).env(
-                "SystemRoot",
-                std::env::var_os("SystemRoot").ok_or(Issue::Unsupported)?,
-            );
-        }
-        let mut child = command
-            .args([
-                "-q",
-                "--proto",
-                "=https",
-                "--tlsv1.2",
-                "--fail",
-                "--silent",
-                "--connect-timeout",
-                "12",
-                "--max-time",
-                "300",
-                "--max-filesize",
-            ])
-            .arg(self.bytes.to_string())
-            .arg("--output")
-            .arg(out)
-            .args(["--write-out", "%{http_code}", "--url", &self.url])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| Issue::Download)?;
-        let mut last = 0;
-        let mut sample = std::time::Instant::now();
-        loop {
-            if sample.elapsed() >= std::time::Duration::from_millis(120) {
-                self.report_size(out, &mut last, report);
-                sample = std::time::Instant::now();
-            }
-            if cancelled() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Issue::Stale);
-            }
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Issue::Download);
-                }
-            }
-        }
-        let result = child.wait_with_output().map_err(|_| Issue::Download)?;
-        if !result.status.success() || result.stdout != b"200" {
-            return Err(Issue::Download);
-        }
-        self.report_size(out, &mut last, report);
-        Ok(())
+        download_file(
+            &self.url,
+            self.source,
+            self.bytes,
+            out,
+            cancelled,
+            &|received| {
+                report(TransferProgress {
+                    component: self.component,
+                    received,
+                });
+            },
+        )
     }
 
     /// A verified component can survive a restart between publication and saving the setup preferences.
@@ -426,19 +341,6 @@ impl Package {
             ),
             _ => Err(Issue::Integrity),
         }
-    }
-
-    /// Share the verified installer with MCP without downloading after consent has been withdrawn.
-    pub(super) fn install_cancellable(
-        &self,
-        root: &Path,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<PathBuf> {
-        self.stage_checked(
-            root,
-            |path| self.transfer(path, cancelled, &|_| {}),
-            cancelled,
-        )
     }
 
     /// Replay a pinned local distribution through exactly the same verification and publication steps.
@@ -521,6 +423,111 @@ impl Package {
     }
 }
 
+/// Shared HTTPS transport for the updateable tools and app-pinned Chromium.
+pub(super) fn download_file(
+    url: &str,
+    source: &str,
+    bytes: u64,
+    out: &Path,
+    cancelled: &dyn Fn() -> bool,
+    report: &dyn Fn(u64),
+) -> Result<()> {
+    if cancelled() {
+        return Err(Issue::Stale);
+    }
+    let parsed = url::Url::parse(url).map_err(|_| Issue::Integrity)?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some(source)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(Issue::Integrity);
+    }
+    #[cfg(windows)]
+    let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or(Issue::Unsupported)?)
+        .join("System32/curl.exe");
+    #[cfg(not(windows))]
+    let curl = PathBuf::from("/usr/bin/curl");
+    if !curl.is_absolute() {
+        return Err(Issue::Unsupported);
+    }
+    let mut command = Command::new(curl);
+    command.env_clear();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000).env(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").ok_or(Issue::Unsupported)?,
+        );
+    }
+    let mut child = command
+        .args([
+            "-q",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--fail",
+            "--silent",
+            "--connect-timeout",
+            "12",
+            "--max-time",
+            "600",
+            "--max-filesize",
+        ])
+        .arg(bytes.to_string())
+        .arg("--output")
+        .arg(out)
+        .args(["--write-out", "%{http_code}", "--url", url])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| Issue::Download)?;
+    let mut last = 0;
+    let mut sample = std::time::Instant::now();
+    loop {
+        if sample.elapsed() >= std::time::Duration::from_millis(120) {
+            report_size(out, bytes, &mut last, report);
+            sample = std::time::Instant::now();
+        }
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Issue::Stale);
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Issue::Download);
+            }
+        }
+    }
+    let result = child.wait_with_output().map_err(|_| Issue::Download)?;
+    if !result.status.success() || result.stdout != b"200" {
+        return Err(Issue::Download);
+    }
+    report_size(out, bytes, &mut last, report);
+    Ok(())
+}
+
+fn report_size(out: &Path, bytes: u64, last: &mut u64, report: &dyn Fn(u64)) {
+    if let Ok(meta) = out.symlink_metadata()
+        && meta.is_file()
+        && meta.len() > *last
+        && meta.len() <= bytes
+    {
+        *last = meta.len();
+        report(*last);
+    }
+}
+
 /// Never unpack a full CLI or Node distribution. Publish only the expected, verified file.
 pub(super) fn extract_binary(package: &Path, binary: &Path, member: Option<&str>) -> Result<()> {
     if let Some(member) = member {
@@ -570,6 +577,22 @@ pub(super) fn extract_binary(package: &Path, binary: &Path, member: Option<&str>
     Ok(())
 }
 
+pub(super) fn prepare_root(root: &Path) -> Result<()> {
+    if !root.exists() {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(root)?;
+    }
+    if !super::private_root(root) {
+        return Err(Issue::Storage);
+    }
+    Ok(())
+}
+
 /// Fetch the entire reviewed set concurrently. Publish in dependency order so npx always
 /// uses verified private Node. Keep independently successful items for retries.
 pub(super) fn install_batch(
@@ -590,18 +613,7 @@ fn install_batch_with(
     transfer: impl Fn(&Package, &Path) -> Result<()> + Sync,
 ) -> Result<()> {
     let transfer = &transfer;
-    if !root.exists() {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(root)?;
-    }
-    if !super::private_root(root) {
-        return Err(Issue::Storage);
-    }
+    prepare_root(root)?;
     let staging = tempfile::tempdir_in(root)?;
     std::thread::scope(|scope| {
         let jobs = missing
@@ -641,15 +653,13 @@ mod tests {
     fn progress_only_reports_growing_staged_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("part");
-        let mut pkg = Package::current(Component::Node).unwrap();
-        pkg.bytes = 1024;
+
         let seen = std::cell::RefCell::new(Vec::new());
         let mut last = 0;
         for n in [0, 128, 128, 32, 256, 1024, 2048] {
             fs::write(&out, vec![0u8; n]).unwrap();
-            pkg.report_size(&out, &mut last, &|event| {
-                assert_eq!(event.component, Component::Node);
-                seen.borrow_mut().push(event.received);
+            report_size(&out, 1024, &mut last, &|received| {
+                seen.borrow_mut().push(received);
             });
         }
         assert_eq!(seen.into_inner(), [128, 256, 1024]);
@@ -780,13 +790,9 @@ mod tests {
         assert_eq!(result, Err(Issue::Stale));
         assert_eq!(fs::read(package.path(&root)).unwrap(), b"existing");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        assert_eq!(
-            package.install_cancellable(&root, &|| true),
-            Err(Issue::Stale)
-        );
     }
 
-    /// Both the setup wizard and the MCP panel use the same staging and cancellation path.
+    /// A cancelled download leaves the installed file and no temporary ones.
     #[test]
     fn cancelled_cli_preserves_old_binary_and_cleans_temporary_files() {
         let temp = tempfile::tempdir().unwrap();

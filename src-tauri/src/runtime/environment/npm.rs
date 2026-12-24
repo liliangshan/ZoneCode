@@ -104,6 +104,16 @@ pub(super) fn install(
     if cancelled() {
         return Err(Issue::Stale);
     }
+    publish_dir(root, staging, &unpacked, target)?;
+    Ok(target.join("bin/npx-cli.js"))
+}
+
+pub(super) fn publish_dir(
+    root: &Path,
+    staging: tempfile::TempDir,
+    unpacked: &Path,
+    target: &Path,
+) -> Result<()> {
     // Keep the last tree recoverable until the verified replacement has been published.
     let old = staging.path().join("previous");
     let replacing = target.try_exists()?;
@@ -113,7 +123,7 @@ pub(super) fn install(
         }
         fs::rename(target, &old)?;
     }
-    if let Err(err) = fs::rename(&unpacked, target) {
+    if let Err(err) = fs::rename(unpacked, target) {
         if replacing && fs::rename(&old, target).is_err() {
             let _ = staging.keep();
         }
@@ -121,7 +131,7 @@ pub(super) fn install(
     }
     #[cfg(unix)]
     fs::File::open(root)?.sync_all()?;
-    Ok(target.join("bin/npx-cli.js"))
+    Ok(())
 }
 
 /// Extract an authenticated npm distribution under a newly allocated directory.

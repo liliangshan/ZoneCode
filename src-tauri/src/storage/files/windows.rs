@@ -156,6 +156,11 @@ impl Folder {
         super::super::atomic::move_through(&self.path.join(from), &self.path.join(to), false)
             .map_err(|_| Issue::Conflict)
     }
+    /// Publish over an application-owned file. A link under that name is replaced, not followed.
+    pub fn replace(&self, from: &str, to: &str) -> Result<()> {
+        super::super::atomic::move_through(&self.path.join(from), &self.path.join(to), true)
+            .map_err(|_| Issue::Unavailable)
+    }
     /// Only a private staging or displaced name can be discarded.
     pub fn discard(&self, name: &str) -> Result<()> {
         fs::remove_file(self.path.join(name)).map_err(|_| Issue::Recovery)

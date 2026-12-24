@@ -350,6 +350,77 @@ fn fragmented_tool_validation() {
     }
 }
 
+/// Only our own MCP namespace may reach the CLI undeclared. Its arguments are still checked.
+#[test]
+fn undeclared_mcp_names_do_not_reject_the_turn() {
+    for p in PROTOCOLS {
+        let finish = |name: &str| {
+            let mut decoder = decode::Decoder::new(p);
+            for b in stream(p).replace("lookup", name).bytes() {
+                decoder.feed(&[b], &mut |_| {}).unwrap();
+            }
+            decoder.finish(&[])
+        };
+        let name = "mcp__zonecodeMcp__db__gone";
+        assert_eq!(finish(name).unwrap().calls[0].name, name);
+        for other in [
+            "mcp__zonecodeMcp__",
+            "mcp__zonecodeMcp",
+            "mcp__zonecodemcp__db__gone",
+            "x_mcp__zonecodeMcp__db__gone",
+            "mcp__other__db__gone",
+            "db__gone",
+        ] {
+            assert_eq!(finish(other), Err(Failure::ToolUnavailable), "{other}");
+        }
+    }
+}
+
+/// Optional and nested arguments have to reach each provider exactly as declared.
+#[test]
+fn tool_definitions_stay_non_strict() {
+    let schema = json!({"type":"object","required":["id"],"properties":{
+        "id":{"type":"string"},"filter":{"type":"object"},"limit":{"type":"integer","default":5}}});
+    let (name, description) = ("mcp__zonecodeMcp__db__find", "Find rows");
+    let common = json!({"name":name,"description":description});
+    let with = |fields: Value| {
+        let mut tool = common.clone();
+        for (key, value) in fields.as_object().unwrap() {
+            tool[key] = value.clone();
+        }
+        tool
+    };
+    for protocol in PROTOCOLS {
+        let target = Target {
+            protocol,
+            url: "https://fixture.invalid/v1".into(),
+            model: "local/one".into(),
+            settings: Default::default(),
+            key: None,
+        };
+        let tools = [Tool {
+            name,
+            description,
+            schema: schema.clone(),
+        }];
+        let turn = Turn {
+            prompt: "sample",
+            tools: &tools,
+            stream: true,
+            limit: 64,
+        };
+        let body = target.body(&turn, Default::default()).unwrap();
+        let expected = match protocol {
+            Anthropic => with(json!({"input_schema":schema})),
+            OpenaiCompatible => {
+                json!({"type":"function","function":with(json!({"parameters":schema}))})
+            }
+            V1Response => with(json!({"type":"function","parameters":schema,"strict":false})),
+        };
+        assert_eq!(body["tools"], json!([expected]));
+    }
+}
+
 /// Local writes preserve identity and failed writes leave the previous catalog and selection intact.
 #[test]
 fn providers_edit_disable_reselect_without_network() {

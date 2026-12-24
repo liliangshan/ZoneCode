@@ -102,6 +102,54 @@ fn writes_require_a_checked_project_target_and_matching_result() {
     assert!(store.file_changes(project.project_id).unwrap().is_empty());
 }
 
+/// A tool that no longer exists is reported back to the model, which can still finish the turn.
+#[tokio::test]
+#[ignore = "private CLI and loopback only; no MCP service is configured"]
+async fn installed_unknown_mcp_tool_continues_the_turn() {
+    use crate::runtime::tests::controls::installed::upstream;
+    let (_tmp, store, [p, _], _) = setup();
+    let key = (p.project_id, Area::Main);
+    let listener = crate::runtime::tests::toolbar::local(&store);
+    let worker = thread::spawn(move || {
+        let (socket, _) = read_request(&listener);
+        let name = format!("{}db__gone", crate::mcp::PREFIX);
+        upstream(socket, 0, Some((&name, json!({"id":"1"}))), "");
+        let (socket, body) = read_request(&listener);
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        let result = last["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["tool_use_id"] == "toolu_site_0")
+            .unwrap();
+        assert_eq!(result["is_error"], true);
+        upstream(socket, 1, None, "used another way");
+    });
+    let runtime = isolated_runtime(&store);
+    runtime.open(&store, &store.recover_open().unwrap(), key.0);
+    let target = fifo::target(&runtime, &store, key);
+    let run = runtime
+        .submit_text(&store, fifo::input(&store, target, "find a row"))
+        .unwrap()
+        .execution
+        .unwrap();
+    let packets = until(&runtime, run, |e| matches!(e, Output::Terminal { .. })).await;
+    assert!(matches!(
+        packets.last().unwrap().event,
+        Output::Terminal {
+            outcome: TurnOutcome::Succeeded
+        }
+    ));
+    assert!(visible(&packets).contains("used another way"));
+    assert!(
+        !packets
+            .iter()
+            .any(|p| matches!(p.event, Output::Permission { .. }))
+    );
+    worker.join().unwrap();
+    runtime.shutdown();
+}
+
 #[tokio::test]
 #[ignore = "private CLI and loopback only; reject before delivering any tool"]
 async fn installed_relay_failures() {

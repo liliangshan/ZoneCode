@@ -110,6 +110,17 @@ pub enum Output {
         segments: Vec<usize>,
     },
     CloudFallback,
+    /// The enabled third-party tools are too large for this turn's model.
+    ToolsOmitted,
+    /// What a card shows about a third-party call besides its arguments and result.
+    External {
+        segment: usize,
+        id: String,
+        service: String,
+        tool: String,
+        read_only: bool,
+        state: CallState,
+    },
     RelayIssue {
         code: String,
     },
@@ -242,6 +253,41 @@ pub(super) struct ImageGrant {
     approved: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CallState {
+    /// The result decides.
+    Open,
+    /// All places are taken by other calls.
+    Waiting,
+    /// Never sent to the service.
+    NotRun,
+    /// Sent, without a result that reached the conversation.
+    Unknown,
+}
+
+/// What a consumed call leads to.
+pub(super) enum Taken {
+    Run(crate::mcp::catalog::Target, Value),
+    /// Nothing is started: a search result, or why the call is refused.
+    Answer(Result<String, String>),
+}
+
+/// A call that the manager is working on.
+pub(super) struct ExternalFlight {
+    pub(super) flight: std::sync::Arc<crate::mcp::manager::Flight>,
+    /// The two names under which the CLI can withdraw it.
+    pub(super) request: Value,
+    pub(super) rpc: Value,
+}
+
+/// One tool call of the validated main answer. It can start at most one external request.
+pub(super) struct ExternalCall {
+    request: Uuid,
+    name: String,
+    input: Value,
+}
+
 /// The journal is bounded and discarded on the next accepted execution. Lagging readers never stall stdout.
 pub(super) struct Stream {
     pub owner: Execution,
@@ -270,6 +316,19 @@ pub(super) struct Stream {
     pub(super) full_access: bool,
     pub(super) image_history: ImageHistory,
     pub(super) image_grants: HashMap<String, ImageGrant>,
+    /// The third-party tools of this turn. Later changes apply to the next one.
+    pub(super) external: Option<crate::mcp::search::Offer>,
+    /// Bytes of images that third-party results may still add, from the latest request.
+    pub(super) image_room: usize,
+    external_calls: HashMap<String, ExternalCall>,
+    external_spent: HashSet<String>,
+    external_flights: HashMap<String, ExternalFlight>,
+    /// A call was sent whose result nobody knows.
+    external_unknown: bool,
+    /// Real results handed to the CLI in this turn.
+    external_answered: HashSet<String>,
+    /// Segment and full tool name of a card, also if it was called through `call_tool`.
+    external_cards: HashMap<String, (usize, String)>,
     pub(super) image_spent: HashSet<String>,
     pub(super) task_calls: Vec<(Uuid, crate::providers::Call)>,
     pub(super) task_delivery: Option<Uuid>,
@@ -361,6 +420,14 @@ impl Stream {
             full_access: false,
             image_history: Default::default(),
             image_grants: HashMap::new(),
+            external: None,
+            image_room: 0,
+            external_calls: HashMap::new(),
+            external_spent: HashSet::new(),
+            external_flights: HashMap::new(),
+            external_unknown: false,
+            external_answered: HashSet::new(),
+            external_cards: HashMap::new(),
             image_spent: HashSet::new(),
             task_calls: Vec::new(),
             task_spent: HashSet::new(),
@@ -477,11 +544,13 @@ impl Stream {
         if let Some(clock) = &mut self.clock {
             clock.stop();
         }
+        self.stop_external();
         self.outcome = Some(outcome);
         self.pending_stop.take();
         self.task_calls.clear();
         self.task_delivery = None;
         self.image_grants.clear();
+        self.external_calls.clear();
         self.cancel.send_replace(true);
         for (request_id, pending) in std::mem::take(&mut self.controls) {
             if pending.automatic() {
@@ -567,6 +636,7 @@ impl Stream {
             self.task_calls.retain(|(owner, _)| *owner != request);
             if self.trace.latest_main() == Some(request) {
                 self.image_grants.clear();
+                self.external_calls.clear();
             }
         }
     }
@@ -637,8 +707,25 @@ impl Stream {
             return;
         }
         self.image_grants.clear();
+        self.external_calls.clear();
         for call in calls {
-            self.flow_effect |= !super::task_mcp::read_only(&call.name);
+            if let Some((_, input)) = self
+                .external
+                .as_ref()
+                .and_then(|offer| offer.resolve(&call.name, &call.arguments))
+                && !self.external_spent.contains(&call.id)
+                && !self.results.contains(&call.id)
+            {
+                self.external_calls.insert(
+                    call.id.clone(),
+                    ExternalCall {
+                        request,
+                        name: call.name.clone(),
+                        input,
+                    },
+                );
+            }
+            self.flow_effect |= super::task_mcp::effect_by_name(&call.name);
             if images_enabled && matches!(call.name.strip_prefix(PREFIX), Some(GENERATE | EDIT)) {
                 self.image_history
                     .record(self.owner.execution_id, request, call);
@@ -668,7 +755,168 @@ impl Stream {
         }
     }
 
+    /// The call exists in the current answer, unchanged, and has not been used.
+    pub(super) fn matches_external(&self, id: &str, name: &str, args: &Value) -> bool {
+        let Some((_, input)) = self
+            .external
+            .as_ref()
+            .and_then(|offer| offer.resolve(name, args))
+        else {
+            return false;
+        };
+        self.external_calls.get(id).is_some_and(|call| {
+            call.name == name
+                && call.input == input
+                && !self.external_spent.contains(id)
+                && self.current_call(id, call.request)
+        })
+    }
+
+    /// Consume a call. The same ID can never be taken again, whatever happens next.
+    pub(super) fn take_external(&mut self, id: &str, name: &str, args: &Value) -> Option<Taken> {
+        if !self.matches_external(id, name, args) {
+            return None;
+        }
+        let call = self.external_calls.remove(id)?;
+        self.external_spent.insert(id.to_owned());
+        let offer = self.external.as_ref()?;
+        Some(match offer.resolve(name, args)?.0 {
+            crate::mcp::search::Wanted::Find => Taken::Answer(offer.find(&call.input)),
+            crate::mcp::search::Wanted::Nothing => Taken::Answer(Err(
+                "Not run. There is no such tool. Search with find_tools and use the exact tool_name."
+                    .into(),
+            )),
+            crate::mcp::search::Wanted::Tool(entry) => match offer.known(entry) {
+                Err(reason) => Taken::Answer(Err(reason)),
+                Ok(()) => match entry.check(&call.input) {
+                    Ok(()) => Taken::Run(entry.target.clone(), call.input),
+                    Err(reason) => Taken::Answer(Err(format!(
+                        "Not run. The arguments are not valid. {reason}"
+                    ))),
+                },
+            },
+        })
+    }
+
+    pub(super) fn begin_external(&mut self, id: &str, flight: ExternalFlight) {
+        self.external_flights.insert(id.to_owned(), flight);
+        self.mark_external(id, CallState::Open);
+    }
+
+    pub(super) fn wait_external(&mut self, id: &str, waiting: bool) {
+        if self.external_flights.contains_key(id) {
+            self.mark_external(
+                id,
+                if waiting {
+                    CallState::Waiting
+                } else {
+                    CallState::Open
+                },
+            );
+        }
+    }
+
+    /// Calls of this turn that are not lost: running, or answered while the turn goes on.
+    pub(super) fn active_external(&self) -> Vec<String> {
+        let running = self.external_flights.keys();
+        let answered = self.external_answered.iter();
+        if self.outcome.is_some() {
+            return Vec::new();
+        }
+        running.chain(answered).cloned().collect()
+    }
+
+    /// The answer has been handed to the CLI. `Open` stands for a real result.
+    pub(super) fn end_external(&mut self, id: &str, state: CallState) {
+        if self.external_flights.remove(id).is_none() {
+            return;
+        }
+        if state == CallState::Open {
+            self.external_answered.insert(id.to_owned());
+            // Sent and answered. Only the service can say that it changed nothing.
+            let cards = &self.external_cards;
+            let entry = cards.get(id).and_then(|(_, name)| {
+                let offer = self.external.as_ref()?;
+                offer.catalog.find(name)
+            });
+            self.flow_effect |= entry.is_none_or(|entry| !entry.read_only);
+        } else {
+            self.mark_external(id, state);
+        }
+    }
+
+    /// The user has to look at the actual state before a workflow goes on by itself. This does
+    /// not hold up an ordinary message, whose next step is the user's anyway.
+    pub(super) fn external_uncertain(&self) -> bool {
+        self.external_unknown || !self.external_flights.is_empty()
+    }
+
+    pub(super) fn mark_external(&mut self, id: &str, state: CallState) {
+        self.external_unknown |= state == CallState::Unknown;
+        let Some((segment, name)) = self.external_cards.get(id) else {
+            return;
+        };
+        let (segment, offer) = (*segment, self.external.as_ref());
+        let Some(entry) = offer.and_then(|offer| offer.catalog.find(name)) else {
+            return;
+        };
+        let event = Output::External {
+            segment,
+            id: id.to_owned(),
+            service: entry.target.label.clone(),
+            tool: entry.target.tool.clone(),
+            read_only: entry.read_only,
+            state,
+        };
+        self.push(event);
+    }
+
+    /// The CLI withdrew one call. Its turn may go on.
+    pub(super) fn withdraw_external(&mut self, matches: impl Fn(&ExternalFlight) -> bool) {
+        let ids: Vec<_> = self
+            .external_flights
+            .iter()
+            .filter(|(_, flight)| matches(flight))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let Some(call) = self.external_flights.remove(&id) else {
+                continue;
+            };
+            let state = if call.flight.cancel() {
+                CallState::Unknown
+            } else {
+                CallState::NotRun
+            };
+            self.mark_external(&id, state);
+        }
+    }
+
+    fn stop_external(&mut self) {
+        self.external_calls.clear();
+        self.withdraw_external(|_| true);
+    }
+
+    /// Results in this request that came from a service and not from the CLI.
+    pub(super) fn arrived_external(&self, body: &Value) -> HashSet<String> {
+        if self.external_answered.is_empty() {
+            return HashSet::new();
+        }
+        crate::mcp::receipts::answered(body)
+            .filter(|id| self.external_answered.contains(*id))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub(super) fn spent_external(&self, id: &str) -> bool {
+        self.external_spent.contains(id)
+    }
+
     fn current_image_call(&self, id: &str, grant: &ImageGrant) -> bool {
+        !self.image_spent.contains(id) && self.current_call(id, grant.request)
+    }
+
+    fn current_call(&self, id: &str, request: Uuid) -> bool {
         self.outcome.is_none()
             && !self.transport_lost
             && !self.interrupted
@@ -676,9 +924,8 @@ impl Stream {
             && !self.trace.conflict
             && !self.ambiguous_tool(id)
             && !self.results.contains(id)
-            && !self.image_spent.contains(id)
-            && self.trace.call(id) == Some(grant.request)
-            && self.trace.is_main_output(grant.request)
+            && self.trace.call(id) == Some(request)
+            && self.trace.is_main_output(request)
     }
 
     fn matches_image_call(&self, id: &str, name: &str, args: &Value) -> bool {
@@ -857,7 +1104,7 @@ impl Stream {
             if kind == "tool_use" {
                 // A native SDK tool can be visible before the provider's
                 // receipt, including while the close dialog is open.
-                self.flow_effect |= !super::task_mcp::read_only(name);
+                self.flow_effect |= super::task_mcp::effect_by_name(name);
                 // Parse each new message block, even when a previous request
                 // used the same ID. A bare late result cannot pick a winner.
                 if !super::task_mcp::read_only(name) || name.starts_with(super::task_mcp::PREFIX) {
@@ -868,6 +1115,7 @@ impl Stream {
                     self.flow_review |= self.sensitive_calls.contains(call);
                     self.captures.remove(call);
                     self.image_grants.remove(call);
+                    self.external_calls.remove(call);
                     self.task_calls.retain(|(_, grant)| grant.id != call);
                 } else {
                     self.tools.insert(call.into(), ToolSlot::Collecting);
@@ -890,6 +1138,11 @@ impl Stream {
                     published: false,
                 },
             );
+            if kind == "tool_use" && crate::mcp::owns(name) {
+                self.external_cards
+                    .insert(call.into(), (segment, name.into()));
+                self.mark_external(call, CallState::Open);
+            }
         }
         let b = self.blocks.get_mut(&key).ok_or(Failure::Protocol)?;
         if b.kind != kind {
@@ -907,7 +1160,7 @@ impl Stream {
                     name: b.name.clone(),
                     input: Some(part["input"].clone()),
                 };
-                self.push(event);
+                self.publish_tool(event);
             }
         } else if let Some(whole) = part[kind].as_str()
             && let Some(rest) = whole.strip_prefix(&b.value)
@@ -946,6 +1199,27 @@ impl Stream {
         Ok(())
     }
 
+    /// The real tool behind `call_tool` is only known with its complete arguments.
+    fn publish_tool(&mut self, event: Output) {
+        use crate::mcp::{PREFIX, search};
+        let inner = match &event {
+            Output::Tool {
+                segment,
+                id,
+                name,
+                input: Some(input),
+            } if name.strip_prefix(PREFIX) == Some(search::CALL) => {
+                Some((id.clone(), (*segment, search::real_name(input))))
+            }
+            _ => None,
+        };
+        self.push(event);
+        if let Some((id, card)) = inner {
+            self.external_cards.insert(id.clone(), card);
+            self.mark_external(&id, CallState::Open);
+        }
+    }
+
     /// Close a tool's argument stream, not the tool, CLI turn or queue item.
     fn stop_block(&mut self, index: u64) -> Result<(), Failure> {
         if let Some(b) = self.blocks.get_mut(&(self.message.clone(), index))
@@ -965,7 +1239,7 @@ impl Stream {
                 name: b.name.clone(),
                 input: Some(input),
             };
-            self.push(event);
+            self.publish_tool(event);
         }
         Ok(())
     }
@@ -1311,6 +1585,7 @@ impl Instance {
             stream.pending_stop.take();
             stream.task_calls.clear();
             stream.image_grants.clear();
+            stream.stop_external();
             if let Some(clock) = &mut stream.clock {
                 clock.stop();
             }

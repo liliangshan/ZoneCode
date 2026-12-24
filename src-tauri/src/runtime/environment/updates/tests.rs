@@ -22,6 +22,20 @@ fn stable_versions_only_and_bundled_npx() {
 }
 
 #[test]
+fn prompt_lists_newer_components_and_rejects_downgrades() {
+    let next = ["2.1.352", "22.22.0", "10.9.9"].map(String::from);
+    assert_eq!(
+        newer(["2.1.141", "22.22.0", "10.9.4"], &next),
+        Ok([true, false, true])
+    );
+    assert_eq!(
+        newer(["2.1.141", "22.24.0", "10.9.4"], &next),
+        Err(Issue::Stale)
+    );
+    assert!(newer(["bad", "22.22.0", "10.9.4"], &next).is_err());
+}
+
+#[test]
 fn registry_signature_is_bound_to_package_version_and_digest() {
     let mut doc = json!({"name":"npm","version":"10.9.9","dist":{
         "integrity":"sha512-1g+6jLQvaIuB4zwvHL7yrXuXcWZwDsCtBX8bbWDqbvJSSr9nPiDDWTHNgwXR27iIcTTW7v3A57hDW9RYv2W4Yg==",
@@ -60,9 +74,13 @@ fn forged_pointer_is_not_a_launch_grant() {
     store.save_runtime_seal(None, id, &[1; 32]).unwrap();
     fs::write(dir.join(RECEIPT), b"{}").unwrap();
     assert!(!Inspection::present(&store, &[]));
+    // Nothing is launched, but every component is offered for download again.
+    let plan = Inspection::discover(&store, &[]).unwrap();
+    assert!(plan.program.is_none() && plan.tools.iter().all(|t| !t.installed));
     assert_eq!(
-        Inspection::discover(&store, &[]).unwrap_err(),
-        Issue::Integrity
+        plan.install_missing(&store, &[], Uuid::new_v4(), &|| false, &|_| {})
+            .unwrap_err(),
+        Issue::Stale
     );
 }
 
@@ -104,11 +122,17 @@ fn vault_selects_only_the_committed_set_and_rechecks_every_file() {
         commit_set(&store, previous, dir, &record)
     };
     let first = stage(None).unwrap();
-    assert_eq!(active(&store).unwrap().unwrap().program, paths(&first));
+    assert_eq!(
+        active(&store).unwrap().unwrap().program,
+        paths(&first).with_cli("1.2.3")
+    );
     let first_id = store.runtime_seal().unwrap().unwrap().0;
     let current = stage(Some(first_id)).unwrap();
     assert!(stage(Some(first_id)).is_err());
-    assert_eq!(active(&store).unwrap().unwrap().program, paths(&current));
+    assert_eq!(
+        active(&store).unwrap().unwrap().program,
+        paths(&current).with_cli("1.2.3")
+    );
     assert!(!root.join("active-tools.json").exists());
     assert!(Inspection::present(&store, &[]));
     let p = paths(&current);
@@ -134,6 +158,20 @@ fn vault_selects_only_the_committed_set_and_rechecks_every_file() {
     assert_eq!(store.unlock_vault(false), "ready");
     store.close_vault();
     assert!(matches!(active(&store), Err(Issue::Storage)));
+}
+
+#[test]
+#[ignore = "reads public version metadata from both registries; downloads no artifacts"]
+fn live_version_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("data")).unwrap();
+    assert_eq!(store.unlock_vault(false), "ready");
+    for region in [Region::China, Region::International] {
+        let found = available_updates(&store, region).unwrap();
+        println!("{region:?}: {found:?}");
+        assert!(found.iter().any(Option::is_some));
+    }
+    assert!(!store.runtime_root().exists());
 }
 
 #[test]
@@ -169,10 +207,6 @@ fn live_private_update() {
     assert!(!changed);
     assert_eq!(versions(&unchanged), versions(&next));
     assert!(Inspection::present(&store, &[]));
-    assert_eq!(
-        super::super::tool_node(&store, &[], &[semver::VersionReq::STAR]).unwrap(),
-        next.program.as_ref().unwrap().node
-    );
     let blocked = publish(
         &store,
         store.runtime_seal().unwrap().map(|(id, _)| id),

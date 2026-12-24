@@ -19,7 +19,7 @@ async function desktop(page: Page) {
       fail:()=>events.onmessage({type:'unavailable'})}, __TAURI_INTERNALS__:{transformCallback:()=>1, unregisterCallback:()=>{},
       async invoke(cmd:string,args:any) {
         if (cmd==='runtime_states') return projects.flatMap(p=>p.runtimes);
-        if (cmd==='runtime_versions') return {components:['2.1.141','22.22.0','10.9.4'],browser:null,updated:false};
+        if (cmd==='runtime_versions') return {coreVersion:'1.61.1',chromium:'149.0.7827.55',components:['2.1.141','22.22.0','10.9.4'],browser:null,updated:false};
         if (cmd==='load_preferences') return null;
         if (cmd==='list_projects') return {setup:{finished:true},projects,systemEvents:true};
         if (cmd==='list_providers') return [];

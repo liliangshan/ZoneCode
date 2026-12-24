@@ -118,6 +118,11 @@ impl Folder {
             .map_err(|_| Issue::Conflict)
     }
 
+    /// Publish over an application-owned file. A link under that name is replaced, not followed.
+    pub fn replace(&self, from: &str, to: &str) -> Result<()> {
+        fs::renameat(&self.0, from, &self.0, to).map_err(|_| Issue::Unavailable)
+    }
+
     /// Remove only a private, unpredictable transaction name, never the public target path.
     pub fn discard(&self, name: &str) -> Result<()> {
         fs::unlinkat(&self.0, name, AtFlags::empty()).map_err(|_| Issue::Recovery)

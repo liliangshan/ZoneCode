@@ -10,6 +10,10 @@ use std::net::TcpListener;
 mod cc_flow;
 
 pub(super) fn local(store: &Store) -> TcpListener {
+    local_with(store, Protocol::Anthropic)
+}
+
+pub(super) fn local_with(store: &Store, protocol: Protocol) -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let row = store.provider_rows().unwrap().remove(0);
     store
@@ -18,7 +22,7 @@ pub(super) fn local(store: &Store) -> TcpListener {
                 id: row.id,
                 name: row.name,
                 models: row.models,
-                protocol: Protocol::Anthropic,
+                protocol,
                 base_url: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
                 enabled: Some(true),
                 revision: Some(row.revision),

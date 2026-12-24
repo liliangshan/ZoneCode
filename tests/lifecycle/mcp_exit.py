@@ -32,7 +32,7 @@ def ready_pid(app):
             if int(parent.strip()) != app.pid:
                 raise RuntimeError('MCP service is not a child of the isolated probe')
             return pid
-    raise RuntimeError('no live MCP read receipt from the lifecycle probe')
+    raise RuntimeError('no running MCP test in the lifecycle probe')
 
 
 def verify():

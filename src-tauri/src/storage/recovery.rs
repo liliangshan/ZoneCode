@@ -51,6 +51,8 @@ pub(crate) struct RuntimeInputs {
     pub queue: Queue,
     pub settings: super::ModelSettings,
     pub permission: super::Permission,
+    /// Filled in by the runtime when third-party tools are available in chat.
+    pub tools: Option<std::sync::Arc<crate::mcp::catalog::Catalog>>,
 }
 
 /// Per-area outcomes let a broken parallel queue fail without disabling the main area or another project.
@@ -80,11 +82,18 @@ pub struct AreaView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_model: Option<super::ModelKey>,
     pub image_tools: Option<super::images::View>,
+    /// Third-party calls the user still has to look into. Filled in with the runtime's help.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lost_calls: usize,
     pub image_context: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_todos: Option<crate::runtime::NativeTodos>,
     /// Expose only recognized controls, never raw project data or key references.
     pub policy: Option<super::AreaPolicy>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl AreaView {
@@ -738,6 +747,7 @@ impl Store {
             queue,
             settings,
             permission,
+            tools: None,
         })
     }
 
@@ -952,6 +962,7 @@ impl Startup {
             native_todos: session.todos(queue.queue_id, context).ok().flatten(),
             policy: prepared.preferences.policy().ok(),
             image_tools: store.image_config().ok(),
+            lost_calls: 0,
             image_context: context,
             image_model: catalog
                 .as_ref()

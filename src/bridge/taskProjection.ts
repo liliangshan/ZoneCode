@@ -7,7 +7,7 @@ export type TaskPart = {
   id: string; kind: string; executionId?: string; modelRequestId?: string; text?: string;
   final?: boolean; notice?: boolean; boundary?: number; delivery?: boolean; usageRevision?: number;
   native?: boolean; usage?: ReturnType<typeof usageSegment>['usage']; origin?: 'main'|'child'|'compaction';
-  tool?: { id: string; name: string; status: string; isError?: boolean; imageTokens?: string[]; summaryOnly?: boolean };
+  tool?: { id: string; name: string; status: string; isError?: boolean; imageTokens?: string[]; summaryOnly?: boolean; call?: string; external?: { service: string; tool: string } };
 };
 type View = Pick<TaskDelta, 'itemId'|'queueId'|'anchorId'|'phase'|'viewRevision'|'elapsedMs'|'truncated'> & {
   format: 1; projectId: string; executionAliases: string[]; clearTail?: string[]; clearGaps?: ClearGaps; phaseVersion?: number; phaseLink?: PhaseLink;
@@ -16,8 +16,9 @@ export type TaskMessage = { id: string; role: 'assistant'; createdAt: number; ta
 type Delta = Omit<View, 'executionAliases'|'format'> & { executionId: string; createdAt: number };
 const safeTools = new Set(['Read','Write','Edit','Bash','Grep','Glob','WebSearch','WebFetch','TodoWrite','NotebookEdit','AskUserQuestion','Agent','Task','Workflow']);
 
-/** One projection for live and restored deltas. Never pass raw calls, results,
- * credentials, private reasoning or interactive controls into the task cache. */
+/** One projection for live and restored deltas. Never pass arguments, results,
+ * credentials, private reasoning or interactive controls into the task cache.
+ * `call` only names the call, so that an opened row can ask for its details. */
 export function taskProjection(previous: TaskMessage | undefined, delta: Delta, parts: TaskPart[]): TaskMessage {
   const { executionId, createdAt, ...task } = delta;
   const id = `cli-reply-${task.anchorId}`;
@@ -34,11 +35,12 @@ export function taskProjection(previous: TaskMessage | undefined, delta: Delta, 
   for (const p of parts) {
     const common = { id: `${executionId}:${p.id}`, executionId, ...(p.modelRequestId ? {modelRequestId:p.modelRequestId} : {}) };
     if (p.tool) {
-      const { name, status, imageTokens } = p.tool;
+      const { name, status, imageTokens, external } = p.tool;
       const publicName = name.startsWith('mcp__llsccaiTask__') ? 'Workflow' : safeTools.has(name) ? name : 'Tool';
       const images = name === 'Read' && status === 'success' && imageTokens?.length ? imageTokens : undefined;
       segments.push({ ...common, boundary: p.boundary, kind: 'tool', delivery: !!images?.length,
-        tool: { id: common.id, name: publicName, status, summaryOnly: true, isError: status === 'failed', imageTokens: images } });
+        tool: { id: common.id, name: publicName, status, summaryOnly: true, call: p.tool.id, isError: status === 'failed', imageTokens: images,
+          ...(external ? { external: { service: external.service, tool: external.tool } } : {}) } });
     } else if (p.kind === 'usage') {
       const final = task.phase === 'succeeded' && (p.modelRequestId ? finalRequests.has(p.modelRequestId) : direct);
       // The parent call was needed by projectRequests to position child receipts,
@@ -108,7 +110,7 @@ export function taskHistory<T extends { id: string }>(view: AreaView, plain: (ro
     const body: (TaskPart & { segment: number })[] = trace.spans.map(s => ({ segment: s.segment, id: `cli-${s.segment}`, kind: 'text', text: s.text,
       modelRequestId: s.modelRequestId ?? undefined, final: final.has(s.segment) }));
     for (const t of task.tools) body.push({ segment: t.segment, id: `cli-${t.segment}`, kind: 'tool', modelRequestId: t.modelRequestId ?? undefined,
-      boundary: t.boundary, tool: { id: t.callId, name: t.name, status: t.status } });
+      boundary: t.boundary, tool: { id: t.callId, name: t.name, status: t.status === 'notRun' ? 'not_run' : t.status, external: t.external } });
     body.sort((a, b) => a.segment - b.segment);
     const shown = task.compaction ? (task.phase === 'betweenSteps' || task.phase === 'succeeded' ? [{ id:'compact',kind:'compaction' }] : []) : body;
     const parts = projectRequests(shown, trace.requests, row.usage && usageSegment(row.usage)) as TaskPart[];

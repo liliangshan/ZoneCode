@@ -264,7 +264,24 @@ fn normalize_system(body: &mut Value) -> bool {
             _ => return false,
         }
     }
+    // The CLI marks the end of the conversation for caching. When that end is a system
+    // row, keep the mark on the turn itself. Otherwise the shared prefix would differ
+    // between the first request and the following ones.
+    let hint = rows
+        .last()
+        .filter(|row| row["role"] == "system")
+        .and_then(|row| row["content"].as_array()?.last()?.get("cache_control"))
+        .cloned();
     rows.retain(|row| row["role"] != "system");
+    if let Some(hint) = hint
+        && let Some(turn) = rows.last_mut().filter(|row| row["role"] == "user")
+        && let Some(part) = turn["content"].as_array_mut().and_then(|p| p.last_mut())
+        && (part["type"] != "text" || part["text"].as_str().is_some_and(|s| !s.is_empty()))
+        && let Some(last) = extra.last_mut().and_then(Value::as_object_mut)
+    {
+        last.remove("cache_control");
+        part["cache_control"] = hint;
+    }
     // Empty slots contribute no blocks. Validate the original shape without
     // materializing an absent field or converting an explicit string to blocks.
     if extra.is_empty() {
@@ -294,7 +311,8 @@ pub(super) async fn dispatch(
     if !normalize_system(&mut body) {
         return false;
     }
-    let (request, mut cancel, parent, agents) = {
+    crate::mcp::result::hide_paths(&mut body);
+    let (request, mut cancel, parent, agents, driver, arrived, conversation) = {
         let Some(slot) = weak.upgrade() else {
             return false;
         };
@@ -388,18 +406,55 @@ pub(super) async fn dispatch(
                 area.image_binding.as_ref()
             },
         );
+        crate::mcp::search::Offer::refresh(
+            &mut body,
+            area.stream
+                .as_ref()
+                .filter(|_| !child)
+                .and_then(|stream| stream.external.as_ref()),
+        );
         let cancel = area
             .stream
             .as_ref()
             .expect("matched stream")
             .cancel
             .subscribe();
-        (request, cancel, parent, agents)
+        if let Some(stream) = area.stream.as_mut().filter(|_| !child)
+            && stream.external.is_some()
+        {
+            stream.image_room = crate::mcp::result::image_room(&body);
+        }
+        // The CLI goes on with these results, so they are part of the conversation now.
+        let arrived = area
+            .stream
+            .as_ref()
+            .filter(|_| !child)
+            .map(|stream| stream.arrived_external(&body))
+            .unwrap_or_default();
+        // A subagent has a history of its own and no third-party tools.
+        let conversation = area.conversation().filter(|_| !child);
+        let driver = area.driver.clone();
+        (
+            request,
+            cancel,
+            parent,
+            agents,
+            driver,
+            arrived,
+            conversation,
+        )
     };
+    let note = driver.and_then(|store| {
+        let project = owner.project_id;
+        crate::mcp::receipts::correct(&store, project, &mut body, &arrived, conversation)
+    });
     let child = parent.is_some();
     let compact = request.identity().2 == crate::providers::ModelRole::Compaction;
     if !child {
         chat_identity::append(&mut body, &request);
+        if let Some(note) = note {
+            chat_identity::extend(&mut body, note);
+        }
     }
     let request_id = Uuid::new_v4();
     let (mut reader, mut writer) = tokio::io::split(socket);
@@ -766,5 +821,24 @@ mod compatibility {
         assert!(!normalize_system(
             &mut json!({"messages":[{"role":"system","content":[{"type":"tool_result"}]}]})
         ));
+    }
+
+    #[test]
+    fn a_trailing_system_row_leaves_its_cache_mark_on_the_turn() {
+        let mark = json!({"type":"ephemeral","ttl":"1h"});
+        let user = |text: &str| json!({"role":"user","content":[{"type":"text","text":text}]});
+        let mut first = json!({"system":[{"type":"text","text":"base"}],"messages":[user("one"),
+            {"role":"system","content":[{"type":"text","text":"context","cache_control":mark}]}]});
+        let mut second = json!({"system":[{"type":"text","text":"base"}],"messages":[user("one"),
+            {"role":"system","content":"context"},{"role":"assistant","content":"reply"},
+            {"role":"user","content":[{"type":"text","text":"two","cache_control":mark}]}]});
+        assert!(normalize_system(&mut first) && normalize_system(&mut second));
+        // Identical shared prefix, one mark in each request, always on the latest turn.
+        assert_eq!(first["system"], second["system"]);
+        for body in [&first, &second] {
+            assert_eq!(body.to_string().matches("cache_control").count(), 1);
+            let last = body["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["content"][0]["cache_control"], mark);
+        }
     }
 }

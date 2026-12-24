@@ -74,6 +74,7 @@ impl Runtimes {
     /// Final shutdown is irreversible but retryable. One caller owns the detached
     /// handles; concurrent callers cannot mistake an empty public map for success.
     pub fn shutdown(&self) -> bool {
+        self.manager.shutdown();
         let until = Instant::now() + REAP_LIMIT;
         let mut registry = locked(&self.registry);
         registry.seal();

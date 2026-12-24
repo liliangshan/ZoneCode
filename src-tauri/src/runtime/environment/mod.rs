@@ -1,13 +1,19 @@
 //! Private toolchain only. Inspection never downloads, reads PATH or trusts a saved executable path.
+mod chromium;
+#[cfg(feature = "lifecycle-probe")]
+pub use chromium::stage_browser_fixture;
+pub use chromium::{Browser, SetupPlan, SetupProgress};
 mod npm;
 mod packages;
 mod updates;
-pub use updates::{UpdateProgress, update_tools};
+pub use updates::{UpdateProgress, available_updates, update_tools};
 #[cfg(test)]
 mod tests;
 use super::{Runtimes, Status, locked};
 use crate::storage::{ProjectState, Store, recovery::Startup};
 pub use packages::{Component, Package, Region, TransferProgress};
+
+/// The npm source chosen during setup, shared by tool updates and MCP packages.
 use semver::Version;
 use serde::Serialize;
 use std::{
@@ -27,9 +33,14 @@ pub enum Issue {
     Integrity,
     Storage,
     Incompatible,
+    Core,
+    Browser,
     Stale,
 }
 type Result<T> = std::result::Result<T, Issue>;
+
+/// The first pinned CLI that passes tests/mcp-cli.test.mjs.
+const MCP_CLI: Version = Version::new(2, 1, 352);
 impl From<io::Error> for Issue {
     fn from(_: io::Error) -> Self {
         Self::Storage
@@ -62,30 +73,53 @@ fn check_root(root: &Path, roots: &[PathBuf]) -> Result<bool> {
 #[cfg_attr(test, derive(Default))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
+    /// Taken from the verified package or sealed receipt, never from the file name.
+    cli_version: Option<Version>,
     cli: PathBuf,
     node: PathBuf,
     npx: PathBuf,
 }
 impl Program {
-    #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
-    pub(super) fn use_345_fixture(&mut self, source: &std::ffi::OsStr) {
-        let target = self.cli.with_file_name("claude-2.1.345-fixture");
-        assert!(!target.exists());
-        std::fs::copy(source, &target).unwrap();
-        assert_eq!(
-            crate::storage::digest(&std::fs::read(&target).unwrap()),
-            "5aa4a299fe6fc9d03003c1e98684b2f27ccb9ebf0f29fd0467e98eacd5ab737c"
-        );
-        assert_eq!(
-            probe_version(&target, None, Component::Cli)
-                .unwrap()
-                .to_string(),
-            "2.1.345"
-        );
-        self.cli = target;
+    /// A directory laid out like an installed set. The files are never the user's tools.
+    #[cfg(any(test, feature = "lifecycle-probe"))]
+    pub fn fixture(dir: &Path) -> Self {
+        let [cli, node, npx] = ["claude", "node", "npm/bin/npx-cli.js"].map(|name| dir.join(name));
+        for path in [&cli, &node, &npx] {
+            if !path.exists() {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, b"fixture").unwrap();
+            }
+        }
+        Self {
+            cli_version: None,
+            cli,
+            node,
+            npx,
+        }
+    }
+
+    fn with_cli(mut self, version: &str) -> Self {
+        self.cli_version = Version::parse(version).ok();
+        self
+    }
+
+    /// Older CLIs miss tool list changes and run tools that have been switched off.
+    /// Ordinary chat still works with them, so only third-party tools are withheld.
+    pub fn supports_mcp(&self) -> bool {
+        self.cli_version.as_ref().is_some_and(|v| *v >= MCP_CLI)
     }
 
     pub(super) fn command(&self, cwd: &Path) -> Option<Command> {
+        self.checked(cwd).map(|()| Command::new(&self.cli))
+    }
+
+    /// Private Node and the npx entry, checked again immediately before a service starts.
+    pub(crate) fn node_tools(&self, cwd: &Path) -> Option<(&Path, &Path)> {
+        self.checked(cwd)
+            .map(|()| (self.node.as_path(), self.npx.as_path()))
+    }
+
+    fn checked(&self, cwd: &Path) -> Option<()> {
         let root = self.cli.parent()?;
         if !private_root(root) || root.starts_with(cwd) || cwd.starts_with(root) {
             return None;
@@ -98,7 +132,7 @@ impl Program {
                 return None;
             }
         }
-        Some(Command::new(&self.cli))
+        Some(())
     }
 }
 
@@ -250,10 +284,10 @@ impl Inspection {
         }
         match updates::active(store) {
             Ok(Some(_)) => true,
-            Err(_) => false,
-            Ok(None) => [Component::Cli, Component::Node, Component::Npx]
+            Ok(None) | Err(Issue::Integrity) => [Component::Cli, Component::Node, Component::Npx]
                 .iter()
                 .all(|&kind| Package::current(kind).is_ok_and(|p| p.installed(root).is_some())),
+            Err(_) => false,
         }
     }
 
@@ -284,14 +318,19 @@ impl Inspection {
                 program: None,
             });
         }
-        if let Some(active) = updates::active(store)? {
-            return active.inspect(region);
+        match updates::active(store) {
+            Ok(Some(active)) => return active.inspect(region),
+            // A damaged set is never launched. The files pinned in this build are verified on
+            // their own, so offer those instead of a check that can only fail again.
+            Ok(None) | Err(Issue::Integrity) => {}
+            Err(issue) => return Err(issue),
         }
         let cli = Tool::check(root, Component::Cli, None)?;
         let node = Tool::check(root, Component::Node, None)?;
         let node_path = node.ready.then(|| node.package.path(root));
         let npx = Tool::check(root, Component::Npx, node_path.as_deref())?;
         let program = (cli.ready && node.ready && npx.ready).then(|| Program {
+            cli_version: Version::parse(&cli.package.version).ok(),
             cli: cli.package.path(root),
             node: node.package.path(root),
             npx: npx.package.path(root),
@@ -331,10 +370,11 @@ impl Inspection {
         if missing.is_empty() {
             return Err(Issue::Stale);
         }
-        // Recheck the vault before downloading. A missing directory must not
-        // silently replace a currently selected, but unavailable, tool set.
-        if store.runtime_seal().map_err(|_| Issue::Storage)?.is_some() {
-            return Err(Issue::Integrity);
+        // A set that became usable again, or a locked vault, needs a new review first.
+        match updates::active(store) {
+            Ok(None) | Err(Issue::Integrity) => {}
+            Ok(Some(_)) => return Err(Issue::Stale),
+            Err(issue) => return Err(issue),
         }
         packages::install_batch(root, &missing, cancelled, progress)?;
         let next = Self::review(store, roots, self.region)?;
@@ -343,41 +383,6 @@ impl Inspection {
         }
         Ok(next)
     }
-}
-
-/// MCP uses the same pinned private Node, never the system executable.
-pub(crate) fn tool_node(
-    store: &Store,
-    roots: &[PathBuf],
-    engines: &[semver::VersionReq],
-) -> Option<PathBuf> {
-    let root = &store.runtime_root();
-    check_root(root, roots).ok()?;
-    if let Some(active) = updates::active(store).ok()? {
-        let path = active.program.node;
-        let version = probe_version(&path, None, Component::Node).ok()?;
-        return (version.to_string() == active.versions[1]
-            && engines.iter().any(|r| r.matches(&version)))
-        .then_some(path);
-    }
-    let package = Package::current(Component::Node).ok()?;
-    let node = package.installed(root)?;
-    let version = probe_version(&node, None, Component::Node).ok()?;
-    (version.to_string() == package.version && engines.iter().any(|r| r.matches(&version)))
-        .then_some(node)
-}
-
-pub(crate) fn install_tool_node(
-    store: &Store,
-    roots: &[PathBuf],
-    cancelled: &dyn Fn() -> bool,
-) -> Result<PathBuf> {
-    let root = &store.runtime_root();
-    check_root(root, roots)?;
-    if updates::active(store)?.is_some() {
-        return Err(Issue::Incompatible);
-    }
-    Package::current(Component::Node)?.install_cancellable(root, cancelled)
 }
 
 /// Explicit, opt-in fixture inputs only. No fixture path is available to the shipping app.
@@ -408,6 +413,10 @@ pub fn stage_fixture(store: &Store) -> Result<Inspection> {
 impl Runtimes {
     pub fn configured(&self) -> bool {
         locked(&self.registry).program.is_some()
+    }
+    /// The verified private tools, for services that run beside the chat.
+    pub fn program(&self) -> Option<Program> {
+        locked(&self.registry).program.clone()
     }
     /// Select only for future launches. Running, waiting and initialized areas retain their original handles.
     pub fn configure(&self, program: Option<Program>) {

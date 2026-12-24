@@ -204,6 +204,55 @@ pub(crate) enum RequestSignal<'a> {
     Completed(&'a super::Answer),
 }
 
+/// The bound turn has to be the exact tail. Only native text context may come first.
+fn ends_with_blocks(parts: &[Value], expected: &[Value], noted: bool) -> bool {
+    let Some(start) = parts.len().checked_sub(expected.len()) else {
+        return false;
+    };
+    let (prefix, tail) = parts.split_at(start);
+    let last = expected.len().saturating_sub(1);
+    prefix.iter().all(|p| p["type"] == "text")
+        && tail
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .all(|(i, (part, wanted))| {
+                part["type"] == wanted["type"]
+                    && match wanted["type"].as_str() {
+                        Some("image") => part["source"] == wanted["source"],
+                        Some("text") => {
+                            part["text"] == wanted["text"]
+                                || (noted
+                                    && i == last
+                                    && part["text"].as_str().and_then(|s| s.strip_suffix('\n'))
+                                        == wanted["text"].as_str())
+                        }
+                        _ => false,
+                    }
+            })
+}
+
+fn accepts_blocks(parts: &[Value], expected: &[Value]) -> bool {
+    let images = expected.iter().filter(|p| p["type"] == "image").count();
+    ends_with_blocks(parts, expected, false)
+                // Newer CLIs append one location note per image, after a line break.
+                || (images > 0
+                    && parts
+                        .len()
+                        .checked_sub(images)
+                        .map(|n| parts.split_at(n))
+                        .is_some_and(|(turn, notes)| {
+                            notes.iter().all(image_note) && ends_with_blocks(turn, expected, true)
+                        }))
+}
+
+fn image_note(part: &Value) -> bool {
+    part["type"] == "text"
+        && part["text"].as_str().is_some_and(|s| {
+            s.starts_with("[Image: source: ") && s.ends_with(']') && !s.contains(['\n', '\r'])
+        })
+}
+
 impl BoundRequest {
     /// Admit only the original user input or a continuation for the exact tool IDs in the preceding response.
     pub(crate) fn accepts_cli(&self, body: &Value, continuation: Option<&[String]>) -> bool {
@@ -240,19 +289,7 @@ impl BoundRequest {
             let Some(parts) = value.as_array() else {
                 return false;
             };
-            if parts.len() < expected.len() {
-                return false;
-            }
-            let (prefix, tail) = parts.split_at(parts.len() - expected.len());
-            return prefix.iter().all(|p| p["type"] == "text")
-                && tail.iter().zip(expected).all(|(part, wanted)| {
-                    part["type"] == wanted["type"]
-                        && match wanted["type"].as_str() {
-                            Some("image") => part["source"] == wanted["source"],
-                            Some("text") => part["text"] == wanted["text"],
-                            _ => false,
-                        }
-                });
+            return accepts_blocks(parts, expected);
         }
         // The installed CLI expands /compact into a summary request rather than sending the
         // literal command. Only accept that form for a bound manual compaction with its own arguments.
@@ -616,5 +653,63 @@ impl BoundRequest {
                 .map_err(|_| Failure::Network)?;
         }
         Ok(answer.calls)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_notes_are_accepted_only_beside_the_exact_attachments() {
+        let text = |s: &str| json!({"type":"text","text":s});
+        let image = |data: &str| json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}});
+        let note = |n: u8| text(&format!("[Image: source: /private/images/{n}.png]"));
+        let wanted = [image("A"), image("B"), text("caption")];
+        let accepts = |parts: &[Value]| accepts_blocks(parts, &wanted);
+        // 2.1.141 sends the original tail; 2.1.352 adds a break and one note per image.
+        assert!(accepts(&[
+            text("context"),
+            image("A"),
+            image("B"),
+            text("caption")
+        ]));
+        assert!(accepts(&[
+            text("context"),
+            image("A"),
+            image("B"),
+            text("caption\n"),
+            note(1),
+            note(2)
+        ]));
+        for parts in [
+            vec![image("A"), image("X"), text("caption\n"), note(1), note(2)],
+            vec![image("A"), text("caption\n"), note(1), note(2)],
+            vec![image("B"), image("A"), text("caption\n"), note(1), note(2)],
+            vec![image("A"), image("B"), text("other\n"), note(1), note(2)],
+            vec![image("A"), image("B"), text("caption\n"), note(1)],
+            vec![
+                image("A"),
+                image("B"),
+                text("caption\n"),
+                note(1),
+                text("more"),
+            ],
+            vec![
+                image("A"),
+                image("B"),
+                text("caption\n"),
+                note(1),
+                note(2),
+                note(3),
+            ],
+            vec![image("A"), image("B"), text("caption\n")],
+        ] {
+            assert!(!accepts(&parts), "{parts:?}");
+        }
+        let only = [image("A")];
+        assert!(accepts_blocks(&[image("A"), note(1)], &only));
+        assert!(!accepts_blocks(&[text("x"), note(1)], &only));
+        assert!(!accepts_blocks(&[text("a"), note(1)], &[text("a")]));
     }
 }

@@ -1,166 +1,303 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useText } from '../i18n/context';
 import type { Label } from '../i18n';
 import { Icon } from '../shell/Icon';
-import { areaName, type Target } from '../shell/projects';
+import { Dropdown } from '../shell/Dropdown';
+import { McpImport } from './McpImport';
+import { McpEditor, Trouble, type Leave, type Original } from './McpEditor';
+import { VaultNotice, useVaultBlocked } from './VaultNotice';
+import { areas, explain, failure, phases, runTest, searched, steps, templates, type Area, type Detail, type Failure, type Instance, type Status, type Kind, type Service, type Services, type Step } from './mcpServices';
 import './mcp.css';
 
-type Scope = Target & { sessionId: string };
-type Selection = { name: string; javascript: boolean; install: null | { version: string; source: string; bytes: number } };
-type Tool = { name: string; description: string; inputSchema: Record<string, unknown> };
-type Approval = { id: string; name: string; arguments: Record<string, unknown> };
-type Receipt = { kind: 'denied' } | { kind: 'result'; text: string };
-const issues: Record<string, Label> = {
-  invalid: '请检查所选程序或服务地址。', dependency: 'Node.js 不兼容或安装失败，请检查依赖。', vault: '无法访问系统凭据存储。',
-  offline: '工具连接中断，未自动重试。', exited: '工具进程已退出，请重新连接。', notReadOnly: '未找到可用的只读工具。',
-  protocol: '工具响应无效，请重新连接。', failed: '工具调用失败，未自动重试。', timeout: '工具连接中断，未自动重试。',
-};
+type View = { page: 'list' } | { page: 'import' } | { page: 'add' } | { page: 'edit'; original: Original } | { page: 'detail'; label: string };
+export type Guard = (leave: Leave | null) => void;
+const preset = (name: string | null): Kind => name && Object.hasOwn(templates, name) ? name as Kind : 'custom';
 
-/** Release only this panel's handle. A late reply never attaches to a subsequent connection. */
-function disconnect(scope: Scope) {
-  void invoke('mcp_disconnect', { scope }).catch(() => { /* Exit also reaps the native registry. */ });
+/** Tools of one workspace. Reading the list starts nothing; only a save or a new test runs a program. */
+export function McpPanel({ projectId, project, guard }: { projectId: string; project: string; guard?: Guard }) {
+  const t = useText();
+  const blocked = useVaultBlocked();
+  const [list, setList] = useState<Services>();
+  const [fault, setFault] = useState<Failure>();
+  const [view, setView] = useState<View>({ page: 'list' });
+  const [notice, setNotice] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const root = useRef<HTMLElement>(null);
+  const alive = useRef(true);
+  const leave = useRef<Leave | null>(null);
+  const launcher = useRef('');
+  const hold = useCallback<Guard>(next => { leave.current = next; guard?.(next); }, [guard]);
+
+  const load = useCallback(async () => {
+    try {
+      const next = await invoke<Services>('mcp_service_list', { projectId });
+      if (!alive.current) return;
+      setList(next); setFault(undefined);
+      return next;
+    } catch (reason) {
+      if (alive.current) { setList(undefined); setFault(failure(reason)); }
+    }
+  }, [projectId]);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // Unlocking the vault makes the list readable without reopening the dialog.
+  useEffect(() => { void load(); }, [load, blocked]);
+  useLayoutEffect(() => {
+    const pane = root.current!;
+    pane.closest('dialog, .settings-content')?.scrollTo(0, 0);
+    if (view.page === 'list') {
+      if (!launcher.current) return;
+      (pane.querySelector<HTMLElement>(`[data-launch="${launcher.current}"]`) ?? pane.querySelector<HTMLElement>('[data-launch]'))?.focus();
+    } else (pane.querySelector<HTMLElement>('.mcp-editor .dropdown-trigger:not(:disabled), .mcp-editor textarea') ?? pane.querySelector('button'))?.focus();
+  }, [view]);
+
+  const [status, setStatus] = useState<Status>();
+  const check = useCallback(async () => {
+    // Without an answer nothing is claimed to run. The next round asks again.
+    const next = await invoke<Status | null>('mcp_service_status', { projectId }).catch(() => null);
+    if (!alive.current) return;
+    setStatus(next ?? undefined);
+    if (next) window.dispatchEvent(new CustomEvent('zonecode:mcp-lost', { detail: { projectId, count: next.lost.length } }));
+  }, [projectId]);
+  const listed = view.page === 'list' && !!list;
+  useEffect(() => {
+    if (!listed) return;
+    void check();
+    const timer = window.setInterval(() => { if (!document.hidden) void check(); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [listed, check]);
+
+  async function settle(id: string, applied: boolean) {
+    setNotice('');
+    try { await invoke('mcp_call_check', { projectId, id, applied }); }
+    catch (reason) { if (alive.current) setNotice(explain(t, failure(reason))); }
+    await check();
+  }
+
+  function open(next: View, from: string) { launcher.current = from; setNotice(''); setView(next); }
+  function back() {
+    const go = () => {
+      setView(view.page === 'edit' ? { page: 'detail', label: view.original.label } : { page: 'list' });
+      void load(); // Another window may have saved while this page was open.
+    };
+    if (!leave.current || leave.current(go)) go();
+  }
+  async function saved(label: string) {
+    launcher.current = label;
+    const next = await load();
+    if (!alive.current) return;
+    const row = next?.rows.find(item => item.label === label);
+    setNotice(t('已保存 {name}，共 {count} 个工具。', { name: label, count: row?.tools ?? 0 }));
+    setView({ page: 'list' });
+  }
+  /** Every change names the list it was made from, so another window is never overwritten. */
+  async function toggle(row: Service) {
+    if (!list) return;
+    setNotice('');
+    try {
+      await invoke('mcp_service_switch', { projectId, revision: list.revision, label: row.label, enabled: !row.enabled, tool: null });
+      await load();
+    } catch (reason) { await load(); if (alive.current) setNotice(explain(t, failure(reason), list.usage)); }
+  }
+  async function reset() {
+    try { await invoke('mcp_service_reset', { projectId }); } catch { /* The reload shows the current state. */ }
+    if (alive.current) setConfirming(false);
+    await load();
+  }
+  const row = view.page === 'detail' ? list?.rows.find(r => r.label === view.label) : undefined;
+  const title: Label = view.page === 'import' ? '导入项目工具' : view.page === 'add' ? '添加工具' : '编辑工具';
+  const importButton = <button data-launch="project:import" onClick={() => open({page:'import'}, 'project:import')}>
+    <Icon name="download" size={15}/>{t('导入')}</button>;
+  return <section className="mcp-panel" ref={root} aria-label={t('MCP 工具')} onKeyDown={event => {
+    if (view.page !== 'list' && event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); back(); }
+  }}>
+    <VaultNotice refresh={view.page} />
+    <div className="provider-heading">
+      {view.page === 'list' ? <><span className="mcp-scope" title={project}><Icon name="folder" size={14} /><span className="truncate">{project}</span></span>
+        {list && !!list.rows.length && <div className="settings-actions">{importButton}<button data-launch="add" onClick={() => open({ page: 'add' }, 'add')}><Icon name="plus" size={15} />{t('添加工具')}</button></div>}</> :
+        <h3><button className="icon-button go-back" aria-label={t(view.page === 'edit' ? '返回' : '返回工具列表')} onClick={back}><Icon name="chevron" /></button>
+          <span className="truncate">{view.page === 'detail' ? view.label : t(title)}</span></h3>}
+    </div>
+    {view.page === 'list' && <>
+      {!list && !fault && <output role="status">{t('正在读取工具…')}</output>}
+      {fault && <div className="mcp-trouble"><p role="alert">{explain(t, fault)}</p>
+        {['damaged', 'newer', 'foreign'].includes(fault.code) && (confirming ? <div className="mcp-question" role="alertdialog" aria-label={t('清除并重新添加')}>
+          <strong>{t('清除后需要重新添加所有工具。无法读取的文件会改名保留。')}</strong>
+          <div className="settings-actions"><button autoFocus onClick={() => setConfirming(false)}>{t('取消')}</button><button className="catalog-danger" onClick={() => void reset()}>{t('清除并重新添加')}</button></div></div> :
+          <div className="settings-actions"><button onClick={() => setConfirming(true)}>{t('清除并重新添加')}</button></div>)}</div>}
+      {notice && <output role="status">{notice}</output>}
+      {!!status?.lost.length && <section className="mcp-question mcp-lost" aria-label={t('待核对的调用')}>
+        <strong>{t('{count} 次调用已发出，但没有得到结果。请先核对实际状态，再选择是否已生效。', { count: status.lost.length })}</strong>
+        <ul>{status.lost.map(call => <li key={call.id}><span><b>{call.service} · {call.tool}</b><small>{new Date(call.at * 1000).toLocaleString()}</small></span>
+          <span className="settings-actions"><button aria-label={`${t('已生效')} ${call.service} · ${call.tool}`} onClick={() => void settle(call.id, true)}>{t('已生效')}</button>
+            <button aria-label={`${t('未生效')} ${call.service} · ${call.tool}`} onClick={() => void settle(call.id, false)}>{t('未生效')}</button></span></li>)}</ul>
+        <p>{t('模型会按你的选择继续。选「未生效」时，它可能会重新调用。')}</p>
+      </section>}
+      {list && (list.rows.length ? <div className="provider-list mcp-list">{list.rows.map(item => <div className="mcp-item" key={item.label}><div className="mcp-row" data-disabled={!item.enabled || undefined}>
+        <button className="provider-row" data-launch={item.label} title={item.label} onClick={() => open({ page: 'detail', label: item.label }, item.label)}>
+          <span className="provider-label"><span className="truncate">{item.label}</span><small>{item.preset && Object.hasOwn(templates, item.preset) ? templates[preset(item.preset) as 'ssh'].title : item.kind === 'http' ? 'HTTP' : item.kind}</small></span>
+          <span className="provider-count">{t(!item.ready ? '不可用' : item.enabled ? '已启用' : '已停用')}{item.ready && ` · ${t('{count} 个工具', { count: item.tools })}`}</span><Icon name="chevron" size={14} />
+        </button>
+        <button className="settings-switch" role="switch" aria-checked={item.enabled} aria-label={t('启用 {name}', { name: item.label })} onClick={() => void toggle(item)} />
+      </div><Instances projectId={projectId} rows={status?.instances.filter(r => r.label === item.label) ?? []} reload={check} /></div>)}</div> : <div className="provider-empty"><Icon name="tools" size={23} /><strong>{t('还没有工具')}</strong><p>{t('添加后只在这个工作区有效。')}</p>
+        <div className="settings-actions">{importButton}<button data-launch="add" onClick={() => open({ page: 'add' }, 'add')}>{t('添加工具')}</button></div></div>)}
+      {list && searched(list.usage) ? <p className="mcp-note">{t('已启用 {count} 个工具，超出每次请求的上限。只有标为常用的 {common} 个直接提供，其余由模型按需检索。', { count: list.usage.tools, common: list.usage.common })}</p> :
+        list && !!list.usage.tools && <p className="mcp-note">{t('已启用 {count} 个工具，每次请求约占 {tokens} Token（上限 {limit}）。', { count: list.usage.tools, tokens: list.usage.tokens.toLocaleString(), limit: list.usage.maxTokens.toLocaleString() })}</p>}
+    </>}
+    {view.page === 'import' && <McpImport projectId={projectId} guard={hold} close={back} />}
+    {(view.page === 'add' || view.page === 'edit') && list && <McpEditor projectId={projectId} revision={list.revision} used={list.rows.map(r => r.label)}
+      original={view.page === 'edit' ? view.original : undefined} guard={hold} saved={label => void saved(label)} close={back} />}
+    {view.page === 'detail' && (row && list ? <ServiceDetail key={row.label} projectId={projectId} list={list} row={row} guard={hold} reload={load}
+      edit={original => { setNotice(''); setView({ page: 'edit', original }); }} removed={() => setView({ page: 'list' })} /> : <p role="alert">{explain(t, fault ?? { code: 'missing' })}</p>)}
+  </section>;
 }
 
-/** One transient connection per open panel. The component has no access to chat drafts or execution commands. */
-export function McpPanel({ target, project }: { target: Target; project: string }) {
+/** Only what exists right now. A service without a line here uses no memory. */
+function Instances({ projectId, rows, reload }: { projectId: string; rows: Instance[]; reload: () => Promise<void> }) {
   const t = useText();
-  const session = useRef<Scope | null>(null);
-  const secret = useRef<HTMLInputElement>(null);
-  const locked = useRef(false);
-  const [step, setStep] = useState<'choose' | 'local' | 'http' | 'tools' | 'approve' | 'response'>('choose');
-  const [busy, setBusy] = useState<Label>();
-  const [error, setError] = useState<Label>();
-  const [url, setUrl] = useState('');
-  const [selection, setSelection] = useState<Selection>();
-  const [tools, setTools] = useState<Tool[]>([]);
-  const [index, setIndex] = useState(0);
-  const [args, setArgs] = useState('{}');
-  const [approval, setApproval] = useState<Approval>();
-  const [answer, setAnswer] = useState<Receipt>();
-  const tool = tools[index];
-  const service = selection?.name ?? url;
-  useLayoutEffect(() => () => {
-    const scope = session.current;
-    session.current = null;
-    if (scope) disconnect(scope);
-  }, []);
-
-  /** Expire the handle before notifying Rust so late picker, install and call replies are harmless. */
-  function reset() {
-    const scope = session.current;
-    session.current = null;
-    locked.current = false;
-    if (scope) disconnect(scope);
-    if (secret.current) secret.current.value = '';
-    setBusy(undefined); setError(undefined); setStep('choose'); setSelection(undefined); setUrl('');
-    setTools([]); setIndex(0); setArgs('{}'); setApproval(undefined); setAnswer(undefined);
-  }
-
-  /** Serialize actions on the originating scope. Do not display raw native errors or retry a call. */
-  async function request<T>(command: string, data: object, label: Label, accept: (result: T) => void) {
-    if (locked.current) return;
-    const scope = session.current ?? { ...target, sessionId: crypto.randomUUID() };
-    session.current = scope;
-    locked.current = true;
-    setError(undefined); setBusy(label);
+  const [asking, setAsking] = useState<Area>();
+  const [busy, setBusy] = useState(false);
+  const confirming = rows.some(row => row.area === asking && row.phase === 'busy') ? asking : undefined;
+  async function close(row: Instance, force: boolean) {
+    setBusy(true);
     try {
-      const result = await invoke<T>(command, { scope, ...data });
-      if (session.current === scope) accept(result);
-      else disconnect(scope);
-    } catch (reason) {
-      if (session.current !== scope) return;
-      if (command === 'mcp_prepare' && reason === 'invalid') setError('请核对工具参数和格式。');
-      else {
-        reset();
-        setError(typeof reason === 'string' && Object.hasOwn(issues, reason) ? issues[reason] : '工具连接中断，未自动重试。');
-      }
-    } finally {
-      if (session.current === scope) { locked.current = false; setBusy(undefined); }
-    }
+      // The native side decides whether a call is running, not this possibly outdated line.
+      const closed = await invoke<boolean>('mcp_service_close', { projectId, label: row.label, chatArea: row.area, force });
+      setAsking(closed ? undefined : row.area);
+    } catch { /* The reload shows what is still there. */ }
+    await reload();
+    setBusy(false);
   }
+  if (!rows.length) return null;
+  return <ul className="mcp-instances">{rows.map(row => {
+    const area = t(areas[row.area]);
+    const minutes = Math.floor((row.idle ?? 0) / 60);
+    const state = row.phase !== 'idle' ? t(phases[row.phase]) : minutes ? t('空闲 {count} 分钟', { count: minutes }) : t('空闲不到 1 分钟');
+    const memory = row.memory === null ? t('内存未知') : `${Math.round(row.memory / 1048576)} MB`;
+    return <li key={row.area}>
+      <span className="mcp-dot" data-phase={row.phase} aria-hidden="true" />
+      <span className="mcp-state">{[area, state, ...(row.local && row.phase !== 'waiting' && row.phase !== 'starting' ? [memory] : [])].join(' · ')}</span>
+      {confirming === row.area ? <div className="mcp-question" role="alertdialog" aria-label={t('关闭 {name}', { name: `${row.label} · ${area}` })}>
+        <strong>{t('正在执行。现在关闭，这次调用可能已经生效，但无法确认结果。')}</strong>
+        <div className="settings-actions"><button autoFocus disabled={busy} onClick={() => setAsking(undefined)}>{t('取消')}</button>
+          <button className="catalog-danger" disabled={busy} onClick={() => void close(row, true)}>{t('仍要关闭')}</button></div></div> :
+        <button className="mcp-close" disabled={busy} aria-label={t('关闭 {name}', { name: `${row.label} · ${area}` })}
+          onClick={() => row.phase === 'busy' ? setAsking(row.area) : void close(row, false)}>{t('关闭')}</button>}
+    </li>;
+  })}</ul>;
+}
 
-  /** The OS picker inspects a native entry without starting a process or installing dependencies. */
-  function select() {
-    void request<Selection | null>('mcp_select', {}, '选择本机可执行文件或 JS 入口', entry => {
-      if (!entry) { reset(); return; }
-      setSelection(entry); setStep('local');
-    });
+function ServiceDetail({ projectId, list, row, guard, reload, edit, removed }: {
+  projectId: string; list: Services; row: Service; guard: Guard; reload: () => Promise<Services | undefined>; edit: (original: Original) => void; removed: () => void;
+}) {
+  const t = useText();
+  const [detail, setDetail] = useState<Detail | null>();
+  const [problem, setProblem] = useState<Failure>();
+  const [notice, setNotice] = useState<Label>();
+  const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState<Step>();
+  const [leaving, setLeaving] = useState<() => void>();
+  const [targets, setTargets] = useState<{ value: string; label: string }[]>();
+  const [target, setTarget] = useState('');
+  const [copied, setCopied] = useState('');
+  const test = useRef<ReturnType<typeof runTest> | null>(null);
+  const base = { projectId, label: row.label };
+  useEffect(() => {
+    let live = true;
+    invoke<Detail | null>('mcp_service_detail', { projectId, label: row.label }).then(value => { if (live) setDetail(value); })
+      .catch(reason => { if (live) setProblem(failure(reason)); });
+    return () => { live = false; };
+  }, [projectId, row.label, list.revision]);
+  useEffect(() => () => { test.current?.cancel(); test.current = null; }, []);
+  useLayoutEffect(() => {
+    guard(step ? proceed => { setLeaving(() => proceed); return false; } : null);
+    return () => guard(null);
+  }, [step, guard]);
+
+  async function act(work: () => Promise<unknown>, done?: Label) {
+    if (busy || step) return;
+    setBusy(true); setProblem(undefined); setNotice(undefined);
+    try { await work(); setNotice(done); } catch (reason) { setProblem(failure(reason)); void reload(); }
+    finally { setBusy(false); }
   }
-
-  /** Connect only after an explicit click. Bearer credentials never enter React state or browser storage. */
-  function connect() {
-    const connection = selection ? { kind: 'local', install: !!selection.install } : { kind: 'http', url, token: secret.current?.value ?? '' };
-    if (secret.current) secret.current.value = '';
-    void request<Tool[]>('mcp_connect', { connection }, selection?.install ? '正在安装 Node.js…' : '正在连接工具…', rows => {
-      if (!Array.isArray(rows) || !rows.length) throw 'notReadOnly';
-      setTools(rows); setStep('tools');
-    });
+  async function retest() {
+    if (busy || step) return;
+    setProblem(undefined); setNotice(undefined); setStep('check');
+    const run = runTest('mcp_service_retest', { ...base, revision: list.revision }, setStep);
+    test.current = run;
+    let reason: Failure | undefined;
+    try { await run.done; } catch (error) { reason = failure(error); }
+    if (test.current !== run) return;
+    test.current = null;
+    await reload();
+    // A failed test is already part of the reloaded row, so it is not shown twice.
+    setProblem(reason?.code === 'cancelled' || reason?.code === 'conflict' || reason?.code === 'busy' ? reason : undefined);
+    setStep(undefined); setLeaving(undefined);
   }
-
-  /** A review creates an immutable native plan, never a tools/call request. */
-  function prepare() {
-    if (!tool) return;
-    let parameters: unknown;
-    try { parameters = JSON.parse(args); } catch { setError('请核对工具参数和格式。'); return; }
-    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) { setError('请核对工具参数和格式。'); return; }
-    void request<Approval>('mcp_prepare', { name: tool.name, arguments: parameters }, '核对调用', plan => {
-      if (!plan?.id || plan.name !== tool.name) throw 'protocol';
-      setApproval(plan); setStep('approve');
-    });
+  /** Only open workspaces can test a tool, and testing is part of adding it. */
+  async function chooseTarget() {
+    setCopied('');
+    const saved = await invoke<{ projects: { projectId: string; displayName: string; state: string }[] }>('list_projects');
+    const open = saved.projects.filter(p => p.state === 'open' && p.projectId !== projectId).map(p => ({ value: p.projectId, label: p.displayName }));
+    setTargets(open); setTarget(open[0]?.value ?? '');
   }
-
-  /** Confirm or refuse the exact displayed plan. The UI cannot substitute another method or payload. */
-  function decide(allow: boolean) {
-    if (!approval) return;
-    void request<Receipt>('mcp_decide', { id: approval.id, allow }, allow ? '正在调用工具…' : '拒绝', result => {
-      if (allow ? result?.kind !== 'result' || typeof result.text !== 'string' : result?.kind !== 'denied') throw 'protocol';
-      setApproval(undefined); setAnswer(result); setStep('response');
-    });
+  async function copy() {
+    if (busy || step) return;
+    setProblem(undefined); setNotice(undefined); setStep('check');
+    const name = targets?.find(row => row.value === target)?.label ?? '';
+    const run = runTest('mcp_service_copy', { ...base, targetId: target }, setStep);
+    test.current = run;
+    let reason: Failure | undefined;
+    try { await run.done; } catch (error) { reason = failure(error); }
+    if (test.current !== run) return;
+    test.current = null;
+    if (reason) setProblem(reason); else { setTargets(undefined); setCopied(name); }
+    setStep(undefined); setLeaving(undefined);
   }
-
-  return <section className="provider-form mcp-panel" aria-label={t('MCP 工具')}>
-    <div className="mcp-scope"><Icon name="folder" size={14} /><span className="truncate" title={project}>{project}</span> / <strong>{t(areaName[target.chatArea])}</strong></div>
-    {busy ? <output role="status">{t(busy)}</output> : <>
-      {step === 'choose' && <>
-        <p>{t('连接后可查看工具用途，调用前逐次确认。关闭面板即断开。')}</p>
-        <button className="dialog-row" onClick={select}><Icon name="tools" /><span>{t('本地程序 · stdio')}<small>{t('选择本机可执行文件或 JS 入口')}</small></span><Icon name="chevron" size={14} /></button>
-        <button className="dialog-row" onClick={() => { setError(undefined); setStep('http'); }}><Icon name="office" /><span>{t('远程服务 · HTTP')}<small>Streamable HTTP</small></span><Icon name="chevron" size={14} /></button>
-      </>}
-      {step === 'http' && <>
-        <label>{t('服务地址')}<input type="url" value={url} autoComplete="off" spellCheck={false} placeholder="https://example.org/mcp" onChange={e => setUrl(e.target.value.trim())} /></label>
-        <label>{t('访问令牌（可选）')}<input type="password" ref={secret} maxLength={2048} autoComplete="off" /></label>
-        <small>{t('使用 HTTPS；本机回环可用 HTTP。令牌只用于本次连接。')}</small>
-      </>}
-      {step !== 'choose' && step !== 'http' && <div className="mcp-service" title={service}>{service}</div>}
-      {step === 'local' && selection && <>
-        <small>{t('仅启动可信程序。它将以你的系统权限运行，不会自动收到聊天或草稿。')}</small>
-        {selection.install ? <><strong>Node.js {selection.install.version} · {(selection.install.bytes / 1e6).toFixed(1)} MB · {selection.install.source}</strong><small>{t('将安装专用 Node.js，不修改系统 PATH。')}</small></> : selection.javascript && <strong>{t('复用本机 Node.js')}</strong>}
-      </>}
-      {step === 'tools' && tool && <>
-        <label>{t('只读')}<select value={index} onChange={e => { setIndex(Number(e.target.value)); setArgs('{}'); setError(undefined); }}>
-          {tools.map((item, i) => <option value={i} key={item.name}>{item.name}</option>)}
-        </select></label>
-        <strong>{tool.name}</strong><small>{tool.description}</small>
-        <details><summary>{t('参数格式')}</summary><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></details>
-        <label>{t('调用参数（JSON）')}<textarea value={args} rows={3} spellCheck={false} onChange={e => { setArgs(e.target.value); setError(undefined); }} /></label>
-      </>}
-      {step === 'approve' && approval && <>
-        <strong>{approval.name} · {t('只读')}</strong><small>{tool?.description}</small>
-        <pre>{JSON.stringify(approval.arguments, null, 2)}</pre>
-        <small>{t('服务声明为只读。请确认服务可信，再授权本次调用。')}</small>
-      </>}
-      {step === 'response' && answer && <div role="status">{answer.kind === 'denied' ? t('已拒绝，未调用工具。') : <><strong>{t('工具返回')} · {tool?.name}</strong><pre>{answer.text}</pre></>}</div>}
-      {error && <span role="alert">{t(error)}</span>}
-    </>}
-    {(busy || step !== 'choose') && <div className="settings-actions">
-      <button onClick={reset}>{t(!busy && tools.length ? '断开连接' : '取消')}</button>
-      {!busy && <>
-        {(step === 'http' || step === 'local') && <button className="filled" disabled={!selection && !url} onClick={connect}>{t(selection?.install ? '安装并配置' : '连接并查看工具')}</button>}
-        {step === 'tools' && <button className="filled" onClick={prepare}>{t('核对调用')}</button>}
-        {step === 'approve' && <><button onClick={() => decide(false)}>{t('拒绝')}</button><button className="filled" onClick={() => decide(true)}>{t('允许一次')}</button></>}
-        {step === 'response' && <button onClick={() => { setAnswer(undefined); setStep('tools'); }}>{t('返回列表')}</button>}
-      </>}
-    </div>}
-  </section>;
+  const off = busy || !!step;
+  return <div className="mcp-detail" aria-busy={off}>
+    <p>{[row.preset && Object.hasOwn(templates, row.preset) && templates[preset(row.preset) as 'ssh'].title, row.kind === 'http' ? 'HTTP' : row.kind, detail?.server,
+      detail && t('协议 {version}', { version: detail.protocol }), row.readAt && t('更新于 {time}', { time: new Date(row.readAt).toLocaleString() })].filter(Boolean).join(' · ')}</p>
+    {deleting ? <div className="mcp-question" role="alertdialog" aria-label={t('确认删除')}><strong>{t('确认删除 {name}？配置、工具列表和日志会一并删除。', { name: row.label })}</strong>
+      <div className="settings-actions"><button autoFocus disabled={off} onClick={() => setDeleting(false)}>{t('取消')}</button>
+        <button className="catalog-danger" disabled={off} onClick={() => void act(async () => {
+          await invoke('mcp_service_remove', { ...base, revision: list.revision }); await reload(); removed();
+        })}>{t('删除')}</button></div></div> :
+      leaving && step ? <div className="mcp-question" role="alertdialog" aria-label={t('测试还在进行，离开会取消测试。')}><strong>{t('测试还在进行，离开会取消测试。')}</strong>
+        <div className="settings-actions"><button autoFocus onClick={() => setLeaving(undefined)}>{t('继续等待')}</button><button className="catalog-danger" onClick={leaving}>{t('离开')}</button></div></div> :
+      <div className="settings-actions mcp-actions">
+        <button disabled={off} onClick={() => void act(async () => {
+          const content = await invoke<string>('mcp_service_content', base);
+          edit({ label: row.label, preset: preset(row.preset), content });
+        })}>{t('编辑')}</button>
+        {step ? <button onClick={() => test.current?.cancel()}>{t('取消测试')}</button> : <button disabled={off} onClick={() => void retest()}>{t('重新测试')}</button>}
+        <button disabled={off} onClick={() => void act(() => invoke('mcp_service_clear_logs', base), '已清除日志。')}>{t('清除日志')}</button>
+        <button disabled={off} aria-expanded={!!targets} onClick={() => targets ? setTargets(undefined) : void act(chooseTarget)}>{t('复制到其他工作区')}</button>
+        <button disabled={off} className="catalog-danger" onClick={() => setDeleting(true)}>{t('删除')}</button>
+      </div>}
+    {targets && (targets.length ? <div className="mcp-question"><Dropdown label={t('目标工作区')} value={target} options={targets} disabled={off} onChange={setTarget} />
+      <p>{t('会带上密码，并在目标工作区测试一次，成功后才保存。')}</p>
+      <div className="settings-actions"><button disabled={off} onClick={() => setTargets(undefined)}>{t('取消')}</button><button disabled={off} onClick={() => void copy()}>{t('复制并测试')}</button></div></div> :
+      <p role="status">{t('没有其他已打开的工作区。')}</p>)}
+    {copied && <output role="status">{t('已复制到 {name}。', { name: copied })}</output>}
+    <div className="mcp-areas" role="group" aria-label={t('可以使用的区域')}><span>{t('可以使用的区域')}</span>{(Object.keys(areas) as Area[]).map(area => <label key={area}>
+      <input type="checkbox" disabled={off} checked={!row.off.includes(area)} onChange={event => {
+        const enabled = event.target.checked;
+        void act(async () => { await invoke('mcp_service_place', { ...base, revision: list.revision, chatArea: area, enabled }); await reload(); });
+      }} />{t(areas[area])}</label>)}</div>
+    {(step || notice) && <output role="status">{t(step ? steps[step] : notice!)}</output>}
+    {problem && <Trouble failure={problem} usage={list.usage} />}
+    {!step && !problem && row.failure && <Trouble failure={row.failure} title="最近一次测试失败" />}
+    {detail === null && <p role="alert">{t('工具列表已失效，请重新测试。')}</p>}
+    {detail && <ul className="mcp-tools">{detail.tools.map(tool => <li key={tool.name}>
+      <details><summary><span>{tool.name}</span>{tool.readOnly && <small>{t('声明只读')}</small>}{tool.problem && <small>{t('不可用')}</small>}</summary>
+        {tool.description && <p>{tool.description}</p>}
+        {tool.problem ? <p>{tool.problem}</p> : <><span className="mcp-note">{t('参数格式')}</span><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></>}</details>
+      <button className="mcp-common" aria-pressed={tool.common} disabled={off || !!tool.problem || !tool.enabled && !tool.common} title={t('工具过多时仍直接提供给模型')} aria-label={t('将 {name} 标为常用', { name: tool.name })}
+        onClick={() => void act(async () => { await invoke('mcp_service_switch', { ...base, revision: list.revision, enabled: !tool.common, tool: tool.name, common: true }); await reload(); })}>{t('常用')}</button>
+      <button className="settings-switch" role="switch" disabled={off || !!tool.problem} aria-checked={tool.enabled && !tool.problem} aria-label={t('启用 {name}', { name: tool.name })}
+        onClick={() => void act(async () => { await invoke('mcp_service_switch', { ...base, revision: list.revision, enabled: !tool.enabled, tool: tool.name }); await reload(); })} />
+    </li>)}</ul>}
+  </div>;
 }

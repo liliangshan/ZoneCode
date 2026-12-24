@@ -5,7 +5,8 @@ import { DisplayLanguage, useText } from '../i18n/context';
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { Onboarding } from '../settings/Onboarding';
 import { useSystemControls } from './systemControls';
-import { SettingsDialog } from '../settings/SettingsDialog';
+import { SettingsDialog, type Category } from '../settings/SettingsDialog';
+import { RuntimeWatch, useRuntimeUpdates } from '../settings/runtimeUpdates';
 import { typography, usePreferences, type Provider } from '../settings/preferences';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { OfficeContext, useOfficeState } from '../bridge/office';
@@ -15,6 +16,7 @@ import mark from '../mark.png?inline';
 import { details, newModel, previewProvider } from '../settings/modelSettings';
 import { FileInspector } from './FileInspector';
 import { PagePreview } from './PagePreview';
+import { RuntimeNotice } from './RuntimeNotice';
 import { ChatPane } from './ChatPane';
 import { ConversationControls } from './ConversationControls';
 import { Icon } from './Icon';
@@ -48,9 +50,9 @@ function useMedia(query: string) {
 }
 
 /** Mount native reads only in the expanded section of an open project. Keep the existing preview separate. */
-function Inspector({ project, active, shown, toggle, close }: {
+function Inspector({ project, active, shown, toggle, close, openRuntime }: {
   shown: boolean;
-  project: Project; active: Tool | null; toggle: (tool: Tool) => void; close: () => void;
+  project: Project; active: Tool | null; toggle: (tool: Tool) => void; close: () => void; openRuntime: () => void;
 }) {
   const t = useText();
   return <aside hidden={!shown} className="inspector" aria-label={t('项目工具')} id="inspector">
@@ -68,6 +70,7 @@ function Inspector({ project, active, shown, toggle, close }: {
           : shown && active === tool.id && <FileInspector key={project.id} project={project} changes={tool.id === 'changes'} />}
       </div>
     </div>)}
+    <RuntimeNotice open={openRuntime} />
   </aside>;
 }
 
@@ -159,6 +162,8 @@ export function Workspace({ startup }: { startup: Startup }) {
   }
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const [panel, setPanel] = useState<Panel | 'settings' | null>(null);
+  const [settingsStart, setSettingsStart] = useState<Category>();
+  const updates = useRuntimeUpdates();
   const [providerError, setProviderError] = useState<Label>();
   const catalogRequested = useRef(false);
   const { ui, size } = typography(prefs);
@@ -439,6 +444,9 @@ export function Workspace({ startup }: { startup: Startup }) {
     if (singleSide) setDrawer(show ? 'right' : null);
     else setRightHidden(!show);
   }
+  /** The prompt only navigates. Installing still needs a click in settings. */
+  function openRuntime() { setSettingsStart('runtime'); setPanel('settings'); }
+  function closeSettings() { setSettingsStart(undefined); setPanel(null); }
   /** The account, top bar, settings and composer all share a single remote panel. */
   function remote() { setPanel('remote'); }
 
@@ -450,6 +458,7 @@ export function Workspace({ startup }: { startup: Startup }) {
   });
   const warning = preferences.warning || runtimeWarning || systemWarning || navigationWarning;
   return <DisplayLanguage.Provider value={prefs.language}><VaultProvider initial={startup.vault}><OfficeContext.Provider value={office}><div className="workspace-shell" data-left={left} data-right={right}>
+    <RuntimeWatch enabled={!!startup.setup && !guide} />
     {warning && panel !== 'settings' && !guide && <div className="language-warning" role="alert">{t(warning)}</div>}
     {overlay && <button className="drawer-shade" aria-label={t('收起浮层')} onClick={() => setDrawer(null)} />}
     {left && <ProjectList projects={projects} target={target} folded={folded} picking={picking} conversationTitle={titles.title}
@@ -458,7 +467,7 @@ export function Workspace({ startup }: { startup: Startup }) {
       onCommand={command} onReview={reviewClose} reveal={reveal} onRevealed={() => setReveal(undefined)}
       actionError={actionError && { id: actionError.id, message: t(actionError.label) }}
       onSelect={select} onFold={fold} onRetry={retryArea} onRemote={remote}
-      preferences={preferences} onSettings={setPanel} onHide={() => compact ? setDrawer(null) : setLeftHidden(true)} />}
+      preferences={preferences} updates={!!updates.available && !(right && updates.prompt)} onSettings={setPanel} onHide={() => compact ? setDrawer(null) : setLeftHidden(true)} />}
     <div className="workbench">
       <header className="topbar">
         {!left && <button className="icon-button" aria-label={t('展开左栏')} title={t('展开左栏')} onClick={() => compact ? setDrawer('left') : setLeftHidden(false)}><Icon name="left" /></button>}
@@ -488,7 +497,7 @@ export function Workspace({ startup }: { startup: Startup }) {
             <button className="primary" onClick={() => openProject()} disabled={picking}><Icon name="folder" size={17} />{t('打开项目')}</button>
           </div>}
         </main>
-        {current && <Inspector key={current.id} project={current} active={tool} shown={right} close={() => showInspector(false)}
+        {current && <Inspector key={current.id} project={current} active={tool} shown={right} close={() => showInspector(false)} openRuntime={openRuntime}
           toggle={id => setTool(tool === id ? null : id)} />}
       </div>
     </div>
@@ -511,8 +520,8 @@ export function Workspace({ startup }: { startup: Startup }) {
         firstProject.current = undefined;
       }} />}
     {panel === 'settings' ? <SettingsDialog {...preferences} warning={warning} projects={projects} project={current} target={target} providers={providers}
-      prepare={startup.setup ? () => { setPanel(null); setGuide(true); } : undefined}
-      providerError={providerError} imported={setProviders} addProvider={addProvider} onClose={() => setPanel(null)} /> :
+      initial={settingsStart} prepare={startup.setup ? () => { closeSettings(); setGuide(true); } : undefined}
+      providerError={providerError} imported={setProviders} addProvider={addProvider} onClose={closeSettings} /> :
       panel && <PanelDialog panel={panel} project={current} target={target} error={error}
         onSample={sample => openProjectRow(projects.find(p => p.path === sample.path) ?? makeExample(sample))} onClose={() => setPanel(null)} />}
   </div></OfficeContext.Provider></VaultProvider></DisplayLanguage.Provider>;

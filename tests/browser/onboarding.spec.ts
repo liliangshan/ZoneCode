@@ -4,22 +4,23 @@ import type { Defaults } from '../../src/settings/WorkspaceModels';
 import type { NativePreferences, Provider } from '../../src/settings/preferences';
 
 const packages = [
-  { component: 'cli', version: '2.1.141', bytes: 207076896, source: 'storage.googleapis.com' },
+  { component: 'cli', version: '2.1.352', bytes: 332306800, source: 'storage.googleapis.com' },
   { component: 'node', version: '22.22.0', bytes: 49923798, source: 'nodejs.org' },
   { component: 'npx', version: '10.9.4', bytes: 2714849, source: 'registry.npmjs.org' },
+  { component: 'chromium', version: '149.0.7827.55', bytes: 179277110, source: 'storage.googleapis.com' },
 ] as const;
 type Kind = typeof packages[number]['component'];
 type Request = { region?: Region; token?: string; attempt?: string; preferences?: NativePreferences; provider?: Provider;
   decision?: string; defaults?: Defaults; component?: Kind };
-type Scenario = 'fresh' | 'installed' | 'repair' | 'offline' | 'cancel' | 'late' | 'narrow' | 'stale' | 'invalid' | 'unknown' | 'disabled';
+type Scenario = 'fresh' | 'browserOnly' | 'installed' | 'repair' | 'offline' | 'cancel' | 'late' | 'narrow' | 'stale' | 'invalid' | 'unknown' | 'disabled';
 const offline = '下载失败。请检查网络后重试，已选配置已保留。';
 
 /** Only the native boundary is simulated. Exercise the actual provider editor and wizard. */
 async function desktop(page: Page, scenario: Scenario, vault?: 'locked' | 'recoveryRequired' | 'ready') {
   const narrow = scenario === 'narrow';
   const setup: Setup = { finished: false, repair: scenario === 'repair' };
-  const installed = new Set<Kind>(['installed','stale','disabled'].includes(scenario) ? ['cli','node','npx'] :
-    scenario === 'repair' ? ['cli','npx'] : []);
+  const installed = new Set<Kind>(['installed','stale','disabled'].includes(scenario) ? ['cli','node','npx','chromium'] :
+    scenario === 'repair' ? ['cli','npx','chromium'] : scenario === 'browserOnly' ? ['cli','node','npx'] : []);
   const calls: { cmd: string; args: Request }[] = [], errors: string[] = [], batches: Kind[][] = [];
   const projectId = crypto.randomUUID(), revision = crypto.randomUUID();
   const provider: Provider = {id: crypto.randomUUID(), name:narrow ? 'Standort'.repeat(15) : '示例服务', revision, enabled:true,
@@ -31,9 +32,10 @@ async function desktop(page: Page, scenario: Scenario, vault?: 'locked' | 'recov
   let pending: { attempt: string; finish: () => void } | undefined;
   function inspect() {
     token = crypto.randomUUID();
-    return { token, region:setup.region, tools:packages.map(p=>({ ...p,
-      ...(setup.region==='china' ? {source:'cdn.npmmirror.com', bytes:p.component==='cli'?61461972:p.bytes}:{}),
-      installed:installed.has(p.component), ready:installed.has(p.component) && (p.component!=='npx' || installed.has('node')) })) };
+    const rows = packages.map(p=>({ ...p,
+      ...(setup.region==='china' ? {source:'cdn.npmmirror.com', bytes:p.component==='cli'?157098622:p.bytes}:{}),
+      installed:installed.has(p.component), ready:installed.has(p.component) && (p.component!=='npx' || installed.has('node')) }));
+    return {token,region:setup.region,tools:rows.slice(0,3),chromium:rows[3],coreVersion:'1.61.1'};
   }
   page.on('pageerror', e=>errors.push(e.message));
   page.on('request',req=>{if (/^https?:/.test(req.url()) && new URL(req.url()).hostname!=='127.0.0.1') errors.push('external request');});
@@ -50,13 +52,13 @@ async function desktop(page: Page, scenario: Scenario, vault?: 'locked' | 'recov
         if (vault && vault !== 'ready') throw '凭据库已锁定';
         if (!args.region || Object.keys(args).length!==1) throw new Error('invalid inspection');
         setup.region=args.region;
-        if(scenario==='invalid' && !failed){ failed=true;return {region:args.region,token:'old',tools:[]}; }
+        if(scenario==='invalid' && !failed){ failed=true;return {region:args.region,token:'old',coreVersion:'1.61.1',tools:inspect().tools}; }
         return inspect();
       case 'cancel_setup_download':
         if(!pending || pending.attempt!==args.attempt)return false;
         pending.finish();pending=undefined;return scenario==='cancel';
       case 'download_setup': {
-        if(args.component || !args.attempt || args.token!==token || args.region!==setup.region || installed.size===3) {
+        if(args.component || !args.attempt || args.token!==token || args.region!==setup.region || installed.size===4) {
           errors.push('unexpected download');throw '设置已变化，请重新检测。';
         }
         const missing=packages.map(p=>p.component).filter(k=>!installed.has(k)); batches.push(missing);
@@ -74,11 +76,11 @@ async function desktop(page: Page, scenario: Scenario, vault?: 'locked' | 'recov
       case 'list_providers': return providers;
       case 'add_provider': providers.push({...args.provider!,enabled:true,revision}); return providers;
       case 'workspace_defaults':
-        if(installed.size!==3 || args.token!==token || !providers.some(p=>p.enabled && p.models.length))throw new Error('invalid defaults request');
+        if(installed.size!==4 || args.token!==token || !providers.some(p=>p.enabled && p.models.length))throw new Error('invalid defaults request');
         return saved ?? {revision, choices:{normal:null,taskFlow:null,compaction:null},image:null,
           policy:{reasoningEffort:'auto',permissionMode:scenario==='installed'?'acceptEdits':'bypassPermissions',autoCompact:false}};
       case 'finish_setup':
-        if(args.decision!=='start'||args.token!==token||installed.size!==3||!args.defaults?.choices.normal||args.defaults.revision!==revision){
+        if(args.decision!=='start'||args.token!==token||installed.size!==4||!args.defaults?.choices.normal||args.defaults.revision!==revision){
           errors.push('premature finish'); throw new Error('invalid finish');
         }
         if(scenario==='stale'&&!failed){failed=true;installed.delete('npx');throw '设置已变化，请重新检测。';}
@@ -147,7 +149,7 @@ for (const state of ['locked','recoveryRequired'] as const) {
     if(state==='locked') {
       await retry.click();await expect(notice).toHaveCount(0);await expect(primary).toBeEnabled();
       expect(attempts()).toHaveLength(1);expect(requests('inspect_environment')).toHaveLength(0);
-      await primary.click();await expect(dialog.locator('[data-ready=true]')).toHaveCount(3);
+      await primary.click();await expect(dialog.locator('[data-ready=true]')).toHaveCount(4);
       expect(attempts()).toHaveLength(1);
     } else {
       await expect(retry).toHaveCount(0);expect(requests('inspect_environment')).toHaveLength(0);
@@ -162,14 +164,17 @@ test('four screens: language, one installation, provider gate, workspace roles a
   await expect(language).toHaveAttribute('value','auto');await expect(region).toHaveAttribute('value','china');
   await region.hover();await page.screenshot({path:info.outputPath('language.png')});
   await primary.click(); await expect(primary).toHaveText('下载安装');
-  await expect(dialog.locator('[data-component]')).toHaveCount(3);
+  await expect(dialog.locator('[data-component]')).toHaveCount(4);
   await expect(dialog.locator('.setup-components button')).toHaveCount(0);
-  await expect(dialog).toContainText('61.5 MB');await expect(dialog).toContainText('npmmirror');
+  await expect(dialog).toContainText('Playwright Core 1.61.1');
+  await expect(dialog).toContainText('Chromium · 149.0.7827.55');
+  await expect(dialog).toContainText('389.0 MB');
+  await expect(dialog).toContainText('157.1 MB');await expect(dialog).toContainText('npmmirror');
   await expect(dialog).not.toContainText(/跳过|稍后再说|选择已有 CLI/);
   await page.keyboard.press('Escape');await page.mouse.click(2,2);await expect(dialog).toBeVisible();
   expect(batches).toEqual([]);await primary.hover();await page.screenshot({path:info.outputPath('tools.png')});
-  await primary.click(); await expect(dialog.locator('[data-ready=true]')).toHaveCount(3);
-  await expect(primary).toHaveText('下一步');expect(batches).toEqual([['cli','node','npx']]);
+  await primary.click(); await expect(dialog.locator('[data-ready=true]')).toHaveCount(4);
+  await expect(primary).toHaveText('下一步');expect(batches).toEqual([['cli','node','npx','chromium']]);
   expect(requests('list_providers')).toEqual([]);expect(setup.finished).toBe(false);
   await primary.click();await expect(dialog).toHaveAttribute('data-step','3');await expect(primary).toBeDisabled();
   await dialog.locator('[data-launch=first]').click(); await expect(primary).toHaveCount(0);
@@ -222,7 +227,7 @@ test('language changes suggest a region; manual override binds inspection and pe
     await expect(region).toHaveAttribute('value',value==='zh-cn'?'china':'international');
   }
   await pick(region,'international');await primary.click();await expect(dialog).toContainText('storage.googleapis.com');
-  await expect(dialog).toContainText('259.7 MB');expect(requests('inspect_environment')).toEqual([{region:'international'}]);
+  await expect(dialog).toContainText('564.2 MB');expect(requests('inspect_environment')).toEqual([{region:'international'}]);
   await page.reload();await expect(region).toHaveAttribute('value','international');await expect(language).toHaveAttribute('value','zh-cn');
   await pick(language,'auto');await expect(region).toHaveAttribute('value','china');await primary.click();
   await expect(dialog).toContainText('cdn.npmmirror.com'); await back.click();await expect(dialog).toHaveAttribute('data-step','1');
@@ -269,6 +274,21 @@ test('unavailable system language falls back to English without overwriting pref
   await expect(region).toHaveAttribute('value','international');expect(requests('save_preferences')).toEqual([]);
 });
 
+test('the three CLI tools alone never unlock setup; download only the full browser', async ({page},info)=>{
+  const {dialog,primary,row,batches,requests,errors}=await desktop(page,'browserOnly');
+  await primary.click();
+  await expect(row('chromium')).toContainText('待安装');
+  await expect(row('chromium')).toContainText('179.3 MB');
+  await expect(primary).toHaveText('下载安装');
+  await page.keyboard.press('Escape');await expect(dialog).toHaveAttribute('data-step','2');
+  await primary.hover();await primary.click();
+  expect(batches).toEqual([['chromium']]);
+  await expect(row('chromium')).toContainText('已就绪');
+  await expect(primary).toHaveText('下一步');
+  await page.screenshot({path:info.outputPath('browser-ready.png')});
+  expect(requests('finish_setup')).toEqual([]);expect(errors).toEqual([]);
+});
+
 for(const scenario of ['installed','repair','offline','invalid'] as const)test(`batch ${scenario}: reuse complete items, no automatic retry`,async({page})=>{
   const {dialog,primary,row,batches,requests,errors}=await desktop(page,scenario);await primary.click();
   if(scenario==='invalid'){
@@ -284,8 +304,8 @@ for(const scenario of ['installed','repair','offline','invalid'] as const)test(`
       expect(batches).toHaveLength(1);await primary.click();
     }
   }
-  await expect(dialog.locator('[data-ready=true]')).toHaveCount(3);await expect(primary).toHaveText('下一步');
-  expect(batches).toEqual(scenario==='installed'?[]:scenario==='repair'?[['node']]:scenario==='offline'?[['cli','node','npx'],['cli','npx']]:[['cli','node','npx']]);
+  await expect(dialog.locator('[data-ready=true]')).toHaveCount(4);await expect(primary).toHaveText('下一步');
+  expect(batches).toEqual(scenario==='installed'?[]:scenario==='repair'?[['node']]:scenario==='offline'?[['cli','node','npx','chromium'],['cli','npx','chromium']]:[['cli','node','npx','chromium']]);
   expect(requests('finish_setup')).toEqual([]);expect(errors).toEqual([]);
 });
 
@@ -296,7 +316,7 @@ for(const scenario of ['cancel','late'] as const)test(`batch ${scenario}: cancel
   await dialog.getByRole('button',{name:'取消下载'}).click();
   if(scenario==='cancel'){
     await expect(dialog).toContainText('下载已取消');await expect(primary).toHaveText('下载安装');await primary.click();
-    expect(batches).toEqual([['cli','node','npx'],['node','npx']]);
+    expect(batches).toEqual([['cli','node','npx','chromium'],['node','npx','chromium']]);
     const attempts=requests('download_setup');expect(attempts[0]?.attempt).not.toBe(attempts[1]?.attempt);
   }
   await expect(primary).toHaveText('下一步');await expect(dialog).toHaveAttribute('data-step','2');
@@ -329,20 +349,22 @@ test('actual component bytes drive the total, with verification separate from re
   await primary.click();
   const bar = dialog.getByRole('progressbar',{name:'下载进度'});
   await expect(bar).toHaveAttribute('value','0');
-  await expect(bar).toHaveAttribute('max','114100619');
+  await expect(bar).toHaveAttribute('max','389014379');
   await page.evaluate(() => {
     const report = Reflect.get(window,'downloadProgress');
-    report({component:'cli',received:30730986});
+    report({component:'cli',received:78549311});
     report({component:'node',received:20000000});
     report({component:'npx',received:2714849});
+    report({component:'chromium',received:89638555});
     report({component:'cli',received:7});
     report({component:'node',received:999999999});
   });
-  await expect(bar).toHaveAttribute('value','53445835');
-  await expect(dialog.locator('.setup-download strong')).toHaveText('46%');
+  await expect(bar).toHaveAttribute('value','190902715');
+  await expect(dialog.locator('.setup-download strong')).toHaveText('49%');
   await expect(row('cli')).toContainText('50%');
   await expect(row('node')).toContainText('40%');
   await expect(row('npx')).toContainText('下载完成');
+  await expect(row('chromium')).toContainText('50%');
   await page.screenshot({path:info.outputPath('progress.png')});
   await page.setViewportSize({width:320,height:740});
   await bar.scrollIntoViewIfNeeded();
@@ -351,7 +373,8 @@ test('actual component bytes drive the total, with verification separate from re
   await page.screenshot({path:info.outputPath('progress-narrow.png')});
   await page.evaluate(() => {
     const report = Reflect.get(window,'downloadProgress');
-    report({component:'cli',received:61461972}); report({component:'node',received:49923798});
+    report({component:'chromium',received:179277110});
+    report({component:'cli',received:157098622}); report({component:'node',received:49923798});
   });
   await expect(dialog.getByRole('status')).toHaveText('正在校验并安装…');
   await expect(primary).toHaveCount(0); await expect(dialog.locator('[data-ready=true]')).toHaveCount(0);
@@ -375,7 +398,7 @@ test('saved restricted access is retained and image picker shows all configured 
 });
 
 test('disabled providers do not unlock defaults',async({page})=>{
-  const {dialog,primary,requests}=await desktop(page,'disabled');await primary.click();await expect(dialog.locator('[data-ready=true]')).toHaveCount(3);
+  const {dialog,primary,requests}=await desktop(page,'disabled');await primary.click();await expect(dialog.locator('[data-ready=true]')).toHaveCount(4);
   await primary.click();await expect(dialog).toHaveAttribute('data-step','3');await expect(primary).toBeDisabled();expect(requests('workspace_defaults')).toEqual([]);
 });
 
@@ -392,7 +415,7 @@ test('German 320 px: all stages fit with long provider and model names',async({p
   await expect(language).toHaveAttribute('value','de');await expect(region).toHaveAttribute('value','international');
   for(const step of ['1','2','3','4']){
     await expect(dialog).toHaveAttribute('data-step',step);
-    if(step==='2') await expect(dialog.locator('[data-component]')).toHaveCount(3);
+    if(step==='2') await expect(dialog.locator('[data-component]')).toHaveCount(4);
     expect(await dialog.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1);
     await page.screenshot({path:info.outputPath(`narrow-${step}.png`)});
     if(step==='4') {
@@ -414,7 +437,7 @@ test('German 320 px: all stages fit with long provider and model names',async({p
       await expect(menu).toHaveCount(0); await expect(permission).toBeFocused();
       await expect(dialog).toHaveAttribute('data-step','4');
     }
-    if(step==='2'){await primary.click();await expect(dialog.locator('[data-ready=true]')).toHaveCount(3);}
+    if(step==='2'){await primary.click();await expect(dialog.locator('[data-ready=true]')).toHaveCount(4);}
     await primary.scrollIntoViewIfNeeded();await expect(primary).toBeInViewport({ratio:1});await primary.click();
   }
   await expect(dialog).toHaveCount(0);expect(errors).toEqual([]);

@@ -111,7 +111,8 @@ impl Instance {
     pub(super) fn sdk_mcp(&mut self, event: &Value) -> Result<(), Failure> {
         let req = &event["request"];
         let task = req["server_name"] == "llsccaiTask";
-        if (!task && req["server_name"] != "llsccaiImage")
+        let external = req["server_name"] == crate::mcp::SERVER;
+        if (!task && !external && req["server_name"] != "llsccaiImage")
             || self.relay.is_none()
             || !event["request_id"].is_string()
         {
@@ -121,11 +122,28 @@ impl Instance {
         let method = msg["method"].as_str().ok_or(Failure::Protocol)?;
         let result = match method {
             "initialize" => Some(
-                json!({"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":req["server_name"],"version":"1.0.0"}}),
+                json!({"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{"listChanged":external}},"serverInfo":{"name":req["server_name"],"version":"1.0.0"}}),
             ),
+            "notifications/cancelled" if external => {
+                let rpc = &msg["params"]["requestId"];
+                if let Some(stream) = self.stream.as_mut().filter(|_| !rpc.is_null()) {
+                    stream.withdraw_external(|call| call.rpc == *rpc);
+                }
+                None
+            }
             "notifications/initialized" | "notifications/cancelled" => None,
             "ping" => Some(json!({})),
             "tools/list" if task => Some(json!({"tools":super::task_mcp::definitions()})),
+            // From the saved lists. No service is started to answer this.
+            "tools/list" if external => Some(json!({"tools":self.listed_tools()})),
+            "tools/call" if external && msg.get("id").is_some() => {
+                // Accepted calls are answered later, without this area's lock.
+                match self.invoke_external(event) {
+                    Some(Ok(text)) => Some(super::external_mcp::content(&text, false)),
+                    Some(Err(text)) => Some(super::external_mcp::content(&text, true)),
+                    None => return Ok(()),
+                }
+            }
             "tools/list" => {
                 // Register once with the private child. Only the enabled tools and formats
                 // for an admitted turn reach the actual provider (see relay::dispatch).

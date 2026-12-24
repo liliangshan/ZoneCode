@@ -149,14 +149,23 @@ fn task_part(p: &Value) -> bool {
             fields_only(
                 p,
                 "id kind executionId modelRequestId final tool boundary delivery",
-            ) && fields_only(t, "id name status summaryOnly isError imageTokens")
-                && t["summaryOnly"] == true
+            ) && fields_only(
+                t,
+                "id name status summaryOnly isError imageTokens external call",
+            ) && t["summaryOnly"] == true
                 && matches_field(
                     &t["name"],
                     "Read|Write|Edit|Bash|Grep|Glob|WebSearch|WebFetch|TodoWrite|NotebookEdit|AskUserQuestion|Agent|Task|Workflow|Tool",
                 )
-                && matches_field(&t["status"], "pending|running|success|failed")
+                && matches_field(
+                    &t["status"],
+                    "pending|running|success|failed|queued|not_run|unknown",
+                )
                 && t.get("id").is_none_or(id)
+                && t.get("call").is_none_or(id)
+                && t.get("external").is_none_or(|e| {
+                    fields_only(e, "service tool") && id(&e["service"]) && id(&e["tool"])
+                })
                 && t.get("isError")
                     .is_none_or(|flag| flag.as_bool() == Some(t["status"] == "failed"))
                 && p.get("boundary").is_none_or(uint)

@@ -263,6 +263,14 @@ async fn exercise(edit: bool, restricted: bool, trial: Trial) {
         let spent = usize::from(first == FirstCall::Spent);
         let version = locked(&slot).read_queue(&store).unwrap().version;
         assert!(!callback(&slot, &home, &rpc(&params)));
+        // Third-party names on the same pipe get an ordinary error, never an image grant or a CLI fault.
+        let mut external = rpc(&params);
+        external["request"]["server_name"] = json!(crate::mcp::SERVER);
+        assert!(!callback(&slot, &home, &external));
+        let mut listing = rpc(&json!({}));
+        listing["request"]["server_name"] = json!(crate::mcp::SERVER);
+        listing["request"]["message"]["method"] = json!("tools/list");
+        assert!(callback(&slot, &home, &listing));
         let bare = json!({"name":name,"arguments":args});
         let mut late = rpc(&bare);
         late["modelRequestId"] = json!(request);

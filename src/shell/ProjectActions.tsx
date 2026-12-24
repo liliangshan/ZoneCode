@@ -33,12 +33,17 @@ export function ProjectMenu({ project, anchor, dismiss, run }: {
       dismiss();
     }
     window.addEventListener('pointerdown', outside, true);
-    window.addEventListener('scroll', outside, true);
+    /** Focusing the row can scroll the list just before the menu opens. That late event moves nothing. */
+    function scrolled(event: Event) {
+      const now = anchor.trigger.getBoundingClientRect();
+      if (Math.abs(now.top - box.top) > 1 || Math.abs(now.left - box.left) > 1) outside(event);
+    }
+    window.addEventListener('scroll', scrolled, true);
     window.addEventListener('resize', outside);
     window.addEventListener('blur', outside);
     return () => {
       window.removeEventListener('pointerdown', outside, true);
-      window.removeEventListener('scroll', outside, true);
+      window.removeEventListener('scroll', scrolled, true);
       window.removeEventListener('resize', outside);
       window.removeEventListener('blur', outside);
     };

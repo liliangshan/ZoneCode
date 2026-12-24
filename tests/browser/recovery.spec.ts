@@ -72,7 +72,7 @@ test('open: restore once, no submit or resend, locale changes only status and ch
   await expect(input).toHaveValue('草稿 main · 保留原文');
   await expect(chat.locator('[data-id]')).toHaveCount(3);
   await expect(chat.locator('[data-id=request]')).toHaveText('/run once');
-  await expect(chat.locator('[data-id=request] button, [data-queue-action]:not([data-queue-action=toggle])')).toHaveCount(0);
+  await expect(chat.locator('[data-id=request] button:not(.user-message-copy), [data-queue-action]:not([data-queue-action=toggle])')).toHaveCount(0);
   await expect(chat.locator('[data-state=unknown]')).toContainText('待核对');
   await expect(chat.locator('[data-id="recovered:two"]')).toHaveText('任务已取消');
   const toggle = chat.locator('[data-queue-action=toggle]');

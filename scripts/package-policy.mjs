@@ -12,10 +12,42 @@ export const resources = {
   '../LICENSE': 'LICENSE.txt',
   '../THIRD_PARTY_NOTICES.txt': 'THIRD_PARTY_NOTICES.txt',
   '../TEST_BUILD.txt': 'TEST_BUILD.txt',
+  '../node_modules/playwright-core': 'playwright-core',
 };
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const fileHash = path => hash(readFileSync(path));
 export const json = path => JSON.parse(readFileSync(path, 'utf8'));
+
+// Tauri preserves this directory hierarchy. Pin the exact npm contents, not everything
+// that happens to be in node_modules at packaging time (including local browser caches).
+export function resourceFiles() {
+  const files = {};
+  for (const [source, target] of Object.entries(resources)) {
+    if (target !== 'playwright-core') { files[source] = target; continue; }
+    const root = source.slice(3);
+    const digest = createHash('sha256');
+    const paths = [];
+    function visit(relative) {
+      assert(lstatSync(join(root, relative)).isDirectory(), 'Invalid Core resource root');
+      for (const entry of readdirSync(join(root, relative), {withFileTypes:true})) {
+        const name = relative + entry.name;
+        if (entry.isDirectory()) visit(name + '/');
+        else {
+          assert(entry.isFile(), 'Unexpected Core resource link');
+          paths.push(name);
+        }
+      }
+    }
+    visit('');
+    for (const name of paths.sort()) {
+      files[`${source}/${name}`] = `${target}/${name}`;
+      digest.update(name + '\0').update(Buffer.from(fileHash(join(root, name)), 'hex'));
+    }
+    assert.equal(digest.digest('hex'), '8bec8f1835f506c632c4b5f06fefb066ada6b24b181b09633ca2c8549efb04f3',
+      'Bundled playwright-core differs from the reviewed 1.61.1 package');
+  }
+  return files;
+}
 
 // Only the inputs to the test build. Do not traverse target, dist, .git or the user's environment.
 export function buildInputs() {
@@ -25,7 +57,7 @@ export function buildInputs() {
     'rust-toolchain.toml', 'scripts/build-test.mjs', 'scripts/package-policy.mjs', 'scripts/mac-signing.mjs',
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/build.rs', 'src-tauri/tauri.conf.json',
     'src-tauri/tauri.macos.conf.json', 'src-tauri/tauri.windows.conf.json',
-    ...Object.keys(resources).map(name => name.slice(3))];
+    ...Object.keys(resourceFiles()).map(name => name.slice(3))];
   function add(folder) {
     assert(lstatSync(folder).isDirectory(), 'Unexpected source link');
     for (const entry of readdirSync(folder, { withFileTypes: true })) {

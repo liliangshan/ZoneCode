@@ -94,8 +94,9 @@ def generate():
              'License expressions follow upstream metadata. Text IDs are expanded below.',
              'Unmodified Rust crate sources, including MPL-2.0 files, are available at the exact',
              'crates.io links below. Source archives must match src-tauri/Cargo.lock.',
-             'The required private CLI, Node.js and npx are separate downloads, not bundled with the app.',
-             'External tools and OS WebViews are not bundled.',
+             'The private CLI, Node.js, npx and Chromium (Chrome for Testing) are separate downloads.',
+             'Chromium credits: chrome://credits/ in the installed browser. See https://www.chromium.org/credits/.',
+             'Playwright Core is bundled with LICENSE, NOTICE and ThirdPartyNotices.txt. OS WebViews are not bundled.',
              'Windows: WebView2 SDK/loader terms are separate from the webview2-rs wrapper license.',
              'See https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution and the SDK terms.',
              '', 'Root and adapted chat renderer: MIT | ' + reference(read('LICENSE')) + ' / ' + reference(read('packages/chat-ui/legacy/LICENSE')),
@@ -117,7 +118,7 @@ def generate():
         lines.append(f"npm | {name}@{pkg['version']} | {pkg['license']} | {usage} | {pkg['resolved']}")
     lines += ['', 'Cargo | crate@version | declared license | target(s) | source | license and notice files']
     archives = {key: crate_notices(pkg, checksums[key]) for key, pkg in sorted(crates.items())}
-    common = {name: files['LICENSE'] for (name, _), files in archives.items() if name in ('alloc-no-stdlib', 'cssparser')}
+    common = {name: files['LICENSE'] for (name, _), files in archives.items() if name in ('alloc-no-stdlib', 'cssparser', 'jsonschema')}
     for key, files in archives.items():
         name, version = key
         if not files:
@@ -130,6 +131,10 @@ def generate():
                 files['MIT terms'] = 'objc2 project: Mads Marquart and contributors\n\n' + read('LICENSE').split('\n\n', 2)[-1]
             elif name in ('webview2-com', 'webview2-com-macros', 'webview2-com-sys'):
                 files['webview2-rs MIT'] = read('scripts/notices/webview2-rs-MIT.txt')
+            elif name in ('jsonschema-graph', 'jsonschema-regex', 'jsonschema-value'):
+                files['MIT (shared upstream)'] = common['jsonschema']
+            elif name in ('uuid-simd', 'vsimd'):
+                files['Nugine/simd MIT'] = read('scripts/notices/simd-MIT.txt')
             else:
                 raise ValueError('review license text: ' + name)
         refs = '; '.join(f'{path}: {reference(text)}' for path, text in sorted(files.items()))

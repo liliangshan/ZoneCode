@@ -166,9 +166,19 @@ pub(crate) fn read_only(name: &str) -> bool {
     ) || matches!(name.strip_prefix(PREFIX), Some(UPDATE | CREATE))
 }
 
+/// Tools whose name alone says that they may change something. A third-party tool counts once
+/// its request has really been sent, see Stream::end_external.
+pub(crate) fn effect_by_name(name: &str) -> bool {
+    !read_only(name) && !crate::mcp::owns(name)
+}
+
 pub(super) fn needs_review(item: &Value, stream: &super::stream::Stream) -> bool {
     use super::{Output, Resolution};
-    if stream.flow_review || stream.task_delivery.is_some() || stream.trace.conflict {
+    if stream.flow_review
+        || stream.external_uncertain()
+        || stream.task_delivery.is_some()
+        || stream.trace.conflict
+    {
         return true;
     }
     let completed = item["flowAttempt"]["observed"] == "completed";
@@ -182,7 +192,7 @@ pub(super) fn needs_review(item: &Value, stream: &super::stream::Stream) -> bool
                 input: None,
                 ..
             } => {
-                effect |= !read_only(name);
+                effect |= effect_by_name(name);
                 if !name.starts_with(PREFIX) {
                     pending.insert(id);
                 }

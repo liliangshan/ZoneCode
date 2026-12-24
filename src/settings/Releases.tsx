@@ -31,7 +31,7 @@ export function Releases() {
   }
   return <>
     <details className="release-notes"><summary>{t('版本说明')}</summary>
-      <p>{t('助手自我介绍时会说明 ZoneCode 版本号和所选模型。启动时恢复上次打开的工作区。远程任务派发尚未开放。')}</p>
+      <p>{t('按 VS Code、Cursor 和 .mcp.json 分页多选导入 MCP 工具，每次只导入当前来源。')} {t('内置 Playwright Core。首次设置必须安装完整版 Chromium，支持显示浏览器窗口和后台运行。')} {t('可以为每个工作区添加并测试 MCP 工具，内置 SSH、MySQL、SQL Server 和 Redis 模板，配置在本机加密保存。工具可按区域启用，也可复制到其他工作区，启用后可在聊天中直接使用。远程任务派发尚未开放。')}</p>
     </details>
     <div className="settings-actions">
       <button disabled={busy || !isTauri()} onClick={() => request(false)}>{t('检查更新')}</button>

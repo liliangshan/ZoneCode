@@ -150,6 +150,16 @@ impl Held {
         )
         .unwrap();
         locked(&slot).relay = Some(relay);
+        // A tool definition was shown before. The summary will not contain it.
+        let program = environment::Program::fixture(tmp.path());
+        let external =
+            crate::runtime::external_mcp::External::new(Arc::default(), r.manager.clone(), program);
+        external
+            .found
+            .lock()
+            .unwrap()
+            .insert("tool".into(), "saved".into());
+        locked(&slot).external = Some(external);
         if auto {
             locked(&slot).state.context_tokens = Some(1_000_000);
         }
@@ -162,6 +172,8 @@ impl Held {
             .unwrap();
         let owner = receipt.execution.unwrap();
         until(&r, owner, |e| matches!(e, Output::Compacting)).await;
+        let shown = locked(&slot).external.as_ref().unwrap().found.clone();
+        assert!(shown.lock().unwrap().is_empty());
         let q = fifo::saved(&store, target, |q| q.items[0]["phase"] == "written");
         assert_eq!(q.items[0]["autoCompacting"] == true, auto);
         assert_eq!(q.items[0]["directOnly"] == true, !auto);

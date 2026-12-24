@@ -22,14 +22,17 @@ export function candidates() {
   assert.match(read('.gitignore'), /^\.LLSOAI\/\r?$/m);
   const files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...inputs, ...roots,
     ':!**/.LLSOAI/**', ':!**/.data/**', ':!**/node_modules/**', ':!**/target/**').split('\0');
+  // A file removed in the working tree stays in the index until the next commit.
+  const removed = new Set(git('ls-files', '-z', '--deleted').split('\0'));
   const paths = [...new Set(files.filter(file => {
     if (inputs.includes(file)) return true;
+    if (removed.has(file)) return false;
     if (!/^[\w@-][\w@./-]+$/.test(file) || /\/\.|\/\/|\.\./.test(file)) return false;
     if (file.startsWith('docs/')) return file.endsWith('.md'); // Media and historical logs require separate review.
     if (file.startsWith('src-tauri/icons/')) return /\.(?:icns|ico|png)$/.test(file);
     return /\.(?:[cm]?js|tsx?|css|html|md|rs|toml|m|swift|py|go|ps1)$/.test(file) ||
       /\/(?:LICENSE|tauri\.conf\.json)$/.test(file) || file.startsWith('scripts/notices/') && file.endsWith('.txt') ||
-      ['src/mark.png', 'tests/fixtures/config-v0.zcbackup', 'tests/demo/drawer.txt', 'src-tauri/capabilities/main.json',
+      ['src/mark.png', 'tests/fixtures/config-v0.zcbackup', 'tests/fixtures/mcp-coercion.json', 'tests/demo/drawer.txt', 'src-tauri/capabilities/main.json',
         'packages/chat-protocol/contract.json', 'packages/chat-protocol/samples.json'].includes(file);
   }))].sort();
   for (const file of [...inputs, 'tests/fixtures/config-v0.zcbackup', 'tests/fixtures/runtime-cli.mjs',
@@ -49,11 +52,17 @@ const groups = {
     'installed_image_server', 'installed_workflow_and_compaction', 'installed_responses_cache',
     'installed_stream_and_interrupt', 'installed_read_image', 'installed_toolbar', 'mobile_drawer_follow_up',
     'question_edit_and_follow_up', 'installed_relay_failures', 'installed_write_markdown',
-    'installed_cc_paid_call_never_repeats', 'installed_no_progress_budget', 'installed_three_step_projection'],
-  archives: ['reuse_compatible_node_without_installing', 'mirror_unpacks_to_official_binary',
+    'installed_cc_paid_call_never_repeats', 'installed_no_progress_budget', 'installed_three_step_projection',
+    'installed_unknown_mcp_tool_continues_the_turn', 'installed_cli_offers_the_saved_tools_per_turn',
+    'installed_cli_never_calls_a_lost_result_rejected', 'installed_cli_runs_a_saved_tool_in_both_access_modes',
+    'installed_every_protocol_calls_once_and_continues', 'installed_faults_send_at_most_once_without_a_dialog',
+    'installed_too_many_tools_are_searched_first', 'installed_many_screenshots_leave_the_conversation_usable',
+    'installed_workflow_waits_when_a_result_is_unknown'],
+  archives: ['full_chromium_setup_and_visible_launch', 'mirror_unpacks_to_official_binary',
     'batch_keeps_verified_siblings_and_retries_only_missing_files', 'fresh_profile_ignores_verified_tools_in_old_directory',
     'private_toolchain_rechecks_all_three_and_reuses_valid_files', 'verified_repair_only_opens_eligible_areas'],
-  network: ['updated_conversation_handoff', 'live_private_update'],
+  network: ['updated_conversation_handoff', 'live_private_update', 'live_version_metadata',
+    'real_packages_that_cannot_connect_are_not_saved', 'a_saved_npx_command_runs_with_the_private_tools'],
   controller: ['isolated_workspace_controller', 'controller_matrix', 'desktop_without_phone', 'controller_receipts'],
   platform: ['chat_before_tools_without_node', 'installed_default_tools'], // macOS + Python; Unix. Both also need CLI.
 };

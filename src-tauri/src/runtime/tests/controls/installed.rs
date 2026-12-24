@@ -68,8 +68,7 @@ fn serve(listener: TcpListener, file: PathBuf) {
             "Edit",
             "Write",
             "Bash",
-            "Glob",
-            "Grep",
+            "TodoWrite",
         ] {
             assert!(
                 tools.iter().any(|t| t["name"] == required),

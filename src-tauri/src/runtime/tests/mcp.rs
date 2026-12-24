@@ -6,11 +6,8 @@ use super::{
     *,
 };
 use crate::{
+    mcp::manage::{Draft, Services, Setting},
     storage::{Protocol, ProviderEdit},
-    tools::{
-        Scope,
-        tests::{http, stdio},
-    },
 };
 use std::{io::Write, net::TcpListener};
 
@@ -27,11 +24,11 @@ fn without_node(plan: &Launch<'_>) -> Result<Command, Failure> {
     Ok(cmd)
 }
 
-/// Use a local scripted model and disposable roots. Neither the chat nor the two services require Node.
+/// Use a local scripted model and disposable roots. The chat needs no Node; the service uses the private one.
 #[tokio::test]
 #[ignore = "requires installed standalone CLI and system Python; loopback only"]
 async fn chat_before_tools_without_node() {
-    let (temp, store, [project, _], _) = setup();
+    let (_temp, store, [project, _], _) = setup();
     let key = (project.project_id, Area::Main);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let row = store.provider_rows().unwrap().remove(0);
@@ -79,8 +76,11 @@ async fn chat_before_tools_without_node() {
         event(&mut socket, json!({"type":"message_stop"}));
     });
     let inspection = environment::stage_fixture(&store).unwrap();
+    let installed = || fs::read_dir(store.runtime_root()).unwrap().count();
+    let before = installed();
     assert!(inspection.tools.iter().all(|t| t.ready));
     let runtime = controlled(without_node, 20);
+    let program = inspection.program.clone();
     runtime.configure(inspection.program);
     runtime.open(&store, &store.recover_open().unwrap(), key.0);
     let state = wait(&runtime, key, Status::Idle);
@@ -106,22 +106,25 @@ async fn chat_before_tools_without_node() {
         "Standalone CLI {:?}: PATH=/usr/bin:/bin, ordinary chat succeeded before connecting MCP",
         inspection.tools[0].package.version
     );
-    let scope = Scope {
-        project_id: key.0,
-        chat_area: key.1,
-        session_id: Uuid::new_v4(),
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/mcp-stdio.mjs"
+    );
+    let services = Services::default();
+    let setting = Setting { program };
+    let draft = Draft {
+        label: "notes".into(),
+        content: json!({"command":"node","args":[script]}).to_string(),
+        preset: None,
+        replace: false,
     };
-    stdio(&store, scope, temp.path()).await;
-    http(
-        &store,
-        Scope {
-            session_id: Uuid::new_v4(),
-            ..scope
-        },
-        false,
-    )
-    .await;
-    assert!(!store.runtime_root().exists());
+    services
+        .save(&store, &setting, key.0, Uuid::new_v4(), "", draft, &|_| {})
+        .await
+        .unwrap();
+    let list = services.list(&store, key.0).unwrap();
+    assert_eq!((&*list.rows[0].label, list.rows[0].tools), ("notes", 1));
+    assert_eq!(installed(), before);
     assert_eq!(session.queue().unwrap().version, done.version);
     assert_eq!(wait(&runtime, key, Status::Idle).pid, state.pid);
     runtime.shutdown();

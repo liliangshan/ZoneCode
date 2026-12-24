@@ -97,6 +97,24 @@ impl Store {
         resolve(prefs, &self.catalog()?)
     }
 
+    /// The smallest context among the models that ordinary messages of a project use now.
+    pub(crate) fn normal_context(&self, id: Uuid) -> Result<u32> {
+        let mut smallest = u32::MAX;
+        for area in [Area::Main, Area::Parallel] {
+            let context = self.request_settings(id, area, |prefs, catalog| {
+                let selected = prefs.normal_model_id.or(catalog.default_model_id);
+                Ok(catalog
+                    .models
+                    .iter()
+                    .find(|m| Some(m.id) == selected)
+                    .map(|m| m.settings.context_length)
+                    .unwrap_or_else(|| super::ModelSettings::default().context_length))
+            })?;
+            smallest = smallest.min(context);
+        }
+        Ok(smallest)
+    }
+
     /// Merge a single policy field under the project writer. The caller updates recovery only after commit.
     pub fn change_policy(
         &self,

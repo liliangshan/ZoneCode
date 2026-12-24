@@ -114,7 +114,7 @@ ZoneCode 是一款基于 **Rust + Tauri 2 + React 19 + TypeScript** 的本地项
 
 - **需要完善：** [CLI 启动](../src-tauri/src/runtime/launch.rs#L254-L262)与[销毁](../src-tauri/src/runtime/process.rs#L132-L147)明确回收直接子进程。[现有关闭测试](verification/m6-2.md#L46)不能证明派生进程仍持有管道时读线程也能按时退出。先补模拟子孙进程的关闭、异常退出、归档和超时用例，再按平台补齐归属与回收。这是覆盖缺口，不是已实测永久泄漏。
 - **需要完善：** Windows 单独验证 CLI 与本地 MCP 的进程树归属，评估 Job Object；macOS 对 CLI 验证独立进程组。验收以本应用负责的进程和读线程在时限内退出、其他项目及用户进程不受影响为准。
-- **无需完善：** 不重复实现[本地 MCP 已有的 macOS 进程组回收](../src-tauri/src/tools/local.rs#L264-L276)，保留[原生退出验证](verification/m4-1.md#L21)。停止一轮、关闭项目和退出应用含义不同，不应统一强制终止所有后代。
+- **无需完善：** 不重复实现本地 MCP 已有的 macOS 进程组回收，保留[原生退出验证](verification/m4-1.md#L21)。停止一轮、关闭项目和退出应用含义不同，不应统一强制终止所有后代。
 - **回复意见【同意】：** 区分「停止当前轮次」与「关闭项目/退出应用」的进程树语义非常关键；先补模拟孙进程持有管道的覆盖用例，再按平台补齐 macOS CLI 进程组与 Windows Job Object，步骤严谨。
 
 ---

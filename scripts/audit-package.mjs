@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRecord, checkFrontend, fileHash, inspectBytes, inventory, json, macApp, receipt,
-  release, resources, windowsInstaller } from './package-policy.mjs';
+  release, resources, resourceFiles, windowsInstaller } from './package-policy.mjs';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const mac = process.platform === 'darwin';
@@ -25,7 +25,8 @@ assert.deepEqual(record, json(receipt), 'Stale inputs, frontend or native produc
 const frontend = checkFrontend();
 const mode = mac && record.developmentCertificate ? 'TEST-SELF-SIGNED' : 'TEST-UNSIGNED';
 const artifact = `ZoneCode-${version}-${platform}-${mode}.${mac ? 'zip' : 'exe'}`;
-const noticeNames = Object.values(resources);
+const bundled = resourceFiles();
+const resourceNames = Object.values(bundled);
 
 function run(program, args, allowed = [0]) {
   const result = spawnSync(program, args, { encoding: 'utf8', windowsHide: true, timeout: 120000 });
@@ -33,7 +34,7 @@ function run(program, args, allowed = [0]) {
   return { status: result.status, out: result.stdout.trim(), err: result.stderr.trim() };
 }
 function matchResources(folder) {
-  for (const [source, name] of Object.entries(resources)) {
+  for (const [source, name] of Object.entries(bundled)) {
     assert.equal(fileHash(join(folder, name)), fileHash(join('src-tauri', source)), `Resource mismatch: ${name}`);
   }
 }
@@ -50,7 +51,7 @@ function signature(app) {
 }
 function auditMac(output, unpack) {
   const expected = ['Contents/Info.plist', 'Contents/MacOS/zonecode', 'Contents/Resources/icon.icns',
-    'Contents/_CodeSignature/CodeResources', ...noticeNames.map(n => `Contents/Resources/${n}`)];
+    'Contents/_CodeSignature/CodeResources', ...resourceNames.map(n => `Contents/Resources/${n}`)];
   const payload = inventory(macApp, expected);
   matchResources(join(macApp, 'Contents/Resources'));
   assert.equal(fileHash(join(macApp, 'Contents/Resources/icon.icns')), fileHash('src-tauri/icons/icon.icns'));
@@ -97,7 +98,7 @@ function auditWindows(output, unpack) {
   assert.equal(fileHash(output), record.installer);
   const listing = run(sevenZip, ['l', '-ba', '-slt', output]).out;
   const names = Array.from(listing.matchAll(/^Path = (.+)$/gm), m => m[1].replaceAll('\\', '/'));
-  const expected = ['zonecode.exe', ...noticeNames];
+  const expected = ['zonecode.exe', ...resourceNames];
   // Toolchain-generated helpers are still inventoried. Fail closed on a new helper or alternative layout.
   const helpers = ['uninstall.exe', '$PLUGINSDIR/nsDialogs.dll', '$PLUGINSDIR/nsis_tauri_utils.dll',
     '$PLUGINSDIR/System.dll', '$PLUGINSDIR/inetc.dll', '$PLUGINSDIR/nsExec.dll', '$PLUGINSDIR/StartMenu.dll',

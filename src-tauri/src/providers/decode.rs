@@ -682,7 +682,8 @@ impl Decoder {
             }
             // A complete response requesting an unavailable tool is a definite
             // rejection, not a lost connection. Do not deliver any part of this batch.
-            if !declared.iter().any(|d| d.name == tool.name) {
+            // Our own MCP namespace is the exception: the CLI answers it with an error.
+            if !declared.iter().any(|d| d.name == tool.name) && !crate::mcp::owns(&tool.name) {
                 return Err(Failure::ToolUnavailable);
             }
             let arguments: Value =

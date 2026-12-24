@@ -148,7 +148,7 @@
 ### Z29｜按所有权回收进程和输出线程（P0-4）
 
 - 先以[受控 CLI](../tests/fixtures/runtime-cli.mjs)派生只在临时项目内运行、继承输出管道的子进程，另起不属于目标的对照进程。分别验证停止当前轮次、关闭项目、归档、异常退出、启动超时与整应用退出。夹具自有独立清理兜底，不触及真实进程。
-- 在 [launch.rs](../src-tauri/src/runtime/launch.rs)、[process.rs](../src-tauri/src/runtime/process.rs)、[closing.rs](../src-tauri/src/runtime/closing.rs)明确实例所有权和退出等待上限。macOS 按实测为 CLI 建独立进程组，复用[已有 MCP 回收语义](../src-tauri/src/tools/local.rs#L264-L276)。Windows 评估受控 Job Object，补平台条件代码和用例；没有原生环境时明确记未测。
+- 在 [launch.rs](../src-tauri/src/runtime/launch.rs)、[process.rs](../src-tauri/src/runtime/process.rs)、[closing.rs](../src-tauri/src/runtime/closing.rs)明确实例所有权和退出等待上限。macOS 按实测为 CLI 建独立进程组，复用已有 MCP 回收语义。Windows 评估受控 Job Object，补平台条件代码和用例；没有原生环境时明确记未测。
 - **通过条件：** 停止一轮不误关持续服务的 CLI；关闭与退出时受管进程、继承管道及读写线程在预先声明的测试时限内回收；其他区、其他项目和非受管进程保持正常。仅以原句柄或已验证组归属操作，不能按进程名清理。未测平台不计通过。
 
 <a id="z30"></a>

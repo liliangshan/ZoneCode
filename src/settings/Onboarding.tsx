@@ -8,14 +8,16 @@ import { Dropdown } from '../shell/Dropdown';
 import { Icon } from '../shell/Icon';
 import type { RuntimeState } from '../shell/projects';
 import { Providers } from './Providers';
+import { names as runtimeNames, order, updateDisclosure } from './RuntimeTools';
 import { useVaultBlocked, VaultNotice } from './VaultNotice';
 import { WorkspaceModels, modelOptions, validModels, type Defaults } from './WorkspaceModels';
 import type { Provider, ProviderProps } from './preferences';
 import './onboarding.css';
 
-const names = { cli: 'Claude Code CLI', node: 'Node.js', npx: 'npx' } as const;
+const names = { ...runtimeNames, chromium: 'Chromium' } as const;
 type Tool = { component: keyof typeof names; version: string; bytes: number; source: string; installed: boolean; ready: boolean };
-type Plan = { token: string; region: Region; tools: Tool[] };
+type Plan = { token: string; region: Region; tools: Tool[]; coreVersion: string };
+type Review = Plan & { chromium: Tool };
 type Props = ProviderProps & {
   region?: Region | null; language: Language | 'auto'; changeLanguage: (value: Language | 'auto') => void;
   warning?: Label; onRegion: (region: Region) => void; done: (states: RuntimeState[]) => void;
@@ -31,14 +33,17 @@ const stale = '设置已变化，请重新检测。';
 const noProviders = '请至少添加一个已启用且有模型的供应商。';
 const readError = '模型配置读取失败。请检查供应商和模型文件，原文件未改动。';
 
-function checked(plan: Plan, region: Region) {
-  if (!plan?.token || plan.region !== region || !Array.isArray(plan.tools) || plan.tools.length !== 3 ||
-      !(['cli', 'node', 'npx'] as const).every((kind, i) => {
-        const row = plan.tools[i];
+// Only the first three tools can be updated separately. Chromium belongs to bundled Core.
+function checked(plan: Review, region: Region): Plan {
+  const tools = Array.isArray(plan?.tools) ? [...plan.tools, plan.chromium] : [];
+  if (!plan?.token || plan.region !== region || tools.length !== 4 ||
+      !/^\d+\.\d+\.\d+$/.test(plan.coreVersion) || !/^\d+\.\d+\.\d+\.\d+$/.test(plan.chromium?.version) ||
+      ![...order, 'chromium'].every((kind, i) => {
+        const row = tools[i];
         return row?.component === kind && row.version && row.source && Number.isSafeInteger(row.bytes) && row.bytes > 0 &&
           typeof row.installed === 'boolean' && typeof row.ready === 'boolean' && (!row.ready || row.installed);
       })) throw new Error('Invalid tool inspection');
-  return plan;
+  return { token: plan.token, region, tools, coreVersion: plan.coreVersion };
 }
 
 /** The first three steps have separate receipts. Only the final save can unlock the workspace. */
@@ -86,7 +91,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
     setRegion(sourceFor(value));
   }
   async function review() {
-    const next = checked(await invoke<Plan>('inspect_environment', { region }), region);
+    const next = checked(await invoke<Review>('inspect_environment', { region }), region);
     onRegion(region); setPlan(next);
   }
   async function inspect() {
@@ -116,7 +121,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
         if (!tool || bytes > tool.bytes) return;
         setReceived(prev => (prev[component] ?? 0) >= bytes ? prev : { ...prev, [component]: bytes });
       });
-      const updated = checked(await invoke<Plan>('download_setup', { token: plan.token, region, attempt: id, progress: events }), region);
+      const updated = checked(await invoke<Review>('download_setup', { token: plan.token, region, attempt: id, progress: events }), region);
       if (updated.token === plan.token || !updated.tools.every(r => r.ready)) throw stale;
       setPlan(updated); setProgress(undefined);
     } catch (reason) {
@@ -167,7 +172,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
       imported((providers ?? []).map(row => ({ ...row, defaultModel: row.id === normal.providerId ? normal.modelId : null })));
       done(states);
     } catch (reason) {
-      if (reason === stale || reason === '请先完成 CLI、Node.js 和 npx 的下载与检测。') {
+      if (reason === stale || reason === '请先完成 CLI、Node.js、npx 和 Chromium 的下载与检测。') {
         setPlan(undefined); go(2);
       }
       setError(storageError(reason, '无法保存引导设置。请检查本机权限后重试。'));
@@ -202,7 +207,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
               options={[{ value: 'china', label: t('中国大陆') }, { value: 'international', label: t('非中国大陆') }]} />
           </div>
           <p className="setup-note" data-source={region}>{t('下载节点')}：{source}</p>
-          <p className="setup-note">{t('下一步可下载 CLI、Node.js 和 npx，不搜索系统安装。')}</p>
+          <p className="setup-note">{t('下一步将安装 CLI、Node.js、npx 和 Chromium，不使用系统已有的安装。')}</p>
         </>}
         {step === 2 && <>
           <p className="setup-intro" data-source={region}>{source}{plan && !ready && ` · ${t('预计下载 {size} MB', { size: (total / 1000000).toFixed(1) })}`}</p>
@@ -220,7 +225,9 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
                 </span>
               </div>;
             })}</div>
+            <p className="setup-note">{t('已内置 Playwright Core {version}。配套的 Chromium 支持显示浏览器窗口和后台运行。', {version: plan.coreVersion})}</p>
             <p className="setup-note">{t(ready ? '已检测到兼容版本，无需下载。' : '仅安装到应用目录，校验 SHA-256，不修改系统 PATH。')}</p>
+            <p className="setup-note">{t(updateDisclosure)}</p>
           </>}
         </>}
         {step === 3 && <>

@@ -90,6 +90,7 @@ fn binary(path: &Path) -> Result<(u64, usize, String)> {
 
 fn paths(dir: &Path) -> Program {
     Program {
+        cli_version: None,
         cli: dir.join(format!("claude{}", std::env::consts::EXE_SUFFIX)),
         node: dir.join(format!("node{}", std::env::consts::EXE_SUFFIX)),
         npx: dir.join("npm/bin/npx-cli.js"),
@@ -151,7 +152,7 @@ pub(super) fn active(store: &Store) -> Result<Option<Active>> {
     let saved = receipt(&dir, id, &digest)?;
     verify_files(&dir, &saved)?;
     Ok(Some(Active {
-        program: paths(&dir),
+        program: paths(&dir).with_cli(&saved.entries[0].version),
         versions: saved.entries.each_ref().map(|e| e.version.clone()),
         sizes: saved.entries.map(|e| e.bytes),
     }))
@@ -188,7 +189,7 @@ impl Active {
     }
 }
 
-fn registry(region: Region) -> &'static str {
+pub(super) fn registry(region: Region) -> &'static str {
     match region {
         Region::China => "registry.npmmirror.com",
         Region::International => "registry.npmjs.org",
@@ -485,13 +486,13 @@ fn publish(
     let sizes = record.entries.each_ref().map(|e| e.bytes);
     let selected = Active {
         program: paths(dir.path()),
-        versions,
+        versions: versions.clone(),
         sizes,
     }
     .inspect(region)?;
     let target = commit_set(store, previous, dir, &record)?;
     Ok(Inspection {
-        program: Some(paths(&target)),
+        program: Some(paths(&target).with_cli(&versions[0])),
         ..selected
     })
 }
@@ -530,6 +531,64 @@ fn commit_set(
     Ok(target)
 }
 
+fn client(limit: u64) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .read_timeout(std::time::Duration::from_secs(25))
+        .timeout(std::time::Duration::from_secs(limit))
+        .user_agent("desktop-tool-update")
+        .build()
+        .map_err(|_| Issue::Download)
+}
+
+/// The prompt and the installer share one rule: an older component rejects the whole set.
+fn newer(current: [&str; 3], next: &[String; 3]) -> Result<[bool; 3]> {
+    let mut changed = [false; 3];
+    for (i, v) in next.iter().enumerate() {
+        let (old, new) = (stable(current[i])?, stable(v)?);
+        if new < old {
+            return Err(Issue::Stale);
+        }
+        changed[i] = new > old;
+    }
+    Ok(changed)
+}
+
+/// Versions for display only. Reads the sealed receipt without hashing or launching tools,
+/// so this result must never authorize a launch or an install.
+fn recorded(store: &Store) -> Result<[String; 3]> {
+    if let Some((id, digest)) = store.runtime_seal().map_err(|_| Issue::Storage)? {
+        let dir = store.runtime_root().join(format!("set-{id}"));
+        return Ok(receipt(&dir, id, &digest)?.entries.map(|e| e.version));
+    }
+    let [cli, node, npx] = COMPONENTS.map(|kind| Package::for_region(kind, Region::International));
+    Ok([cli?.version, node?.version, npx?.version])
+}
+
+/// Background check: public version metadata only. No artifact, account, project or device data.
+pub fn available_updates(store: &Store, region: Region) -> Result<[Option<String>; 3]> {
+    let current = recorded(store)?;
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let next = reactor.block_on(async {
+        Feed {
+            client: client(60)?,
+            region,
+            progress: &|_| {},
+        }
+        .versions()
+        .await
+    })?;
+    let changed = newer(current.each_ref().map(String::as_str), &next)?;
+    let mut changed = changed.into_iter();
+    Ok(next.map(|v| changed.next().unwrap_or(false).then_some(v)))
+}
+
 /// Called only on a dedicated blocking worker, after an explicit settings click.
 pub fn update_tools(
     store: &Store,
@@ -552,32 +611,16 @@ pub fn update_tools(
         .enable_all()
         .build()?;
     reactor.block_on(async {
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(std::time::Duration::from_secs(12))
-            .read_timeout(std::time::Duration::from_secs(25))
-            .timeout(std::time::Duration::from_secs(300))
-            .user_agent("desktop-tool-update")
-            .build()
-            .map_err(|_| Issue::Download)?;
         let feed = Feed {
-            client,
+            client: client(600)?,
             region,
             progress,
         };
         let versions = feed.versions().await?;
-        let mut changed = [false; 3];
-        for (i, v) in versions.iter().enumerate() {
-            let current = stable(&old.tools[i].package.version)?;
-            let next = stable(v)?;
-            if next < current {
-                return Err(Issue::Stale);
-            }
-            changed[i] = next > current;
-        }
+        let changed = newer(
+            old.tools.each_ref().map(|t| t.package.version.as_str()),
+            &versions,
+        )?;
         if !changed.contains(&true) {
             return Ok((old, false));
         }

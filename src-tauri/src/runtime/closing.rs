@@ -482,6 +482,7 @@ impl Runtimes {
             .ok_or(Error::StaleRevision)?
             .settled = Some(settlement);
         registry.release(startup, id)?;
+        self.manager.close_project(id);
         // A confirmed app quit may finish with a missing receipt, but this project must not
         // restart until the user has reviewed it. Leave the durable barrier intact.
         let row = match settlement {
@@ -535,6 +536,7 @@ impl Runtimes {
             plan.settled = Some(Settlement::NeedsReview);
         }
         registry.release(startup, id)?;
+        self.manager.close_project(id);
         let row = store.review_gate(id, token)?;
         registry.closing.remove(&id);
         Ok(row)

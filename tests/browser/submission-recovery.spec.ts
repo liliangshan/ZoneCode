@@ -311,7 +311,8 @@ for(const late of [false,true])test(`Z26 delayed lookup cannot clear new text or
   await page.evaluate(()=>Reflect.get(window,'releaseQuery')());
   await expect(chat.locator('[data-cli-input]')).toHaveCount(1);
   await expect(input).toHaveValue('edited');await expect(chips).toHaveCount(1);
-  await expect.poll(async()=>(await calls()).map(c=>c.command)).toEqual(['submit_execution','lookup_submission','watch_execution']);
+  // The background update check runs on its own timer and can fall into a slow run.
+  await expect.poll(async()=>(await calls()).map(c=>c.command).filter(c=>c!=='check_environment_updates')).toEqual(['submit_execution','lookup_submission','watch_execution']);
   await expect(toast).toHaveAttribute('data-alerts','1');
   expect(errors).toEqual([]);
 });

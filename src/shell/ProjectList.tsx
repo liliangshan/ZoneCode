@@ -30,11 +30,12 @@ interface Props {
   actionError?: { id: string; message: string };
   onRemote: () => void;
   preferences: PreferenceProps;
+  updates?: boolean;
   onSettings: (action: QuickAction) => void;
 }
 
 /** Project disclosure and search only affect the navigation tree, never the active destination. */
-export function ProjectList({ projects, projectError, target, folded, picking, conversationTitle, onFold, onSelect, onRetry, onHide, onOpen, onRemote, preferences, onSettings, onCreate, onReview, onCommand, reveal, onRevealed, actionError }: Props) {
+export function ProjectList({ projects, projectError, target, folded, picking, conversationTitle, onFold, onSelect, onRetry, onHide, onOpen, onRemote, preferences, updates, onSettings, onCreate, onReview, onCommand, reveal, onRevealed, actionError }: Props) {
   const t = useText();
   const { snapshot: { email } } = useOffice();
   const searchInput = useRef<HTMLInputElement>(null);
@@ -167,7 +168,7 @@ export function ProjectList({ projects, projectError, target, folded, picking, c
         <Icon name="user" size={18} /><span className="truncate">{email || t('远程办公')}</span>
         {email && <span role="tooltip" className="office-email" dir="auto">{email}</span>}
       </button>
-      <QuickMenu {...preferences} onAction={onSettings} />
+      <QuickMenu {...preferences} updates={updates} onAction={onSettings} />
     </div>
   </aside>;
 }

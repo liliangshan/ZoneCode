@@ -46,8 +46,9 @@ export async function desktop(page: Page, language?: string) {
             const spans = log.filter(p=>p.event.type==='text').map(p=>({segment:p.event.segment,modelRequestId:p.modelRequestId,text:p.event.delta}));
             const tools = log.filter(p=>p.event.type==='tool').map(({event:e})=>{
               const result=log.find(p=>p.event.type==='toolResult' && p.event.id===e.id && p.event.segment===e.segment);
-              return {segment:e.segment,name:e.name,modelRequestId:e.modelRequestId,callId:e.id,
-                status:!result?'pending':result.event.failed?'failed':'success'};
+              const external=[...log].reverse().find(p=>p.event.type==='external' && p.event.id===e.id)?.event;
+              return {segment:e.segment,...(external && {external:{service:external.service,tool:external.tool}}),name:e.name,modelRequestId:e.modelRequestId,callId:e.id,
+                status:['notRun','unknown'].includes(external?.state)?external.state:!result?'pending':result.event.failed?'failed':'success'};
             });
             const task={itemId:receipt.itemId,queueId,anchorId,compaction:!!probeState().maintenance && displayTurn===1,viewRevision:displayTurn*1_000_000+999_999,phase:log.find(p=>p.event.type==='taskState')?.event.phase ?? 'review',elapsedMs:73000,tools};
             const diagnostics=issue?[{id:`relay-${outcome}`,kind:'text',text:issue.code}]:[];
@@ -214,6 +215,14 @@ export async function desktop(page: Page, language?: string) {
           return state()[0];
         }
         if (command === 'image_open' && args.taskId === receipt?.imageTaskId && args.imageId === messages[0]?.imageResult.images[0].id) return { url: Reflect.get(window, 'probe').picture };
+        if (command === 'tool_detail') {
+          // As the native side reads it from the session file of the CLI.
+          calls.push({ command, args });
+          const cfg = probeState(), asked = log.concat(cfg.oldLog ?? []).map(p => p.event).filter(e => e.id === args.call);
+          if (cfg.detailFault) { cfg.detailFault = false; throw 'IO'; }
+          const use = asked.filter((e: any) => e.type === 'tool' && e.input).at(-1), result = asked.find(e => e.type === 'toolResult');
+          return use ? { name: use.name, input: use.input, content: cfg.detailLate-- > 0 ? null : result?.content ?? null, failed: !!result?.failed } : null;
+        }
         if (command === 'load_area') {
           const probe=Reflect.get(window,'probe');probe.loads=(probe.loads??0)+1;
           if(probe.loss && probe.late && !outcome)probe.observed=true;

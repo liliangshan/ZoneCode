@@ -22,6 +22,7 @@ const paths = {
   close: 'M6 6l12 12M18 6 6 18',
   file: 'M5 3h9l5 5v13H5zM14 3v5h5M9 12h6M9 16h5',
   changes: 'M5 3h11l3 3v15H5zM9 10h6m-3-3v6m-3 3h6',
+  download: 'M4 4h16v12H4zM9 20h6M12 7v6m-3-3 3 3 3-3',
   retry: 'M3 11a9 9 0 1 1 2 7M3 5v6h6',
   expand: 'm5 5 5 5m-5 0h5V5m9 14-5-5m5 0h-5v5',
   check: 'm4 12 5 5L20 6',

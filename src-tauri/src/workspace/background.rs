@@ -302,7 +302,7 @@ fn request_quit(app: &AppHandle) {
                 if let Ok(store) = app.state::<Owner>().inner() {
                     zonecode::providers::images::shutdown(store);
                 }
-                app.state::<zonecode::tools::Mcp>().shutdown();
+                app.state::<zonecode::mcp::manage::Services>().shutdown();
             },
             |failed| {
                 show(&app);
@@ -379,8 +379,8 @@ pub fn handle_event(app: &AppHandle, event: RunEvent) {
             }
         }
         RunEvent::Exit => {
-            if let Some(tools) = app.try_state::<zonecode::tools::Mcp>() {
-                tools.shutdown();
+            if let Some(services) = app.try_state::<zonecode::mcp::manage::Services>() {
+                services.shutdown();
             }
             if let Some(r) = app.try_state::<Runtimes>() {
                 r.shutdown();

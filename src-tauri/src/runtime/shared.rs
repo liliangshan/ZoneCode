@@ -1092,6 +1092,8 @@ impl Runtimes {
                 "#).arg(plan.session.to_string());
                 Ok(cmd)
             },
+            external: false,
+            manager: Default::default(),
         };
         let key = (project, crate::storage::Area::Main);
         let startup = store.recover_open().unwrap();

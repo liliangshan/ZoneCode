@@ -59,9 +59,11 @@ test('About: offline notes, explicit check, one failure, retry, stable result an
   await expect(modal).toContainText(`ZoneCode ${version} · 测试版 · 无发行签名`);
   await modal.locator('.release-notes summary').press('Enter');
   await expect(modal.locator('.release-notes p')).toBeVisible();
-  await expect(modal.locator('.release-notes')).toContainText('ZoneCode 版本号');
-  await expect(modal.locator('.release-notes')).toContainText('恢复上次打开的工作区');
+  await expect(modal.locator('.release-notes')).toContainText('可以为每个工作区添加并测试 MCP 工具');
+  await expect(modal.locator('.release-notes')).toContainText('启用后可在聊天中直接使用');
   await expect(modal.locator('.release-notes')).toContainText('远程任务派发尚未开放');
+  await expect(modal.locator('.release-notes')).toContainText('首次设置必须安装完整版 Chromium');
+  await expect(modal.locator('.release-notes')).toContainText('每次只导入当前来源');
   expect(commands).toEqual([]);
   await button('检查更新').click();
   await expect(modal.getByRole('alert')).toHaveCount(1);

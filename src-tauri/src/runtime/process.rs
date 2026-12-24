@@ -186,6 +186,7 @@ impl Process {
         let (cancel, deadline) = mpsc::channel();
         // Put even a just-created child under the private start guard before the
         // first fallible handoff. No pipe or initialize frame after invalidation.
+        let external = instance.external.is_some();
         let process = instance.process.insert(Self {
             child,
             workers: Vec::with_capacity(3),
@@ -436,7 +437,9 @@ impl Process {
         process.workers.push(watch);
         let mut init = json!({"subtype":"initialize"});
         if plan.program.is_some() {
-            init["sdkMcpServers"] = json!(["llsccaiImage", "llsccaiTask"]);
+            let mut servers = vec!["llsccaiImage", "llsccaiTask"];
+            servers.extend(external.then_some(crate::mcp::SERVER));
+            init["sdkMcpServers"] = json!(servers);
         }
         guard.check_spawn()?;
         process
@@ -1017,6 +1020,8 @@ impl Instance {
         } else {
             crate::providers::images::Binding::current(store, key.0, key.1)
         };
+        // The notice about changed tools goes out before the message it no longer affects.
+        instance.reload_tools(store);
         if role != ModelRole::Compaction {
             instance.state.context_limit = request.context_limit();
             instance.state.compact_at = request.compact_at();
@@ -1026,6 +1031,9 @@ impl Instance {
         };
         let input =
             json!({"type":"user","uuid":execution,"message":{"role":"user","content":content}});
+        let Some(process) = instance.process.as_ref() else {
+            return false;
+        };
         if process.input.try_send((input, None)).is_err() {
             return false;
         }
@@ -1034,6 +1042,18 @@ impl Instance {
         // be evidence for the upcoming summary. Pipe-only fixtures have no relay.
         if role == ModelRole::Compaction && instance.relay.is_some() {
             stream.summary = Some(super::relay::SummaryAttempt::new(request.protocol()));
+        }
+        if role == ModelRole::Compaction
+            && let Some(external) = &mut instance.external
+        {
+            external.forget();
+        }
+        // Compaction and direct commands never see third-party tools.
+        if role != ModelRole::Compaction && item["directOnly"] != true {
+            stream.external = instance.tools_for(request.context_limit());
+            if stream.external.is_none() && instance.has_tools() {
+                stream.push(super::stream::Output::ToolsOmitted);
+            }
         }
         if let Some(previous) = instance.stream.as_mut() {
             stream.image_history = std::mem::take(&mut previous.image_history);

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkVersion } from '../scripts/check-version.mjs';
 import { developmentPin, signingArgs } from '../scripts/mac-signing.mjs';
-import { hash, inspectBytes, inventory, resources } from '../scripts/package-policy.mjs';
+import { hash, inspectBytes, inventory, resources, resourceFiles } from '../scripts/package-policy.mjs';
 import { test } from 'node:test';
 import { chatAssets } from '../packages/chat-ui/assets.js';
 
@@ -49,6 +49,23 @@ test('both desktop targets bundle the frontend from this repository', () => {
 });
 
 const text = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+
+test('packaged Playwright is the pinned runtime, not the test runner or a browser cache', () => {
+  const core = 'node_modules/playwright-core';
+  const manifest = json('package.json');
+  const locked = json('package-lock.json').packages[core];
+  assert.equal(manifest.dependencies['playwright-core'], '1.61.1');
+  assert.equal(locked.version, manifest.dependencies['playwright-core']);
+  assert(!locked.dev);
+  const browser = json(`${core}/browsers.json`).browsers.find(b => b.name === 'chromium');
+  assert.equal(browser.revision, '1228');
+  assert.equal(browser.browserVersion, '149.0.7827.55');
+  const files = resourceFiles();
+  for (const name of ['index.js', 'lib/coreBundle.js', 'browsers.json', 'LICENSE', 'NOTICE', 'ThirdPartyNotices.txt']) {
+    assert.equal(files[`../${core}/${name}`], `playwright-core/${name}`);
+  }
+  assert.equal(Object.keys(files).length, 3 + 106);
+});
 
 test('current version has dated notes and matches both dependency locks', () => {
   const { version, scripts } = json('package.json');

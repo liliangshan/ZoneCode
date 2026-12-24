@@ -1,6 +1,7 @@
 //! Display-only, versioned execution delta. The queue, never the transcript,
 //! establishes whether an execution retired or settled its logical item.
 use super::{Output, Stream};
+use crate::runtime::stream::CallState;
 use crate::storage::{Error, Queue, Result, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -217,6 +218,22 @@ pub struct ToolSummary {
     pub name: String,
     pub status: ToolStatus,
     pub boundary: usize,
+    /// A third-party tool, by the names the user knows. Never arguments or results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalName>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalName {
+    pub service: String,
+    pub tool: String,
+}
+impl ExternalName {
+    fn valid(&self) -> bool {
+        [&self.service, &self.tool].into_iter().all(|name| {
+            !name.is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)
+        })
+    }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,6 +241,10 @@ pub enum ToolStatus {
     Success,
     Failed,
     Pending,
+    /// A third-party call that was never sent.
+    NotRun,
+    /// A third-party call that was sent without a known result.
+    Unknown,
 }
 
 fn public_name(name: &str) -> &str {
@@ -276,6 +297,7 @@ impl TaskDelta {
                         name: public_name(name).to_owned(),
                         status: ToolStatus::Pending,
                         boundary,
+                        external: None,
                     });
                 }
                 Output::ToolResult {
@@ -284,13 +306,38 @@ impl TaskDelta {
                     failed,
                     ..
                 } => {
+                    // The CLI may call a stopped call failed. The host knows better.
                     if let Some(&pos) = slots.get(segment)
                         && tools[pos].call_id == digest(id.as_bytes())
+                        && matches!(tools[pos].status, ToolStatus::Pending)
                     {
                         tools[pos].status = if *failed {
                             ToolStatus::Failed
                         } else {
                             ToolStatus::Success
+                        };
+                    }
+                }
+                Output::External {
+                    segment,
+                    id,
+                    service,
+                    tool,
+                    state,
+                    ..
+                } => {
+                    if let Some(&pos) = slots.get(segment)
+                        && tools[pos].call_id == digest(id.as_bytes())
+                    {
+                        let name = ExternalName {
+                            service: service.clone(),
+                            tool: tool.clone(),
+                        };
+                        tools[pos].external = name.valid().then_some(name);
+                        tools[pos].status = match state {
+                            CallState::NotRun => ToolStatus::NotRun,
+                            CallState::Unknown => ToolStatus::Unknown,
+                            CallState::Open | CallState::Waiting => ToolStatus::Pending,
                         };
                     }
                 }
@@ -324,6 +371,7 @@ impl TaskDelta {
                     && t.boundary <= 65536
                     && t.model_request_id.is_none_or(|r| requests.contains(&r))
                     && public_name(&t.name) == t.name
+                    && t.external.as_ref().is_none_or(ExternalName::valid)
                     && t.call_id.len() == 64
                     && t.call_id.bytes().all(|b| b.is_ascii_hexdigit())
             })

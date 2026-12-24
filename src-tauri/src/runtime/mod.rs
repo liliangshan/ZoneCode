@@ -10,11 +10,18 @@ mod closing;
 pub use closing::{ClosePlan, WaitKind};
 pub mod environment;
 mod exit;
+mod external_mcp;
 pub use exit::ExitPrompt;
 mod image_delivery;
 pub use image_delivery::keep_image;
 mod image_mcp;
-mod launch;
+pub(crate) mod launch;
+pub(crate) use launch::group_memory;
+
+/// The complete image decodes within fixed limits, and its type matches the name.
+pub(crate) fn check_image(name: &str, bytes: &[u8], limit: usize) -> std::result::Result<(), ()> {
+    attachments::check_limited(name, bytes, limit).map_err(|_| ())
+}
 pub(crate) mod presentation;
 mod process;
 mod queue;
@@ -192,6 +199,8 @@ struct Instance {
     continuation: Option<Vec<String>>,
     agents: relay::Agents,
     image_binding: Option<crate::providers::images::Binding>,
+    /// Present only when this CLI was started with the third-party tool server.
+    external: Option<external_mcp::External>,
     request: Option<Arc<crate::providers::BoundRequest>>,
     last_result: Option<(Uuid, &'static str)>,
     wait: Option<WaitKind>,
@@ -260,6 +269,7 @@ impl Instance {
             continuation: None,
             agents: Default::default(),
             image_binding: None,
+            external: None,
             request: None,
             last_result: None,
             wait: None,
@@ -481,6 +491,9 @@ pub struct Runtimes {
     registry: Arc<Mutex<Registry>>,
     launcher: Launcher,
     timeout: Duration,
+    external: bool,
+    /// Runs third-party tool calls for all projects and outlives any single CLI.
+    manager: Arc<crate::mcp::manager::Manager>,
 }
 
 impl Default for Runtimes {
@@ -490,6 +503,8 @@ impl Default for Runtimes {
             registry: Arc::default(),
             launcher: launch::command,
             timeout: Duration::from_secs(20),
+            external: true,
+            manager: Arc::default(),
         }
     }
 }
@@ -626,7 +641,8 @@ impl Runtimes {
             .as_ref()
             .ok()
             .filter(|area| (area.project_id, area.chat_area) == key)
-            .and_then(|area| store.runtime_inputs(area).ok());
+            .and_then(|area| store.runtime_inputs(area).ok())
+            .map(|inputs| self.with_tools(store, key, inputs));
         self.start_reserved(guard, instance, inputs, program.as_ref())
     }
 
@@ -737,6 +753,7 @@ impl Runtimes {
             // never through the launcher, its callbacks or publication.
             store.runtime_inputs(latest).ok()
         });
+        let inputs = inputs.map(|inputs| self.with_tools(store, key, inputs));
         self.start_reserved(guard, instance, inputs, program.as_ref())
     }
 
@@ -798,11 +815,19 @@ impl Runtimes {
             queue,
             settings,
             permission,
+            tools,
         } = inputs;
+        instance.external = tools
+            .zip(program.filter(|program| program.supports_mcp()))
+            .map(|(tools, program)| {
+                external_mcp::External::new(tools, self.manager.clone(), program.clone())
+            });
         instance.slot = Arc::downgrade(slot);
         instance.state.queue_version = queue.version;
         instance.state.conversation_id = Some(queue.queue_id);
         instance.state.context_generation = context.generation;
+        self.manager
+            .keep_conversation(key.0, key.1, (queue.queue_id, context.generation));
         let saved = queue
             .continuation
             .as_ref()
@@ -828,6 +853,7 @@ impl Runtimes {
             session: resume.unwrap_or_else(Uuid::new_v4),
             resume: resume.is_some(),
         };
+        external_mcp::discard_images(&profile, plan.session);
         let mut cmd = (self.launcher)(&plan)?;
         #[cfg(test)]
         tests::reservations::step(tests::reservations::Step::Prepared);
@@ -849,7 +875,7 @@ impl Runtimes {
                 .arg("--allowedTools")
                 .arg("mcp__llsccaiTask__create_llsccai_task_workflow,mcp__llsccaiTask__update_llsccai_task_workflow")
                 .arg("--mcp-config")
-                .arg(r#"{"mcpServers":{"llsccaiTask":{"type":"sdk","name":"llsccaiTask"},"llsccaiImage":{"type":"sdk","name":"llsccaiImage"}}}"#);
+                .arg(external_mcp::servers(instance.external.is_some()));
         }
         guard.begin_spawn()?;
         if program.is_some() {

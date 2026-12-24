@@ -89,6 +89,7 @@ button.chat-image-preview:focus-visible { outline: 2px solid var(--vscode-focusB
 .toolKindIcon_ZUQaOA { opacity: .7; }
 .toolKindIcon_ZUQaOA svg { width: 14px; height: 14px; display: block; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .toolStatusBadge_ZUQaOA { font-size: 10px; letter-spacing: 0; text-transform: none; height: auto; line-height: 1.6; padding: 0 5px; border-radius: 4px; }
+.toolBodyRowContent_ZUQaOA > pre.tool-sentence { width: auto; font-family: var(--vscode-font-family, sans-serif); white-space: pre-wrap; overflow-wrap: anywhere; }
 .toolChevron_ZUQaOA { width: 17px; height: 20px; font-size: 18px; }
 .tool-status-failed, .root_ZUQaOA.tool-status-failed { border-color: color-mix(in srgb, var(--lls-error) 50%, var(--lls-border)); }
 .root_ZUQaOA.tool-status-permission_denied { border-color: color-mix(in srgb, var(--lls-warning) 55%, var(--lls-border)); }
@@ -117,7 +118,7 @@ button.chat-image-preview:focus-visible { outline: 2px solid var(--vscode-focusB
 }
 .task-process__toggle:hover, .task-tools__toggle:hover, .task-final-copy:hover, .user-message-copy:hover { color: var(--lls-fg); }
 :is(.task-process__toggle,.task-tools__toggle,.task-final-copy,.user-message-copy):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 3px; }
-:is(.task-process__toggle,.task-tools__toggle)[aria-expanded=true] .thinking-disclosure__chevron { transform: rotate(90deg); }
+:is(.task-process__toggle,.task-tools__toggle,.task-tool-line)[aria-expanded=true] .thinking-disclosure__chevron { transform: rotate(90deg); }
 .task-process__body { margin: 6px 0 9px 5px; padding: 1px 0 1px 13px; border-inline-start: 2px solid var(--lls-polish-line); }
 .task-process__body, .task-tools__body, .task-answer { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .task-process__body[hidden], .task-tools__body[hidden] { display: none; }
@@ -130,6 +131,19 @@ button.chat-image-preview:focus-visible { outline: 2px solid var(--vscode-focusB
 .task-tools__body { margin-inline-start: 12px; }
 .task-tool-line { display: flex; align-items: center; gap: 7px; padding: 4px 0; font-size: var(--lls-font-sm); }
 .task-tool-line .toolStatusBadge_ZUQaOA { margin-inline-start: auto; }
+button.task-tool-line { width: 100%; border: 0; background: none; color: inherit; font-family: inherit; text-align: start; cursor: pointer; border-radius: 6px; }
+button.task-tool-line:hover { background: color-mix(in srgb, var(--lls-fg) 6%, transparent); }
+button.task-tool-line:focus-visible { outline: 2px solid var(--lls-accent); outline-offset: -2px; }
+.task-tool-line .toolNameText_ZUQaOA { min-width: 0; overflow-wrap: anywhere; }
+.task-tool-line .thinking-disclosure__chevron { display: inline-block; flex: none; font-family: system-ui, sans-serif; }
+.task-tool__body { margin: 2px 0 8px 12px; padding: 8px 10px; border: 1px solid var(--lls-border); border-radius: 8px; min-width: 0; }
+.task-tool__body[hidden] { display: none; }
+.task-tool__body .toolResultLabel_ZUQaOA { cursor: default; }
+.task-tool__body .toolResultPre_ZUQaOA { padding: 8px 10px; font-size: var(--lls-font-xs); }
+.task-tool__body .toolResultMarkdown_ZUQaOA { padding: 8px 10px; }
+.task-tool__body .toolResultMarkdown_ZUQaOA > .markdownRoot_07S1Yg { padding: 0; border: 0; background: none; box-shadow: none; font-size: var(--lls-font-sm); line-height: 1.55; }
+.task-tool__body .toolResultMarkdown_ZUQaOA :is(h1,h2,h3,h4) { font-size: 1.1em; margin: 8px 0 4px; }
+.task-tool__body .toolResultMarkdown_ZUQaOA :is(p,ul,ol,table) { margin-block: 4px; }
 .task-tool-line[data-tool-status=failed], .task-tools__toggle[data-failed=true], .task-notice { color: var(--lls-error); }
 .task-process-note { color: var(--lls-fg-muted); font-size: var(--lls-font-sm); }
 .task-notice { margin-block-start: 8px; overflow-wrap: anywhere; }
@@ -173,6 +187,7 @@ button.chat-image-preview:focus-visible { outline: 2px solid var(--vscode-focusB
 .composer-model-chip { border-radius: 5px; min-height: 25px; padding: 3px 6px; border-color: transparent; background: transparent; }
 .composer-model-chip[data-role='composer-normal-chip'] { border-color: var(--lls-polish-line); background: var(--lls-polish-soft); }
 .composer-model-chip__name { max-width: min(180px, 45cqw); }
+[data-role=mcp-tools][data-lost]::after { content: attr(data-lost); margin-inline-start: 5px; padding: 0 5px; border-radius: 8px; font-size: 10px; line-height: 15px; color: var(--lls-warning); border: 1px solid color-mix(in srgb, var(--lls-warning) 45%, transparent); }
 .composer-model-chip__label { color: var(--lls-fg-muted); }
 .icon-button { border-radius: 6px; }
 .model-select { border-radius: 5px; padding-inline: 5px; }

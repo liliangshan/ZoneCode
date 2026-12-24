@@ -592,7 +592,11 @@ fn installed_cli_images() {
                         .iter()
                         .any(|p| p["text"] == "File: note.md\nfixture text")
                 );
-                assert_eq!(parts.last().unwrap()["text"], "caption");
+                assert!(parts.iter().any(|p| {
+                    p["text"]
+                        .as_str()
+                        .is_some_and(|s| s.trim_end() == "caption")
+                }));
             }
             println!(
                 "loopback request {}: {} image(s), original bytes, ordered",

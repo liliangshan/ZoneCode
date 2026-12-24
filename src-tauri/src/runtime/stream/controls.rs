@@ -97,12 +97,12 @@ enum Flight {
         oneshot::Sender<ControlReceipt>,
         Option<AnswerGrant>,
     ),
-    AutomaticImage(Resolution),
+    Automatic(Resolution),
 }
 
 impl Pending {
     pub(super) fn automatic(&self) -> bool {
-        matches!(self.flight, Some(Flight::AutomaticImage(_)))
+        matches!(self.flight, Some(Flight::Automatic(_)))
     }
 }
 
@@ -337,12 +337,16 @@ impl Instance {
         // or open a permission dialog for a different model request.
         // A cancellation names only the pending request. Check its routing
         // before it can revoke a permission or reserve another control's ID.
-        if (paid || event["type"] == "control_cancel_request") && !self.owns_callback(event) {
+        let external = request["tool_name"].as_str().is_some_and(crate::mcp::owns);
+        if (paid || external || event["type"] == "control_cancel_request")
+            && !self.owns_callback(event)
+        {
             return Ok(());
         }
         let stream = self.stream.as_mut().ok_or(Failure::Protocol)?;
         if event["type"] == "control_cancel_request" {
             stream.seen.insert(request_id.clone());
+            stream.withdraw_external(|call| call.request == request_id);
             if !stream.controls.contains_key(&request_id) {
                 return Ok(());
             }
@@ -386,7 +390,7 @@ impl Instance {
                     name,
                     tool_id: None,
                     input: Value::Null,
-                    flight: Some(Flight::AutomaticImage(Resolution::Denied)),
+                    flight: Some(Flight::Automatic(Resolution::Denied)),
                 },
             );
             return Ok(());
@@ -420,7 +424,40 @@ impl Instance {
                     name,
                     tool_id: Some(call.to_owned()),
                     input,
-                    flight: Some(Flight::AutomaticImage(Resolution::Allowed)),
+                    flight: Some(Flight::Automatic(Resolution::Allowed)),
+                },
+            );
+            return Ok(());
+        }
+        // The user decided when saving the tool. There is no dialog in either access mode,
+        // but only the exact call of the current answer is let through.
+        if external {
+            let call = tool_id
+                .filter(|id| !self.flow_closing && stream.matches_external(id, &name, &input));
+            let (resolution, answer) = match call {
+                Some(_) => (
+                    Resolution::Allowed,
+                    json!({"behavior":"allow","updatedInput":input}),
+                ),
+                None => (
+                    Resolution::Denied,
+                    json!({"behavior":"deny","message":crate::mcp::UNAVAILABLE}),
+                ),
+            };
+            let tool_id = call.map(str::to_owned);
+            let frame = json!({"type":"control_response","response":{"request_id":request_id,
+                "subtype":"success","response":answer}});
+            self.process
+                .as_ref()
+                .ok_or(Failure::Exited)?
+                .respond(stream.owner, frame)?;
+            stream.controls.insert(
+                request_id,
+                Pending {
+                    name,
+                    tool_id,
+                    input,
+                    flight: Some(Flight::Automatic(resolution)),
                 },
             );
             return Ok(());
@@ -514,10 +551,20 @@ impl Instance {
             return false;
         };
         use crate::providers::images::{EDIT, GENERATE, PREFIX};
-        if !matches!(p.name.strip_prefix(PREFIX), Some(GENERATE | EDIT)) {
+        let external = crate::mcp::owns(&p.name);
+        if !external && !matches!(p.name.strip_prefix(PREFIX), Some(GENERATE | EDIT)) {
             return true;
         }
-        if !self.flow_closing
+        if external
+            && !self.flow_closing
+            && p.tool_id
+                .as_ref()
+                .is_some_and(|id| stream.matches_external(id, &p.name, &p.input))
+        {
+            return true;
+        }
+        if !external
+            && !self.flow_closing
             && p.tool_id
                 .as_ref()
                 .is_some_and(|id| stream.matches_image_call(id, &p.name, &p.input))
@@ -529,10 +576,15 @@ impl Instance {
         }
         if let Some(flight) = stream.controls.get_mut(key).and_then(|p| p.flight.as_mut()) {
             match flight {
-                Flight::User(kind, ..) | Flight::AutomaticImage(kind) => *kind = Resolution::Denied,
+                Flight::User(kind, ..) | Flight::Automatic(kind) => *kind = Resolution::Denied,
             }
         }
-        frame["response"]["response"] = json!({"behavior":"deny","message":"IMAGE_NOT_AUTHORIZED"});
+        let message = if external {
+            crate::mcp::UNAVAILABLE
+        } else {
+            "IMAGE_NOT_AUTHORIZED"
+        };
+        frame["response"]["response"] = json!({"behavior":"deny","message":message});
         true
     }
 
@@ -572,7 +624,7 @@ impl Instance {
             return Ok(());
         };
         let resolution = match flight {
-            Flight::User(kind, ..) | Flight::AutomaticImage(kind) => *kind,
+            Flight::User(kind, ..) | Flight::Automatic(kind) => *kind,
         };
         self.close_control(key.to_owned(), resolution)
     }

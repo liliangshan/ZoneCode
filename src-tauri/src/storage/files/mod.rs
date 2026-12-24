@@ -22,6 +22,7 @@ use platform::Folder;
 #[cfg(windows)]
 use windows as platform;
 pub(crate) mod images;
+pub(crate) mod mcp;
 #[cfg(test)]
 mod tests;
 

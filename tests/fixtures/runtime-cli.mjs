@@ -90,6 +90,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (held?.text === 'scope:image-mcp' && message.type === 'control_response') {
     const rpc = message.response.response?.mcp_response;
     if (rpc) appendFileSync(join(profile, 'sdk-results.jsonl'), JSON.stringify({ id: rpc.id, denied: rpc.result?.isError === true }) + '\n');
+    else appendFileSync(join(profile, 'sdk-permissions.jsonl'), JSON.stringify({ id: message.response.request_id, behavior: message.response.response?.behavior }) + '\n');
     continue;
   }
   // Touch only a fixed test filename in a disposable directory explicitly opted in by the Rust test.

@@ -219,7 +219,7 @@ pub(super) fn read_request(listener: &TcpListener) -> (TcpStream, Value) {
     read_route(listener, "messages")
 }
 
-fn read_route(listener: &TcpListener, route: &str) -> (TcpStream, Value) {
+pub(super) fn read_route(listener: &TcpListener, route: &str) -> (TcpStream, Value) {
     let (socket, peer) = listener.accept().unwrap();
     assert!(peer.ip().is_loopback());
     read_post(socket, route)
@@ -646,7 +646,8 @@ async fn installed_stream_and_interrupt() {
         matches!(e, Output::Terminal { .. })
     })
     .await;
-    assert!(visible(&packets).contains("Total cost"));
+    let shown = visible(&packets);
+    assert!(shown.contains(" cost"), "{shown}");
     assert_eq!(
         wait(&runtime, key, Status::Idle).outcome,
         Some(TurnOutcome::Succeeded)

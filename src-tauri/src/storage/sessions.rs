@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 mod todo_file;
+mod tool_call;
+pub use tool_call::ToolCall;
 use uuid::Uuid;
 
 /// Encode the SHA-256 bytes as stable, lowercase hexadecimal without depending on a digest formatter.

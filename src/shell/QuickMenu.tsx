@@ -14,7 +14,7 @@ const entries: { key: Submenu | QuickAction; label: import('../i18n').Label; ico
 ];
 
 /** A single gear owns the menu, keyboard navigation and return focus for dialog launchers. */
-export function QuickMenu({ prefs, change, onAction }: PreferenceProps & { onAction: (action: QuickAction) => void }) {
+export function QuickMenu({ prefs, change, updates, onAction }: PreferenceProps & { updates?: boolean; onAction: (action: QuickAction) => void }) {
   const t = useText();
   const [open, setOpen] = useState(false);
   const [sub, setSub] = useState<Submenu | null>(null);
@@ -109,9 +109,10 @@ export function QuickMenu({ prefs, change, onAction }: PreferenceProps & { onAct
     if (!inside) setSub(null);
     buttons[next]?.focus();
   }
+  const gearLabel = updates ? `${t('设置')} · ${t('组件有新版本')}` : t('设置');
   return <div className="gear-anchor" ref={root} onKeyDown={navigate}>
-    <button ref={gear} className="icon-button" aria-label={t('设置')} title={t('设置')} aria-haspopup="menu" aria-expanded={open}
-      onClick={() => open ? close() : setOpen(true)}><Icon name="gear" /></button>
+    <button ref={gear} className="icon-button" aria-label={gearLabel} title={gearLabel} aria-haspopup="menu" aria-expanded={open}
+      onClick={() => open ? close() : setOpen(true)}><Icon name="gear" />{updates && <span className="update-dot" />}</button>
     {open && <div className="quick-menu" role="menu" aria-label={t('快捷菜单')} ref={menu} inert={stacked && !!sub}>
       {entries.map(({ key, icon, label }) => {
         const child = key === 'theme' || key === 'language';

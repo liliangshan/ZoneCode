@@ -85,8 +85,8 @@ async fn installed_default_tools() {
                 0 => ("Bash", json!({"command":DENIED})),
                 2 => ("Bash", json!({"command":ALLOWED})),
                 4 => ("Bash", json!({"command":direct})),
-                // The 2.1.345 CLI delegates file search to Bash; 2.1.141
-                // advertises Glob and Grep. These are scripted model choices,
+                // Newer CLIs delegate file search to Bash; 2.1.141
+                // advertised Glob and Grep. These are scripted model choices,
                 // not a fallback or tool-name substitution in production.
                 6 if names.contains(&"Glob") => ("Glob", json!({"pattern":"*.txt"})),
                 6 => (

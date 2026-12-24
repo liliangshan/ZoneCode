@@ -7,7 +7,7 @@ pub mod cloud;
 pub mod execution;
 pub mod files;
 pub mod images;
-pub mod mcp;
+pub mod mcp_services;
 pub mod notifications;
 pub mod onboarding;
 pub mod preview;
@@ -44,11 +44,14 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map_err(|error| *error)
         .and_then(Store::recover_open);
-    app.manage(onboarding::Guide::new(&owner));
+    app.manage(onboarding::Guide::new(
+        &owner,
+        app.path().resource_dir()?.join("playwright-core"),
+    ));
     app.manage(zonecode::remote::Office::new(
         cfg!(feature = "lifecycle-probe") || owner.is_err(),
     ));
-    app.manage(zonecode::tools::Mcp::default());
+    app.manage(zonecode::mcp::manage::Services::default());
     app.manage(providers::Checks::default());
     app.manage(releases::Pending::default());
     app.manage(Runtimes::default());
@@ -92,9 +95,20 @@ pub async fn credential_vault(
     retry: bool,
 ) -> Reply<&'static str> {
     let store = owner(&webview, &state)?.clone();
-    tauri::async_runtime::spawn_blocking(move || store.unlock_vault(retry))
-        .await
-        .map_err(|_| "LOCKED")
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = store.unlock_vault(retry);
+        if retry && status == "ready" {
+            // The tool settings of open projects have just become readable.
+            for project in store.list_projects().unwrap_or_default() {
+                app.state::<Runtimes>()
+                    .refresh_tools(&store, project.project_id);
+            }
+        }
+        status
+    })
+    .await
+    .map_err(|_| "LOCKED")
 }
 
 /// Allow only the app's main document, including the configured Vite origin in development.
@@ -312,6 +326,24 @@ pub async fn retry_runtime(
     .map_err(|_| unavailable)?
 }
 
+/// What one displayed tool call was asked and what it returned. Read when the user opens the row.
+#[tauri::command]
+pub async fn tool_detail(
+    webview: Webview,
+    state: State<'_, Owner>,
+    project_id: Uuid,
+    chat_area: Area,
+    call: String,
+) -> Reply<Option<storage::ToolCall>> {
+    let store = owner(&webview, &state)?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.session(project_id, chat_area)?.tool_call(&call)
+    })
+    .await
+    .map_err(|_| "无法读取工具详情。")?
+    .map_err(|_| "无法读取工具详情。")
+}
+
 /// Return an area-bound, display-only projection. There is no submission, CLI or report handle in IPC.
 #[tauri::command]
 pub async fn load_area(
@@ -349,6 +381,7 @@ pub async fn load_area(
     if let DisplayView::Open(open) = &mut view {
         let runtimes = webview.state::<Runtimes>();
         open.bind_editor(editor_id);
+        open.lost_calls = runtimes.lost_calls(store, project_id).len();
         open.queue.activity = runtimes.queue_activity(project_id, chat_area, &open.queue);
         runtimes.overlay_flow_delay(project_id, chat_area, &mut open.queue);
     }

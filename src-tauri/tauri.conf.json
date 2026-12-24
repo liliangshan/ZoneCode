@@ -35,7 +35,8 @@
     "resources": {
       "../LICENSE": "LICENSE.txt",
       "../THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
-      "../TEST_BUILD.txt": "TEST_BUILD.txt"
+      "../TEST_BUILD.txt": "TEST_BUILD.txt",
+      "../node_modules/playwright-core": "playwright-core"
     },
     "macOS": { "minimumSystemVersion": "12.0" }
   }

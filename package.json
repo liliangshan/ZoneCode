@@ -1,7 +1,7 @@
 {
   "name": "zonecode",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.18",
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=22.12.0" },
@@ -17,6 +17,7 @@
     "test:protocol": "npm run typecheck && node --experimental-strip-types --test tests/protocol.test.mjs && cargo test --manifest-path src-tauri/Cargo.toml --locked --offline --lib protocol -- --test-threads=1",
     "test:fixtures": "node --test tests/fixtures.test.mjs",
     "test:dual-cli": "node --test tests/dual-cli.test.mjs",
+    "test:mcp-cli": "node --test tests/mcp-cli.test.mjs",
     "test:remote-owner": "node tests/remote-owner/run.mjs",
     "test:office": "node tests/remote-owner/run.mjs --office",
     "test:reconnect": "node tests/remote-owner/run.mjs --reconnect",
@@ -43,6 +44,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
+    "playwright-core": "1.61.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

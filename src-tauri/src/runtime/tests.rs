@@ -5,6 +5,7 @@ pub(super) mod checkpoints;
 mod closing;
 mod controls;
 mod conversations;
+mod external_mcp;
 mod fifo;
 mod image_mcp;
 mod mcp;
@@ -51,20 +52,10 @@ fn setup() -> (tempfile::TempDir, Store, [Project; 2], Startup) {
     (tmp, store, projects, startup)
 }
 
-/// Use the same isolated toolchain for native smoke tests on either verified CLI.
-/// The optional updated fixture only supplies a binary, never the live profile.
+/// The verified toolchain shared by the opt-in tests against the pinned CLI.
 fn isolated_runtime(store: &Store) -> Runtimes {
     let runtime = Runtimes::default();
-    let program = environment::stage_fixture(store).unwrap().program.unwrap();
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let program = if let Some(binary) = std::env::var_os("ZONECODE_TEST_CLI_345") {
-        let mut updated = program;
-        updated.use_345_fixture(&binary);
-        updated
-    } else {
-        program
-    };
-    runtime.configure(Some(program));
+    runtime.configure(environment::stage_fixture(store).unwrap().program);
     runtime
 }
 
@@ -85,6 +76,8 @@ fn controlled(launcher: Launcher, seconds: u64) -> Runtimes {
         registry: Default::default(),
         launcher,
         timeout: Duration::from_secs(seconds),
+        external: false,
+        manager: Default::default(),
     }
 }
 

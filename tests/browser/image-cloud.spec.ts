@@ -19,7 +19,7 @@ async function open(page: Page, narrow = false, legacy = false) {
         if (cmd === 'load_preferences') return null;
         if (cmd === 'save_preferences') return true;
         if (cmd === 'list_providers') return [{ id: 'one', name: 'Model service', enabled: true, protocol: 'anthropic', models: ['local'] }];
-        if (cmd === 'runtime_versions') return { components: [null,null,null], updated: false };
+        if (cmd === 'runtime_versions') return { components: [null,null,null], coreVersion:'1.61.1',chromium:null,browser:null,updated:false };
         if (cmd !== 'cloud_settings') throw Error('unexpected command');
         const { action: a, revision } = args.request;
         fixture.ops.push(a.op);

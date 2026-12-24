@@ -264,7 +264,7 @@ fn installed_no_progress_budget() {
 #[test]
 #[ignore = "pinned private CLI and disposable loopback Messages endpoint only"]
 fn installed_three_step_projection() {
-    let (tmp, store, [p, _], _) = setup();
+    let (_tmp, store, [p, _], _) = setup();
     let key = (p.project_id, Area::Main);
     let path = "docs/test-three-steps.md";
     fs::create_dir_all(p.path.join("docs")).unwrap();
@@ -420,8 +420,7 @@ fn installed_three_step_projection() {
     runtime.shutdown();
     drop(runtime);
     drop(startup);
-    drop(store);
-    let store = Store::open(&tmp.path().join("data")).unwrap();
+    let store = store.restarted();
     let startup = store.recover_open().unwrap();
     let runtime = isolated_runtime(&store);
     runtime.open(&store, &startup, key.0);

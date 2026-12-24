@@ -78,10 +78,10 @@ func verify() throws {
     } else if checkSetup {
         config.environment = ["ZONECODE_PROBE_MISSING_CLI": "1", "PATH": "/usr/bin:/bin"]
     } else {
-        let keys = ["ZONECODE_TEST_CLI", "ZONECODE_TEST_NODE_ARCHIVE", "ZONECODE_TEST_NPM_ARCHIVE"]
+        let keys = ["ZONECODE_TEST_CLI", "ZONECODE_TEST_NODE_ARCHIVE", "ZONECODE_TEST_NPM_ARCHIVE", "ZONECODE_TEST_CHROMIUM"]
         let fixtures = ProcessInfo.processInfo.environment.filter { keys.contains($0.key) }
         guard fixtures.count == keys.count else {
-            throw NSError(domain: "Lifecycle", code: 3, userInfo: [NSLocalizedDescriptionKey: "Provide the three private release fixtures, or use --fresh / --missing-cli."])
+            throw NSError(domain: "Lifecycle", code: 3, userInfo: [NSLocalizedDescriptionKey: "Provide the four private release fixtures, or use --fresh / --missing-cli."])
         }
         config.environment = fixtures
     }

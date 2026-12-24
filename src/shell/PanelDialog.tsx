@@ -1,20 +1,21 @@
 import { useText } from '../i18n/context';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
-import { examples, targetKey, type Target, type Project } from './projects';
+import { examples, type Target, type Project } from './projects';
 import { RemoteOffice } from '../settings/RemoteOffice';
-import { McpPanel } from '../settings/McpPanel';
+import { McpPanel, type Guard } from '../settings/McpPanel';
+import type { Leave } from '../settings/McpEditor';
 import { isTauri } from '@tauri-apps/api/core';
 
 export type Panel = 'samples' | 'remote' | 'feedback' | 'mcp' | 'error';
 const titles = { samples: '打开项目', remote: '远程办公', feedback: '反馈', mcp: 'MCP 工具', error: '无法打开项目' } as const;
 
 /** Show identical connection information in settings and in the standalone remote or MCP panel. */
-export function ConnectionInfo({ kind, project, target, cancel }: { kind: 'remote' | 'mcp'; project?: Project; target?: Target | null; cancel: () => void }) {
+export function ConnectionInfo({ kind, project, target, cancel, guard }: { kind: 'remote' | 'mcp'; project?: Project; target?: Target | null; cancel: () => void; guard?: Guard }) {
   const t = useText();
   if (kind === 'mcp' && isTauri() && !project?.example) {
     if (!project || !target || project.id !== target.projectId || project.archived || project.closed || project.closing) return <p>{t('请先打开项目，再连接 MCP 工具。')}</p>;
-    return <McpPanel key={targetKey(target)} target={target} project={project.name} />;
+    return <McpPanel key={project.id} projectId={project.id} project={project.name} guard={guard} />;
   }
   return kind === 'remote' ? <RemoteOffice key={project?.id ?? 'none'} project={project} cancel={cancel} /> : <>
     <p className="small-status"><span className="dot" />{t('未连接工具')}</p>
@@ -31,6 +32,9 @@ export function PanelDialog({ panel, project, target, error, onClose, onSample }
   const ref = useRef<HTMLDialogElement>(null);
   const [copied, setCopied] = useState('');
   const feedback = useRef<HTMLTextAreaElement>(null);
+  const leave = useRef<Leave | null>(null);
+  /** An editor with unsaved text answers first, whichever way the dialog is dismissed. */
+  function close() { if (!leave.current || leave.current(onClose)) onClose(); }
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -44,11 +48,11 @@ export function PanelDialog({ panel, project, target, error, onClose, onSample }
     catch { field.select(); setCopied(t('无法自动复制，请手动复制已选中的内容。')); }
   }
   return <dialog ref={ref} aria-labelledby="panel-title" className="panel-dialog"
-    onCancel={event => { event.preventDefault(); onClose(); }}
-    onClick={event => { if (event.target === ref.current) onClose(); }}>
+    onCancel={event => { event.preventDefault(); close(); }}
+    onClick={event => { if (event.target === ref.current) close(); }}>
     <div className="dialog-content">
       <div className="dialog-top"><h2 id="panel-title">{t(titles[panel])}</h2>
-        <button className="icon-button" aria-label={t('关闭')} onClick={onClose}><Icon name="close" /></button>
+        <button className="icon-button" aria-label={t('关闭')} onClick={close}><Icon name="close" /></button>
       </div>
       {panel === 'samples' && <>
         <p>{t('浏览器预览使用示例项目。要选择本地文件夹，请在桌面端打开。')}</p>
@@ -56,7 +60,7 @@ export function PanelDialog({ panel, project, target, error, onClose, onSample }
           <Icon name="folder" /><span>{item.path}</span><Icon name="chevron" size={14} />
         </button>)}
       </>}
-      {(panel === 'remote' || panel === 'mcp') && <ConnectionInfo kind={panel} project={project} target={target} cancel={onClose} />}
+      {(panel === 'remote' || panel === 'mcp') && <ConnectionInfo kind={panel} project={project} target={target} cancel={onClose} guard={next => { leave.current = next; }} />}
       {panel === 'feedback' && <>
         <p>{t('写下遇到的问题和复现步骤，复制后可自行提交。请勿包含密钥或个人信息。')}</p>
         <textarea aria-label={t('反馈内容')} ref={feedback} rows={5} onChange={() => setCopied('')} />

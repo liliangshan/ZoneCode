@@ -1,16 +1,125 @@
-/* Reuse the settings form and action rows in the compact composer dialog. */
-.panel-dialog:has(.mcp-panel) { width: min(500px, calc(100vw - 32px)); --selected: var(--active); }
-.mcp-panel.provider-form { padding: 0; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
-.mcp-panel .dialog-row { width: 100%; gap: 10px; min-width: 0; }
-.mcp-panel .dialog-row > span { display: grid; min-width: 0; gap: 3px; }
-.mcp-panel :is(small, summary, .mcp-scope) { color: var(--muted); font-size: .925em; line-height: 1.55; }
-.mcp-panel .mcp-scope { display: flex; gap: 6px; align-items: center; min-width: 0; }
-.mcp-panel .mcp-scope > span { min-width: 0; }
-.mcp-panel .mcp-scope > strong { flex: none; }
+/* Reuse the settings rows and form in the compact composer dialog. Only the editor and project picker need wider layouts. */
+.panel-dialog:has(.mcp-panel) { width: min(500px, calc(100vw - 32px)); --selected: var(--active); --toggle: #1479ec; --card: var(--rail); overflow: auto; overscroll-behavior: contain; }
+:root[data-theme=dark] .panel-dialog:has(.mcp-panel) { --toggle: #208aff; }
+.panel-dialog:has(.mcp-editor) { width: max(80vw, min(740px, calc(100vw - 32px))); overflow: hidden; }
+/* Title and buttons stay in place. Only the fields between them scroll. */
+.panel-dialog[open]:has(.mcp-editor), .panel-dialog:has(.mcp-editor) :is(.dialog-content, .mcp-panel, .mcp-editor) { display: flex; flex-direction: column; min-height: 0; }
+.panel-dialog:has(.mcp-editor) :is(.dialog-content, .mcp-panel, .mcp-editor, .mcp-body) { flex: 0 1 auto; }
+.panel-dialog .mcp-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 8px; }
+.panel-dialog:has(.mcp-editor) :is(.dialog-top, .provider-heading, .mcp-footer) { flex: none; }
+.mcp-panel { display: grid; grid-template-columns: minmax(0,1fr); gap: 11px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
+.mcp-panel.mcp-panel p { margin: 0; color: var(--quiet); font-size: .94em; line-height: 1.6; }
+.mcp-panel .provider-heading { margin: 0; flex-wrap: nowrap; min-height: 30px; }
+.mcp-panel .provider-heading h3 { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 1.05em; font-weight: 550; }
+.mcp-panel .provider-heading .settings-actions { flex: none; max-width: 100%; }
+.mcp-panel .settings-actions button { gap: 6px; max-width: 100%; overflow-wrap: anywhere; }
+.mcp-scope { display: flex; gap: 6px; align-items: center; min-width: 0; margin-inline-end: auto; color: var(--quiet); }
+.mcp-scope svg { flex: none; }
+.mcp-panel .mcp-note { color: var(--muted); font-size: .925em; line-height: 1.6; }
+.mcp-panel output { font-size: .94em; }
+.mcp-list { border: 1px solid var(--rule); border-radius: 10px; }
+.mcp-row { display: flex; align-items: center; padding-inline-end: 14px; }
+.mcp-item + .mcp-item { border-top: 1px solid var(--rule); }
+.mcp-instances { list-style: none; margin: 0; padding: 0 14px 9px 12px; display: grid; gap: 6px; font-size: .925em; line-height: 1.5; color: var(--quiet); }
+.mcp-instances li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.mcp-instances .mcp-state { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.mcp-instances .mcp-question { flex-basis: 100%; color: var(--text); }
+.mcp-lost ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 30vh; overflow-y: auto; }
+.mcp-lost li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.mcp-lost li > span:first-child { flex: 1 1 150px; min-width: 0; display: grid; }
+.mcp-lost b { font-weight: 500; }
+.mcp-lost small { color: var(--muted); }
+.mcp-areas { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--quiet); font-size: .94em; }
+.mcp-areas label { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+.mcp-areas input { accent-color: var(--toggle, #1479ec); margin: 0; }
+.mcp-detail .dropdown .dropdown-trigger { min-height: 34px; background: var(--canvas); padding: 6px 9px; border-radius: 7px; }
+.mcp-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #2f9e62; }
+.mcp-dot[data-phase=busy], .mcp-dot[data-phase=starting] { background: var(--toggle, #1479ec); }
+.mcp-dot[data-phase=waiting] { background: var(--muted); }
+.mcp-panel .mcp-close { flex: none; min-height: 24px; padding: 1px 9px; border: 1px solid var(--rule); border-radius: 6px; color: var(--quiet); font-size: 1em; }
+.mcp-panel .mcp-close:hover:not(:disabled) { background: var(--active); color: var(--text); }
+.mcp-row .provider-row { flex: 1; min-width: 0; min-height: 52px; padding: 9px 12px; border-radius: 9px; }
+.mcp-row[data-disabled] .provider-label { color: var(--muted); }
+.mcp-row .provider-count { text-align: end; white-space: normal; max-width: 45%; }
+.mcp-panel .provider-empty { padding: 26px 16px; }
+.mcp-detail { display: grid; grid-template-columns: minmax(0,1fr); gap: 11px; }
+.mcp-panel .mcp-actions { justify-content: flex-start; }
+.mcp-panel .settings-actions .catalog-danger { color: #b5362a; border-color: currentColor; }
+:root[data-theme=dark] .mcp-panel .settings-actions .catalog-danger { color: #ff998c; }
+.mcp-panel.mcp-panel [role=alert] { color: #bf332e; font-size: .94em; line-height: 1.55; }
+:root[data-theme=dark] .mcp-panel.mcp-panel [role=alert] { color: #ff9790; }
+.mcp-trouble { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
+.mcp-question { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--rule); border-radius: 9px; }
+.mcp-question strong { font-weight: 500; line-height: 1.55; }
 .mcp-panel summary { cursor: pointer; }
 .mcp-panel pre { padding: 10px; border: 1px solid var(--rule); border-radius: 7px; background: var(--canvas); margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24vh; overflow-y: auto; font: .92em/1.55 ui-monospace, monospace; user-select: text; }
-.mcp-panel .settings-actions button { max-width: 100%; overflow-wrap: anywhere; }
-.mcp-panel .settings-actions { justify-content: flex-end; }
-.mcp-panel :is(input,textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.mcp-panel .mcp-service { min-width: 0; line-height: 1.55; font-size: .92em; overflow-wrap: anywhere; user-select: text; }
-.mcp-panel [role=alert] { font-size: .94em; }
+.mcp-tools { list-style: none; margin: 0; padding: 0; border: 1px solid var(--rule); border-radius: 10px; }
+.mcp-tools li { display: flex; align-items: flex-start; gap: 12px; padding: 10px 14px 10px 12px; }
+.mcp-tools li + li { border-top: 1px solid var(--rule); }
+.mcp-tools details { flex: 1; min-width: 0; line-height: 20px; }
+.mcp-tools details[open] > :not(summary) { margin-top: 6px; }
+.mcp-tools summary span { word-break: break-all; }
+.mcp-tools summary small { margin-inline-start: 8px; padding: 0 6px; border: 1px solid var(--rule); border-radius: 12px; color: var(--quiet); }
+.mcp-panel .mcp-common { flex: none; min-height: 20px; padding: 0 8px; border: 1px solid var(--rule); border-radius: 12px; color: var(--muted); font-size: .9em; }
+.mcp-panel .mcp-common[aria-pressed=true] { border-color: var(--toggle, #1479ec); color: var(--text); background: var(--active); }
+.mcp-panel .mcp-common:disabled { opacity: .5; }
+.mcp-panel .mcp-editor { padding: 0; gap: 11px; }
+.mcp-editor .dropdown { gap: 6px; width: 100%; }
+.mcp-editor .dropdown .dropdown-trigger { min-height: 34px; background: var(--canvas); padding: 6px 9px; border-radius: 7px; }
+.mcp-editor label { color: var(--quiet); font-size: .95em; }
+.mcp-editor :is(input,textarea) { color: var(--text); }
+.mcp-panel .mcp-editor textarea { font: .94em/1.55 ui-monospace, monospace; min-height: 120px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-editor :is(input,textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.mcp-editor :is(input,textarea)[aria-invalid] { border-color: #bf332e; }
+.mcp-editor :is(input,textarea):disabled { opacity: .72; }
+.mcp-editor small { color: var(--muted); }
+.mcp-panel .mcp-editor .settings-actions, .mcp-question .settings-actions { justify-content: flex-end; }
+.mcp-editor .settings-actions output { margin-inline-end: auto; }
+.mcp-body, .mcp-footer { display: grid; grid-template-columns: minmax(0,1fr); gap: 11px; align-content: start; }
+.mcp-footer { position: sticky; bottom: 0; z-index: 1; padding-top: 12px; border-top: 1px solid var(--rule); background: var(--surface); }
+.settings-content .mcp-footer { padding-bottom: 12px; background: var(--card); }
+.mcp-footer pre { max-height: 16vh; }
+.mcp-columns, .mcp-inputs { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; align-content: start; }
+.mcp-fields { min-width: 0; display: grid; gap: 8px; align-content: start; }
+.mcp-fields table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .9em; line-height: 1.5; text-align: start; }
+.mcp-fields :is(th,td) { padding: 6px 5px; border-block: 1px solid var(--rule); vertical-align: top; text-align: start; overflow-wrap: anywhere; }
+.mcp-fields th { color: var(--quiet); font-weight: 500; }
+.mcp-fields th:first-child { width: 31%; }
+.mcp-fields th:nth-child(3) { width: 16%; }
+.mcp-fields th:nth-child(4) { width: 23%; }
+.mcp-fields td:nth-child(2) { hyphens: auto; }
+.mcp-fields code { font: .95em ui-monospace, monospace; }
+.mcp-fields tr[aria-invalid] td { background: var(--active); color: #bf332e; }
+:root[data-theme=dark] .mcp-fields tr[aria-invalid] td { color: #ff9790; }
+@container (min-width: 560px) { .mcp-columns { grid-template-columns: minmax(0,1fr) minmax(0,1.1fr); gap: 16px; } }
+@container (min-width: 800px) { .mcp-fields th:nth-child(3) { width: 12%; } .mcp-fields th:nth-child(4) { width: 16%; } }
+
+/* The project picker shares the model list search, checkmarks and desktop dialog footer. */
+.panel-dialog:has(.mcp-import) { width: min(620px, calc(100vw - 32px)); overflow: hidden; }
+.panel-dialog[open]:has(.mcp-import), .panel-dialog:has(.mcp-import) :is(.dialog-content, .mcp-panel, .mcp-import) { display: flex; flex-direction: column; min-height: 0; }
+.panel-dialog:has(.mcp-import) :is(.dialog-top, .provider-heading, .mcp-footer) { flex: none; }
+.mcp-import { display: grid; min-width: 0; gap: 11px; grid-template-columns: minmax(0, 1fr); }
+.mcp-source-tabs { flex-wrap: nowrap; }
+.mcp-source-tabs button { flex: 1 1 0; min-height: 29px; padding-inline: 4px; font-size: .95em; }
+.mcp-source-tabs button[aria-selected=true] { background: var(--selected); color: var(--text); font-weight: 500; }
+.mcp-import [role=tabpanel] { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 11px; }
+.mcp-import .mcp-source-path { color: var(--text); }
+.mcp-import .model-filter input { flex: 1 1 100px; min-width: 0; padding: 5px; border: 0; border-radius: 4px; background: var(--canvas); color: var(--text); }
+.mcp-import .model-filter input:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.mcp-import .model-options { max-height: min(42vh, 410px); }
+.mcp-import .model-options button { min-height: 51px; gap: 10px; padding: 7px 9px; }
+.mcp-import .model-options b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-import .model-options button > span:last-child { flex: 1; }
+.mcp-import .model-options small { display: block; color: var(--quiet); line-height: 1.55; }
+.mcp-import .model-options button:disabled { opacity: .8; }
+.mcp-import [data-result=saved] :is(.model-check, .mcp-import-note) { color: var(--focus); }
+.mcp-import [data-result=failed] .mcp-import-note { color: var(--danger, var(--quiet)); }
+.mcp-import .mcp-footer .settings-actions { justify-content: flex-end; }
+@container (max-width: 340px) {
+  .mcp-source-tabs button { flex: 1 1 auto; padding-inline: 3px; }
+  .mcp-import .mcp-source-path { flex-basis: 100%; }
+  .mcp-panel .provider-heading:has([data-launch="project:import"]) { flex-wrap: wrap; }
+  .mcp-panel .provider-heading .settings-actions { flex-wrap: wrap; }
+  .mcp-panel .mcp-scope:has(+ .settings-actions) { flex-basis: 100%; }
+  .mcp-panel .provider-empty .settings-actions { max-width: 100%; justify-content: center; }
+}

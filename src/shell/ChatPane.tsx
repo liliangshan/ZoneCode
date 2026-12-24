@@ -139,6 +139,7 @@ export function ChatPane({ host, target, providers, dark, onRemote, onTools, onI
       handle.updateFonts(typography(controls.current.prefs));
       const draft = snapshot?.state === 'archived' ? undefined : host.drafts.get(key) ?? (snapshot ? savedDraft(snapshot) : undefined);
       if (draft) handle.restoreDraft(draft);
+      if (snapshot?.state === 'open' && snapshot.lostCalls) deliver.current?.({ type: 'mcp/lost', count: snapshot.lostCalls });
     }).catch(() => { if (live) setError('聊天组件加载失败。'); });
     return () => {
       live = false;
@@ -151,6 +152,15 @@ export function ChatPane({ host, target, providers, dark, onRemote, onTools, onI
       api.current = null; deliver.current = undefined;
     };
   }, [host, projectId, chatArea, mode, snapshot, scratch, attempt, previews]);
+  // The tool list knows the current number while it is open.
+  useLayoutEffect(() => {
+    const update = (event: Event) => {
+      const { detail } = event as CustomEvent<{ projectId: string; count: number }>;
+      if (detail.projectId === projectId) deliver.current?.({ type: 'mcp/lost', count: detail.count });
+    };
+    window.addEventListener('zonecode:mcp-lost', update);
+    return () => window.removeEventListener('zonecode:mcp-lost', update);
+  }, [projectId]);
   useLayoutEffect(() => { api.current?.updateLanguage(prefs.language, { title, emptyLabel }); }, [prefs.language, title, emptyLabel]);
   useLayoutEffect(() => { api.current?.updateTheme(dark ? 'dark' : 'light'); }, [dark]);
   useLayoutEffect(() => { api.current?.updateFonts(typography(controls.current.prefs)); }, [prefs.uiFont, prefs.chatFont, prefs.size]);

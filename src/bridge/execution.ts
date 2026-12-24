@@ -35,12 +35,14 @@ async function submitOnce(input: Record<string, unknown>) {
 type Delta = { type: 'text' | 'thinking'; segment: number; delta: string };
 type Event = Delta | { type: 'tool'; segment: number; id: string; name: string; input: unknown }
   | { type: 'toolResult'; segment: number; id: string; failed: boolean; content: unknown }
+  | { type: 'external'; segment: number; id: string; service: string; tool: string; readOnly: boolean; state: 'open' | 'waiting' | 'notRun' | 'unknown' }
   | { type: 'question'; requestId: string; questions: unknown[] }
   | { type: 'permission'; requestId: string; name: string; input: unknown }
   | { type: 'closed'; requestId: string; resolution: string }
   | { type: 'nativeTodos'; snapshot: NativeTodos }
   | { type: 'todoSkipped' }
   | { type: 'cloudFallback' }
+  | { type: 'toolsOmitted' }
   | { type: 'relayIssue'; code: string }
   | { type: 'request'; request: RequestView } | { type: 'finalParts'; segments: number[] }
   | ({ type: 'usage' } & ReplyUsage)
@@ -50,11 +52,47 @@ type Event = Delta | { type: 'tool'; segment: number; id: string; name: string; 
 type Activity = NonNullable<RuntimeState['activity']>;
 type Packet = { owner: Execution; sequence: number; modelRequestId?: string; activity?: Activity; event: Event };
 type Segment = { id: string; kind: string; boundary?: number; executionId?: string; modelRequestId?: string; final?: boolean; text?: string; thinking?: { text: string; complete: boolean };
-  tool?: { id: string; name: string; input: unknown; status: string; resultText?: string; isError?: boolean; imageTokens?: string[] } };
+  tool?: { id: string; name: string; input: unknown; status: string; resultText?: string; isError?: boolean; imageTokens?: string[];
+    external?: { service: string; tool: string; readOnly: boolean } } };
 const uncertain = '结果不明，请核对。未自动重发。';
 const outcomes = { succeeded: '任务已完成', failed: '任务失败', cancelled: '任务已取消', unknown: uncertain } as const;
 
 type Previews = ReturnType<typeof chatImages>;
+
+const searchTool = 'mcp__zonecodeMcp__find_tools';
+/** The model may have written the inner arguments as text. */
+function wrapped(input: unknown) {
+  if (!input || typeof input !== 'object' || !('tool_name' in input)) return input;
+  const inner = 'arguments' in input ? input.arguments : {};
+  if (typeof inner !== 'string') return inner;
+  try { return JSON.parse(inner) as unknown; } catch { return inner; }
+}
+
+type FoundCall = { name: string; input: unknown; content: unknown; failed: boolean };
+/** The same treatment as a live card, for a call read back from the private session files. */
+export function toolDetail({ name, input, content, failed }: FoundCall, status: string, previews: Previews) {
+  const tool = { id: '', name, input: name === 'mcp__zonecodeMcp__call_tool' ? wrapped(input) : input, status } as NonNullable<Segment['tool']>;
+  if (content != null) showExternal(tool, content, failed);
+  return { name, input: tool.input, resultText: tool.resultText, isError: !!tool.isError,
+    imageTokens: content != null && !failed ? readResult(content, previews.read, failed)?.images : undefined };
+}
+
+/** The CLI may report a stopped call as rejected. The host's verdict wins over that text. */
+function showExternal(tool: NonNullable<Segment['tool']>, content: unknown, failed: boolean) {
+  const text = typeof content === 'string' ? content : Array.isArray(content)
+    // The CLI adds the path of its own copy behind an image.
+    ? content.filter((part, n) => !(content[n - 1]?.type === 'image' && /^\[Image: source: .*\]$/.test(part?.text)))
+      .map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n').replace(/^\[Result of an external tool\. [^\n]*\]\n/, '') : ''; // A note for the model only.
+  if (tool.status === 'unknown') return;
+  if (tool.status === 'not_run') {
+    // Only the host's own refusals explain why.
+    if (/^(Not run\.|Tool unavailable\.)/.test(text)) { tool.resultText = text; tool.isError = true; }
+    return;
+  }
+  tool.status = failed ? 'failed' : 'success';
+  tool.isError = failed;
+  tool.resultText = text;
+}
 
 /** Only native error categories are displayed; never interpolate a provider body or a tool argument. */
 function relayText(code: string, outcome: 'failed' | 'unknown', language: Language) {
@@ -1039,19 +1077,39 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         case 'tool': {
           const prior = parts.get(e.segment);
           parts.set(e.segment, { ...scope, id: key, boundary: prior?.boundary ?? boundary, kind: 'tool',
-            tool: { id: e.id, name: e.name, status: 'running', input: turn ? undefined : e.input } });
+            tool: { id: e.id, name: e.name, status: 'running', input: turn ? undefined : e.input,
+              ...(prior?.tool?.id === e.id && prior.tool.external ? { external: prior.tool.external } : {}) } });
           break;
         }
         case 'toolResult': {
           const tool = parts.get(e.segment)?.tool;
           if (tool?.id !== e.id) return;
+          if (tool.external || tool.name === searchTool) {
+            showExternal(tool, e.content, e.failed);
+            // The same checked previews as for images that were read from the project.
+            // A workflow keeps neither arguments nor results.
+            if (turn) delete tool.resultText;
+            else if (tool.status === 'success') tool.imageTokens = readResult(e.content, previews.read, e.failed)?.images;
+            break;
+          }
           tool.status = e.failed ? 'failed' : 'success'; tool.isError = e.failed;
           const media = tool.name === 'Read' ? readResult(e.content, previews.read, e.failed) : undefined;
           if (media) tool.imageTokens = media.images;
           if (!turn) tool.resultText = media?.text ?? (typeof e.content === 'string' ? e.content : JSON.stringify(e.content));
           break;
         }
+        case 'external': {
+          const tool = parts.get(e.segment)?.tool;
+          if (tool?.id !== e.id) return;
+          tool.external = { service: e.service, tool: e.tool, readOnly: e.readOnly };
+          // Show the arguments of the real tool, not the call around them.
+          if (tool.name === 'mcp__zonecodeMcp__call_tool' && !turn) tool.input = wrapped(tool.input);
+          tool.status = { open: 'running', waiting: 'queued', unknown: 'unknown', notRun: 'not_run' }[e.state];
+          if (e.state === 'unknown') receive({ type: 'mcp/lost', add: 1 });
+          break;
+        }
         case 'cloudFallback': receive({ type: 'toast', level: 'warn', text: t('云端图片准备失败，已按设置改用 Base64。') }); return;
+        case 'toolsOmitted': receive({ type: 'toast', level: 'warn', text: t('已启用的 MCP 工具超出当前模型的上下文上限，本轮没有提供。请停用部分工具。') }); return;
         case 'relayIssue': relayCode = e.code; return;
         case 'usage': usage = usageSegment(e); break;
         case 'compacting': compacting = true; receive({ type: 'compaction/started' }); return;
@@ -1076,7 +1134,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
           if (!Object.hasOwn(outcomes, e.outcome)) { review(); return; }
           for (const part of parts.values()) {
             if (part.thinking) part.thinking.complete = true;
-            if (part.tool?.status === 'running') part.tool.status = 'pending';
+            if (part.tool?.status === 'running' || part.tool?.status === 'queued') part.tool.status = 'pending';
           }
           // A failed native publication emits no committed taskState. Keep
           // room for the verified checkpoint on the next read.

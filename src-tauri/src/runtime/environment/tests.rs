@@ -4,6 +4,25 @@ use crate::storage::{Area, ProjectAction};
 use std::fs;
 
 #[test]
+fn only_a_verified_recent_cli_supports_third_party_tools() {
+    assert!(!Program::default().supports_mcp());
+    for (version, supported) in [
+        ("2.1.141", false),
+        ("2.1.351", false),
+        ("2.1.352", true),
+        ("2.1.360", true),
+        ("2.2.0", true),
+        ("2.1.352-beta.1", false),
+        ("unknown", false),
+    ] {
+        let program = Program::default().with_cli(version);
+        assert_eq!(program.supports_mcp(), supported, "{version}");
+    }
+    let pinned = Package::current(Component::Cli).unwrap().version;
+    assert!(Program::default().with_cli(&pinned).supports_mcp());
+}
+
+#[test]
 fn normal_and_resumed_chats_use_cli_defaults_with_isolated_settings() {
     use crate::runtime::{Launch, launch};
     use crate::storage::Permission::{AcceptEdits, BypassPermissions};
@@ -16,6 +35,7 @@ fn normal_and_resumed_chats_use_cli_defaults_with_isolated_settings() {
         fs::create_dir(folder).unwrap();
     }
     let program = Program {
+        cli_version: None,
         cli: dir.join("cli"),
         node: dir.join("node"),
         npx: dir.join("npx"),
@@ -91,7 +111,6 @@ fn empty_private_directory_never_uses_global_tools_or_downloads() {
     let root = store.runtime_root();
     let plan = Inspection::discover(&store, &[]).unwrap();
     assert!(plan.program.is_none() && plan.tools.iter().all(|t| !t.installed && !t.ready));
-    assert!(tool_node(&store, &[], &[semver::VersionReq::STAR]).is_none());
     assert_eq!(
         plan.install_missing(&store, &[], Uuid::new_v4(), &|| false, &|_| {})
             .unwrap_err(),
@@ -188,9 +207,10 @@ fn private_toolchain_rechecks_all_three_and_reuses_valid_files() {
     let active = plan.program.unwrap();
     assert!(plan.tools.iter().all(|tool| tool.ready));
     assert!(Inspection::present(&store, &[]));
+    let outside = tmp.path().join("example");
     assert_eq!(
-        tool_node(&store, &[], &[semver::VersionReq::STAR]),
-        Some(active.node.clone())
+        active.node_tools(&outside),
+        Some((active.node.as_path(), active.npx.as_path()))
     );
     let command = active
         .command(tmp.path().join("example").as_path())
@@ -233,6 +253,15 @@ fn private_toolchain_rechecks_all_three_and_reuses_valid_files() {
         .unwrap()
         .replay(&root, &source)
         .unwrap();
+    assert_eq!(
+        Inspection::discover(&store, &[]).unwrap().program,
+        Some(active.clone())
+    );
+    // A selected set that is gone or damaged no longer blocks the verified files of this build.
+    store
+        .save_runtime_seal(None, Uuid::new_v4(), &[1; 32])
+        .unwrap();
+    assert!(Inspection::present(&store, &[]));
     assert_eq!(
         Inspection::discover(&store, &[]).unwrap().program,
         Some(active)

@@ -1,6 +1,7 @@
 //! Private setup is independent of project selection. Only reviewed tokens authorize downloads.
 use super::{Owner, Recovery, Reply, RuntimeState, authorize, owner, storage_message};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -10,7 +11,10 @@ use uuid::Uuid;
 use zonecode::{
     runtime::{
         Runtimes,
-        environment::{Inspection, Issue, Region, TransferProgress, UpdateProgress, update_tools},
+        environment::{
+            Browser, Inspection, Issue, Region, SetupPlan, SetupProgress, UpdateProgress,
+            available_updates, update_tools,
+        },
     },
     storage::{
         ProjectState, Store, WorkspaceDefaults,
@@ -20,17 +24,19 @@ use zonecode::{
 
 const SAVE: &str = "无法保存引导设置。请检查本机权限后重试。";
 const STALE: &str = "设置已变化，请重新检测。";
-const REQUIRED: &str = "请先完成 CLI、Node.js 和 npx 的下载与检测。";
+const REQUIRED: &str = "请先完成 CLI、Node.js、npx 和 Chromium 的下载与检测。";
 
 pub struct Guide {
+    core: PathBuf,
     choices: Mutex<Choices>,
+    testing_browser: Arc<AtomicBool>,
 }
 
 struct Choices {
     saved: Setup,
     // A legacy completion flag alone is never enough. This is recomputed on every cold start.
     ready: bool,
-    plan: Option<Inspection>,
+    plan: Option<SetupPlan>,
     transfer: Option<Download>,
     updating: bool,
 }
@@ -67,16 +73,26 @@ impl Choices {
         Ok(())
     }
 
-    fn reviewed(&self, token: Uuid) -> Reply<&Inspection> {
+    /// Setup discloses this check, so nothing goes online before setup finishes.
+    fn check_region(&self) -> Option<Region> {
+        (self.saved.finished && self.ready && !self.updating && self.transfer.is_none())
+            .then_some(self.saved.region)
+            .flatten()
+    }
+
+    fn reviewed(&self, token: Uuid) -> Reply<&SetupPlan> {
         if self.updating || self.transfer.is_some() {
             return Err(STALE);
         }
-        self.plan.as_ref().filter(|p| p.token == token).ok_or(STALE)
+        self.plan
+            .as_ref()
+            .filter(|p| p.runtime.token == token)
+            .ok_or(STALE)
     }
 
     fn can_start(&self, token: Uuid) -> Reply<()> {
         let plan = self.reviewed(token)?;
-        if plan.program.is_none() || !plan.tools.iter().all(|t| t.ready) {
+        if !plan.ready() {
             return Err(REQUIRED);
         }
         Ok(())
@@ -108,16 +124,18 @@ fn startup_setup(owner: &Owner, saved: zonecode::storage::Result<Option<Setup>>)
 }
 
 impl Guide {
-    pub(super) fn new(owner: &Owner) -> Self {
+    pub(super) fn new(owner: &Owner, core: PathBuf) -> Self {
         let saved = startup_setup(
             owner,
             owner.as_ref().map_err(|e| *e).and_then(Store::load_setup),
         );
-        Self::from_setup(saved)
+        Self::from_setup(saved, core)
     }
 
-    fn from_setup(saved: Setup) -> Self {
+    fn from_setup(saved: Setup, core: PathBuf) -> Self {
         Self {
+            core,
+            testing_browser: Arc::default(),
             choices: Mutex::new(Choices {
                 saved,
                 ready: false,
@@ -140,6 +158,11 @@ impl Guide {
         let (Ok(rows), Ok(roots)) = (store.list_projects(), store.workspace_roots()) else {
             return;
         };
+        if !Browser::inspect(store, &roots, Region::International, &self.core)
+            .is_ok_and(|b| b.ready)
+        {
+            return;
+        }
         if rows
             .iter()
             .any(|p| p.state == ProjectState::Open && p.closing.is_none())
@@ -200,6 +223,8 @@ impl Guide {
 
 fn message(error: Issue) -> &'static str {
     match error {
+        Issue::Core => "内置 Playwright Core 校验失败，请重新安装应用。",
+        Issue::Browser => "Chromium 启动检测失败，请检查系统兼容性后重试。",
         Issue::Download => "下载失败。请检查网络后重试，已选配置已保留。",
         Issue::Integrity => "文件校验失败，未安装。请重新下载。",
         Issue::Incompatible => "组件检测失败，请重新检测或下载。",
@@ -246,6 +271,8 @@ pub async fn workspace_defaults(
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeVersions {
     components: [Option<String>; 3],
+    core_version: &'static str,
+    chromium: Option<&'static str>,
     browser: Option<BrowserVersion>,
     updated: bool,
 }
@@ -255,7 +282,7 @@ struct BrowserVersion {
     version: String,
 }
 
-fn version_report(plan: &Inspection, updated: bool) -> RuntimeVersions {
+fn version_report(plan: &Inspection, chromium: Browser, updated: bool) -> RuntimeVersions {
     let browser = tauri::webview_version()
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -270,6 +297,8 @@ fn version_report(plan: &Inspection, updated: bool) -> RuntimeVersions {
             version,
         });
     RuntimeVersions {
+        core_version: Browser::CORE_VERSION,
+        chromium: chromium.ready.then_some(chromium.version),
         components: plan
             .tools
             .each_ref()
@@ -281,16 +310,64 @@ fn version_report(plan: &Inspection, updated: bool) -> RuntimeVersions {
 
 /// Offline, read-only. Unlike onboarding inspection this cannot alter a setup token or region.
 #[tauri::command]
-pub async fn runtime_versions(webview: Webview, state: State<'_, Owner>) -> Reply<RuntimeVersions> {
+pub async fn runtime_versions(
+    webview: Webview,
+    state: State<'_, Owner>,
+    guide: State<'_, Guide>,
+) -> Reply<RuntimeVersions> {
     let store = owner(&webview, &state)?;
     let worker = store.clone();
     let roots = store.workspace_roots().map_err(|_| STALE)?;
-    let plan = tauri::async_runtime::spawn_blocking(move || Inspection::discover(&worker, &roots))
+    let core = guide.core.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        SetupPlan::review(&worker, &roots, Region::International, &core)
+    })
+    .await
+    .map_err(|_| STALE)?
+    .map_err(message)?;
+    authorize(&webview)?;
+    Ok(version_report(&plan.runtime, plan.chromium, false))
+}
+
+/// One visible local browser check per window. Hold no setup or project locks while it runs.
+#[tauri::command]
+pub async fn test_chromium_window(
+    webview: Webview,
+    state: State<'_, Owner>,
+    guide: State<'_, Guide>,
+) -> Reply<()> {
+    let store = owner(&webview, &state)?.clone();
+    guide.require_ready()?;
+    let busy = guide.testing_browser.clone();
+    if busy.swap(true, Ordering::AcqRel) {
+        return Err(STALE);
+    }
+    let core = guide.core.clone();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || Browser::test_window(&store, &core)).await;
+    busy.store(false, Ordering::Release);
+    authorize(&webview)?;
+    result.map_err(|_| STALE)?.map_err(message)
+}
+
+/// Background version check, disclosed during setup. It never downloads or selects a tool set.
+/// Null means the check was not allowed to run; an entry is a newer compatible version.
+#[tauri::command]
+pub async fn check_environment_updates(
+    webview: Webview,
+    state: State<'_, Owner>,
+    guide: State<'_, Guide>,
+) -> Reply<Option<[Option<String>; 3]>> {
+    let store = owner(&webview, &state)?.clone();
+    let Some(region) = guide.choices.lock().map_err(|_| STALE)?.check_region() else {
+        return Ok(None);
+    };
+    let found = tauri::async_runtime::spawn_blocking(move || available_updates(&store, region))
         .await
         .map_err(|_| STALE)?
         .map_err(message)?;
     authorize(&webview)?;
-    Ok(version_report(&plan, false))
+    Ok(Some(found))
 }
 
 /// An explicit click authorizes a single check/install against the already selected region.
@@ -322,15 +399,21 @@ pub async fn update_environment(
         choices.updating = true;
         region
     };
+    let core = guide.core.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        update_tools(&worker, &roots, region, &|event| {
+        let chromium = Browser::inspect(&worker, &roots, region, &core)?;
+        if !chromium.ready {
+            return Err(Issue::Integrity);
+        }
+        let (plan, updated) = update_tools(&worker, &roots, region, &|event| {
             let _ = progress.send(event);
-        })
+        })?;
+        Ok((plan, updated, chromium))
     })
     .await;
     let mut choices = guide.choices.lock().map_err(|_| STALE)?;
     choices.updating = false;
-    let (plan, updated) = result.map_err(|_| STALE)?.map_err(|issue| match issue {
+    let (plan, updated, chromium) = result.map_err(|_| STALE)?.map_err(|issue| match issue {
         Issue::Download => "组件更新失败，请检查网络后重试。",
         Issue::Stale => "下载源的版本较旧，未降级。",
         _ => message(issue),
@@ -339,7 +422,7 @@ pub async fn update_environment(
     runtimes.configure(Some(program));
     drop(choices);
     authorize(&webview)?;
-    Ok(version_report(&plan, updated))
+    Ok(version_report(&plan, chromium, updated))
 }
 
 /// The renderer has no path, picker or URL parameter. Inspection is offline.
@@ -349,7 +432,7 @@ pub async fn inspect_environment(
     state: State<'_, Owner>,
     guide: State<'_, Guide>,
     region: Region,
-) -> Reply<Inspection> {
+) -> Reply<SetupPlan> {
     let store = owner(&webview, &state)?;
     let roots = store.workspace_roots().map_err(|_| STALE)?;
     let worker = store.clone();
@@ -368,11 +451,13 @@ pub async fn inspect_environment(
         }
         choices.saved.clone()
     };
-    let plan =
-        tauri::async_runtime::spawn_blocking(move || Inspection::review(&worker, &roots, region))
-            .await
-            .map_err(|_| STALE)?
-            .map_err(message)?;
+    let core = guide.core.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        SetupPlan::review(&worker, &roots, region, &core)
+    })
+    .await
+    .map_err(|_| STALE)?
+    .map_err(message)?;
     authorize(&webview)?;
     let mut choices = guide.choices.lock().map_err(|_| STALE)?;
     if choices.saved != saved
@@ -382,7 +467,7 @@ pub async fn inspect_environment(
     {
         return Err(STALE);
     }
-    if plan.program.is_none() {
+    if !plan.ready() {
         choices.ready = false;
     }
     choices.plan = Some(plan.clone());
@@ -398,8 +483,8 @@ pub async fn download_setup(
     token: Uuid,
     region: Region,
     attempt: Uuid,
-    progress: tauri::ipc::Channel<TransferProgress>,
-) -> Reply<Inspection> {
+    progress: tauri::ipc::Channel<SetupProgress>,
+) -> Reply<SetupPlan> {
     let store = owner(&webview, &state)?;
     let worker = store.clone();
     let roots = store.workspace_roots().map_err(|_| STALE)?;
@@ -407,7 +492,7 @@ pub async fn download_setup(
     let plan = {
         let mut choices = guide.choices.lock().map_err(|_| STALE)?;
         let plan = choices.reviewed(token)?.clone();
-        if plan.region != region || choices.saved.region != Some(region) || plan.program.is_some() {
+        if plan.runtime.region != region || choices.saved.region != Some(region) || plan.ready() {
             return Err(STALE);
         }
         choices.transfer = Some(Download {
@@ -416,10 +501,12 @@ pub async fn download_setup(
         });
         plan
     };
+    let core = guide.core.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         match plan.install_missing(
             &worker,
             &roots,
+            &core,
             token,
             &|| cancelled.load(Ordering::Acquire),
             &|event| {
@@ -466,17 +553,19 @@ pub async fn finish_setup(
     guide.choices.lock().map_err(|_| STALE)?.can_start(token)?;
     let roots = store.workspace_roots().map_err(|_| STALE)?;
     let worker = store.clone();
-    let checked =
-        tauri::async_runtime::spawn_blocking(move || Inspection::discover(&worker, &roots))
-            .await
-            .map_err(|_| STALE)?
-            .map_err(message)?;
+    let core = guide.core.clone();
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        SetupPlan::review(&worker, &roots, Region::International, &core)
+    })
+    .await
+    .map_err(|_| STALE)?
+    .map_err(message)?;
     authorize(&webview)?;
     let mut cache = recovery.write().map_err(|_| STALE)?;
     let startup = cache.as_mut().map_err(|_| STALE)?;
     let mut choices = guide.choices.lock().map_err(|_| STALE)?;
     choices.can_start(token)?;
-    let Some(program) = checked.program else {
+    let Some(program) = checked.runtime.program.filter(|_| checked.chromium.ready) else {
         choices.plan = None;
         choices.ready = false;
         return Err(STALE);
@@ -509,12 +598,18 @@ pub async fn finish_setup(
 mod tests {
     use super::*;
     use zonecode::storage::{Error, Protocol, ProviderInput};
+    fn core() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../node_modules/playwright-core")
+            .canonicalize()
+            .unwrap()
+    }
     #[test]
     fn first_launch_and_legacy_skip_require_private_tools() {
         let dir = tempfile::tempdir().unwrap();
         let owner = Store::open(&dir.path().join("data"));
         let store = owner.as_ref().unwrap();
-        let fresh = Guide::from_setup(startup_setup(&owner, Ok(None)));
+        let fresh = Guide::from_setup(startup_setup(&owner, Ok(None)), core());
         fresh.initialize(store, &Runtimes::default());
         assert!(!fresh.progress().finished && !fresh.progress().repair);
         let old = Setup {
@@ -524,7 +619,7 @@ mod tests {
         };
         let saved = startup_setup(&owner, Ok(Some(old)));
         assert!(saved.cli.is_none());
-        let guide = Guide::from_setup(saved);
+        let guide = Guide::from_setup(saved, core());
         let runtimes = Runtimes::default();
         guide.initialize(store, &runtimes);
         assert!(!guide.progress().finished && guide.progress().repair);
@@ -532,8 +627,8 @@ mod tests {
         assert!(!runtimes.configured() && !store.runtime_root().exists());
         assert!(serde_json::from_str::<Decision>("\"skip\"").is_err());
         assert!(serde_json::from_str::<Decision>("\"install\"").is_err());
-        let plan = Inspection::discover(store, &[]).unwrap();
-        let token = plan.token;
+        let plan = SetupPlan::review(store, &[], Region::International, &core()).unwrap();
+        let token = plan.runtime.token;
         let mut choices = guide.choices.lock().unwrap();
         choices.plan = Some(plan);
         assert_eq!(choices.can_start(token), Err(REQUIRED));
@@ -546,6 +641,30 @@ mod tests {
         assert!(!choices.cancel(Uuid::new_v4()));
         assert!(choices.cancel(attempt));
         assert_eq!(choices.can_start(token), Err(STALE));
+    }
+
+    #[test]
+    fn background_check_waits_for_disclosed_setup() {
+        let guide = Guide::from_setup(
+            Setup {
+                finished: true,
+                region: Some(Region::China),
+                ..Default::default()
+            },
+            core(),
+        );
+        let mut choices = guide.choices.lock().unwrap();
+        assert!(choices.check_region().is_none());
+        choices.ready = true;
+        assert_eq!(choices.check_region(), Some(Region::China));
+        choices.updating = true;
+        assert!(choices.check_region().is_none());
+        choices.updating = false;
+        choices.saved.finished = false;
+        assert!(choices.check_region().is_none());
+        choices.saved.finished = true;
+        choices.saved.region = None;
+        assert!(choices.check_region().is_none());
     }
 
     #[test]
@@ -569,7 +688,7 @@ mod tests {
                 models: vec!["sample".into()],
             })
             .unwrap();
-        let guide = Guide::from_setup(startup_setup(&owner, Ok(None)));
+        let guide = Guide::from_setup(startup_setup(&owner, Ok(None)), core());
         guide.initialize(store, &Runtimes::default());
         assert!(guide.progress().repair);
         let project = dir.path().join("site");
@@ -581,7 +700,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(startup_setup(&owner, Ok(Some(resumed.clone()))), resumed);
-        let guide = Guide::from_setup(startup_setup(&owner, Ok(None)));
+        let guide = Guide::from_setup(startup_setup(&owner, Ok(None)), core());
         let runtimes = Runtimes::default();
         guide.initialize(store, &runtimes);
         assert!(guide.progress().repair && !runtimes.configured());

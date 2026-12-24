@@ -16,7 +16,8 @@ export type TaskPhase = 'running' | 'betweenSteps' | 'paused' | 'review' | 'succ
 export type TaskDelta = {
   itemId: string; queueId: string; anchorId: string; phase: TaskPhase; viewRevision: number;
   elapsedMs?: number; truncated?: boolean; compaction?: boolean;
-  tools: { segment: number; modelRequestId?: string | null; name: string; callId: string; status: 'pending' | 'success' | 'failed'; boundary: number }[];
+  tools: { segment: number; modelRequestId?: string | null; name: string; callId: string; status: 'pending' | 'success' | 'failed' | 'notRun' | 'unknown'; boundary: number;
+    external?: { service: string; tool: string } }[];
 };
 export type RequestTrace = {
   task?: TaskDelta;
@@ -57,6 +58,7 @@ export type AreaView = Target & { messages: HistoryRow[] } & ({ state: 'archived
   queuePending?:boolean; reviewDecision?:ReviewDecision; reviewDecisions?:ReviewDecision[];
   state: 'open'; policy?: AreaPolicy | null; selection?: ModelChoices | null; imageModel?: ModelKey | null;
   nativeTodos?: import('../../packages/chat-protocol/index.ts').NativeTodos;
+  lostCalls?: number;
   imageTools?: import('./images').ImageView | null; imageContext?: number; draft: { text: string; attachments: Resource[] };
   queue: { queueId: string; version: number; paused: string | null; batch?: BatchView; activity?: RuntimeState['activity']; items: {
     itemId: string; executionId?: string; imageTaskId?: string; revision: number; sequence: number; state: 'waiting' | 'editing' | 'dispatching' | 'running' | 'failed' | 'cancelled' | 'unknown';

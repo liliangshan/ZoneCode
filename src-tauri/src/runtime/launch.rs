@@ -212,6 +212,9 @@ pub(super) fn command(plan: &Launch<'_>) -> Result<Command, Failure> {
         // Keep the per-request CLI attribution block out of the cacheable system prefix.
         .env("CLAUDE_CODE_ATTRIBUTION_HEADER", "0")
         .env("DISABLE_AUTOUPDATER", "1")
+        // Newer CLIs hide TodoWrite by default. The task list panel is built on it.
+        .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
+        .env("CLAUDE_CODE_ENABLE_TASKS", "0")
         // The area scheduler owns automatic compaction; CLI-initiated summaries have no bound route.
         .env("DISABLE_AUTO_COMPACT", "1")
         // The relay owns only the live parent execution. Detached agents cannot
@@ -249,7 +252,7 @@ pub(super) fn command(plan: &Launch<'_>) -> Result<Command, Failure> {
 
 /// Keep the group leader unreaped until the last group signal. No caller can
 /// take the Child, supply a PID, or try_wait away that ownership proof.
-pub(super) struct Launched {
+pub(crate) struct Launched {
     child: Child,
     #[cfg(windows)]
     job: job::Job,
@@ -258,10 +261,14 @@ pub(super) struct Launched {
 }
 
 pub(super) fn spawn(mut cmd: Command, cwd: &Path) -> Result<Launched, Failure> {
-    cmd.current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.current_dir(cwd).stderr(Stdio::null());
+    spawn_owned(cmd).map_err(|_| Failure::Spawn)
+}
+
+/// The CLI and local MCP services share this process tree ownership. The caller has
+/// already chosen the working directory and whether errors are discarded or read.
+pub(crate) fn spawn_owned(mut cmd: Command) -> io::Result<Launched> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::process::CommandExt;
@@ -270,9 +277,9 @@ pub(super) fn spawn(mut cmd: Command, cwd: &Path) -> Result<Launched, Failure> {
         cmd.process_group(0);
     }
     #[cfg(windows)]
-    let (child, job) = job::spawn(cmd).map_err(|_| Failure::Spawn)?;
+    let (child, job) = job::spawn(cmd)?;
     #[cfg(not(windows))]
-    let child = cmd.spawn().map_err(|_| Failure::Spawn)?;
+    let child = cmd.spawn()?;
     Ok(Launched {
         child,
         #[cfg(windows)]
@@ -283,11 +290,15 @@ pub(super) fn spawn(mut cmd: Command, cwd: &Path) -> Result<Launched, Failure> {
 }
 
 impl Launched {
-    pub(super) fn id(&self) -> u32 {
+    pub(crate) fn id(&self) -> u32 {
         self.child.id()
     }
 
-    pub(super) fn pipes(&mut self) -> Result<(ChildStdin, ChildStdout), Failure> {
+    pub(crate) fn stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.stderr.take()
+    }
+
+    pub(crate) fn pipes(&mut self) -> Result<(ChildStdin, ChildStdout), Failure> {
         Ok((
             self.child.stdin.take().ok_or(Failure::Spawn)?,
             self.child.stdout.take().ok_or(Failure::Spawn)?,
@@ -295,7 +306,7 @@ impl Launched {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn exited(&mut self) -> io::Result<bool> {
+    pub(crate) fn exited(&mut self) -> io::Result<bool> {
         if self.reaped {
             return Ok(true);
         }
@@ -315,8 +326,37 @@ impl Launched {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn exited(&mut self) -> io::Result<bool> {
+    pub(crate) fn exited(&mut self) -> io::Result<bool> {
         self.child.try_wait().map(|status| status.is_some())
+    }
+
+    /// True once the leader and every member of its group are gone. Nothing is signalled.
+    pub(crate) fn finished(&mut self) -> bool {
+        if !self.exited().unwrap_or(false) {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if !self.reaped && !self.signalled {
+            // The waitable leader reserves the group ID until reap().
+            return i32::try_from(self.id())
+                .is_ok_and(|group| vacant_group(group, Some(libc::EPERM)));
+        }
+        true
+    }
+
+    /// Ask the whole group to stop. Windows has no equivalent for a process without a
+    /// console, so its Job is closed by terminate() instead.
+    pub(crate) fn request_stop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if !self.signalled
+            && !self.reaped
+            && self.exited().is_ok()
+            && let Some(group) = i32::try_from(self.id()).ok().filter(|id| *id > 1)
+        {
+            // SAFETY: same ownership as terminate(): our own group, whose leader has not
+            // been reaped. The final group signal stays with terminate().
+            unsafe { libc::kill(-group, libc::SIGTERM) };
+        }
     }
 
     /// Stop every remaining holder of the private pipes before reaping. This
@@ -354,7 +394,7 @@ impl Launched {
         Ok(())
     }
 
-    pub(super) fn reap(&mut self, until: Instant) -> io::Result<()> {
+    pub(crate) fn reap(&mut self, until: Instant) -> io::Result<()> {
         self.terminate()?;
         if !self.reaped {
             wait_for_exit(&mut self.child, until)?;
@@ -405,6 +445,39 @@ fn wait_for_exit(child: &mut Child, until: Instant) -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(2));
     }
     Ok(())
+}
+
+/// Memory of every process in a group, counted like Activity Monitor does.
+#[cfg(target_os = "macos")]
+pub(crate) fn group_memory(group: u32) -> Option<u64> {
+    let mut members = [0 as libc::pid_t; 64];
+    // SAFETY: the kernel writes at most the given number of bytes to this buffer.
+    let count = unsafe {
+        libc::proc_listpgrppids(
+            group.try_into().ok()?,
+            members.as_mut_ptr().cast(),
+            size_of_val(&members) as i32,
+        )
+    };
+    let count = usize::try_from(count).ok()?.min(members.len());
+    let mut total = 0;
+    for pid in &members[..count] {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: the flavor matches the struct that the kernel fills in.
+        let failed =
+            unsafe { libc::proc_pid_rusage(*pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
+        if failed == 0 {
+            // SAFETY: every bit pattern of this plain struct is valid.
+            total += unsafe { info.assume_init() }.ri_phys_footprint;
+        }
+    }
+    (total > 0).then_some(total)
+}
+
+/// Not measured on other systems yet. The interface says so.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn group_memory(_: u32) -> Option<u64> {
+    None
 }
 
 #[cfg(windows)]

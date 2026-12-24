@@ -2,7 +2,7 @@ import { languages, translator, type Language, type Label } from '../i18n/index.
 import { protocol, VERSION, type Message } from '../../packages/chat-protocol/index.ts';
 import type { ChatDraft, ChatPort } from '../../packages/chat-ui/index.js';
 import { historyPort } from './taskHistory';
-import { executionBridge, historyRow, projectHistory, type EditLease } from './execution';
+import { executionBridge, historyRow, projectHistory, toolDetail, type EditLease } from './execution';
 import { submissionKey, type SendLedger } from './submissionEvidence';
 import { keptStep } from './taskProjection';
 import { keptSteps } from './reviewEvidence';
@@ -525,6 +525,21 @@ export function createLayoutHost(initial: Language, onDefault: (model: ModelKey,
           if (live) receive({ type: 'toast', level: 'error', text: translator(language)(storageError(reason, '模型不可用，请重新选择。')) });
         } finally { saving = false; refresh(); }
       }
+      /** The CLI writes its session file shortly after it reports a call or its result. */
+      async function showTool(message: Message) {
+        const status = String(message.status), settled = !['running', 'queued', 'pending'].includes(status);
+        const reply = (detail: ReturnType<typeof toolDetail> | null, failed = false) => {
+          if (live) receive({ type: 'tool/detail', requestId: message.requestId, detail, failed });
+        };
+        try {
+          for (let left = 4; ; left--) {
+            const found = await invoke<Parameters<typeof toolDetail>[0] | null>('tool_detail', { ...destination, call: message.call });
+            if (!live) return;
+            if (left && (!found || settled && found.content == null)) { await new Promise(done => setTimeout(done, 300)); continue; }
+            return reply(found && toolDetail(found, status, previews));
+          }
+        } catch { reply(null, true); }
+      }
       return {
         desktop: true, modelPicker, areaPolicy, historyMode: view.state === 'archived' ? 'archived' : isScratch(view) ? 'scratch' : 'saved',
         addFiles: cli?.addFiles,
@@ -532,6 +547,7 @@ export function createLayoutHost(initial: Language, onDefault: (model: ModelKey,
         /** Explicit composer and control messages can only reach this open area's native execution port. */
         postMessage(message) {
           if (live && ready && message.type.startsWith('taskHistory/')) { void tasks.post(message); return; }
+          if (live && ready && message.type === 'tool/detail') { void showTool(message); return; }
           if (live && ready && message.type === 'clipboard/write') {
             const result = (ok: boolean) => { if (live) receive({ type: 'clipboard/result', requestId: message.requestId, ok }); };
             if (!navigator.clipboard?.writeText || typeof message.text !== 'string') return result(false);

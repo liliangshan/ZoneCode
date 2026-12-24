@@ -1,5 +1,97 @@
 # Version notes
 
+## 0.1.18 — 2026-12-24 — unreleased internal test build
+
+- **MCP tools → Import** separates VS Code, Cursor and root `.mcp.json` into tabs. Search, Select results and Import only affect the active file. Switching tabs clears pending selections and search text; already imported names remain unavailable in other tabs.
+- No upgrade steps are needed.
+
+## 0.1.17 — 2026-12-24 — unreleased internal test build
+
+- **MCP tools → Import** scans the open project’s `.vscode/mcp.json`, `.cursor/mcp.json` and `.mcp.json` on demand. Filter and select multiple services. Each chosen service starts for a test and is saved encrypted and enabled only on success. No existing label or source file is overwritten.
+- No upgrade steps are needed. Only import trusted project configurations: selected programs run as the current user.
+
+## 0.1.16 — 2026-12-24 — unreleased internal test build
+
+- Playwright Core 1.61.1 ships with the app. Setup now requires its full Chromium build (Chrome for Testing 149.0.7827.55), capable of both visible and background browsing. It does not use system Chrome or install the separate Headless Shell.
+- **Settings → Local tools → Test browser window** opens a temporary, isolated window for five seconds.
+- Run **Download and install** in setup to provision the private browser. Its revision follows the app, independently of system WebView and CLI updates.
+
+## 0.1.15 — 2026-12-23 — unreleased internal test build
+
+- The output of an opened tool call is easier to read: JSON is indented in small fixed-width type, terminal output and files are shown as they are, and formatted text uses a smaller size.
+- No upgrade steps are needed.
+
+## 0.1.14 — 2026-12-23 — unreleased internal test build
+
+- Tool calls in a reply can be opened to show what was asked and what came back: MCP arguments and results, commands and their output, file changes, searches and returned images. This also works for earlier replies while the session record of the area exists.
+- The details are read from the private session files of the CLI when a row is opened. They are not copied into the chat history.
+- Calls of different MCP tools are no longer grouped under one “Tool” heading.
+- No upgrade steps are needed.
+
+## 0.1.13 — 2026-12-23 — unreleased internal test build
+
+- The dialog for adding or editing an MCP tool takes 80% of the window width. Its title, messages and buttons stay in place while the fields between them scroll.
+- No upgrade steps are needed.
+
+## 0.1.12 — 2026-12-23 — unreleased internal test build
+
+- Adding the SSH tool no longer damages the private npm folder. Before, the next start stopped at **文件校验失败** (verification failed).
+- If the private tools are damaged anyway, setup offers them for download again. Before, **重新检测** (check again) could only repeat the error.
+- No upgrade steps are needed.
+
+## 0.1.11 — 2026-12-23 — unreleased internal test build
+
+- MCP tools are **switched on in chat**. No start option is needed any more. Enabled tools run without an approval dialog, including those that change data, so test them with test databases and hosts.
+- Not checked yet: real services, paid models, sleep and wake in the packaged app, and Windows. No upgrade steps are needed.
+
+## 0.1.10 — 2026-12-23 — unreleased internal test build
+
+- MCP tool packages are now always downloaded from the npm registry, whichever source was chosen during setup, because mirrors can lack a package. The setup choice still applies to the CLI and Node.js. If npm cannot be reached, add `NPM_CONFIG_REGISTRY` to the `env` of the tool; the error message says so.
+- [The **MCP 工具** list](docs/verification/mcp.md) names calls that were sent without a result, also after a restart, and asks whether they took effect. The number is shown on the button in the chat.
+- A tool can be limited to the main or the parallel area, and copied to another open workspace after a test there.
+- Prepared for use in chat, still **switched off**: results are marked as external data for the model, cards show when a call waits for a free place and explain in the app language why a call was not run, workflow history keeps the service and tool names, and image copies of ended sessions are removed.
+- The project menu no longer closes itself right after opening with the keyboard.
+- No upgrade steps are needed. MCP tools stay off in chat until they have been checked with real services in the packaged app.
+
+## 0.1.9 — 2026-12-23 — unreleased internal test build
+
+- [Any number of MCP tools can be enabled](docs/verification/mcp.md). If they are too many for one request, tools marked **常用** (common) in the tool details are offered directly and the assistant searches for the others.
+- Prepared for use in chat, still **switched off**: PNG, JPEG and WebP results are passed on within fixed size limits, and workflows can use the tools. A workflow waits for the user if the result of a call is unknown.
+- Quitting during a call no longer lets the assistant continue with another model request.
+- No upgrade steps are needed. MCP tools stay off in chat until they have been checked with real services in the packaged app.
+
+## 0.1.8 — 2026-12-23 — unreleased internal test build
+
+- [MCP tools stay ready between calls](docs/verification/mcp.md): a service is started by its first call, reused by later calls of the same conversation and closed after 30 idle minutes. At most six local services run at once. Editing or switching off a tool, resetting the conversation, closing the project and quitting close it right away.
+- The **MCP 工具** list shows which services are running, in which area, for how long they have been idle and how much memory they use, and can close them. If a call is running, it asks first, because the result would be unknown. Memory is measured on macOS only.
+- Using MCP tools in chat is still **switched off**, so no service runs yet outside a test. No upgrade steps are needed.
+
+## 0.1.7 — 2026-12-23 — unreleased internal test build
+
+- [MCP tools in chat](docs/verification/mcp.md) are built and tested against simulated services, but **switched off**, so the app behaves as in 0.1.6 and no upgrade steps are needed. They stay off until they have been checked with real MySQL and SSH services in the packaged app.
+- With the internal switch on, the assistant can call the enabled tools of the workspace without an approval dialog. A card in the chat shows the service, tool, arguments, read-only declaration, state and result. A call that was sent but not answered is marked **待核对** (check needed), stays marked after a restart, and is never repeated automatically.
+
+## 0.1.6 — 2026-12-23 — unreleased internal test build
+
+- [MCP tools per workspace](docs/verification/mcp.md): the **MCP 工具** panel now adds, tests, edits, switches and removes tools for the current workspace. It has templates for SSH, MySQL, SQL Server and Redis with an explanation of every field, and accepts `npx`, `node` and HTTP configurations as JSON. Saving starts the tool once and stops it again; a failed test saves nothing. Passwords are stored encrypted on this computer. **Tools cannot be used in chat yet.**
+- The earlier panel for one temporary, read-only connection is removed. It kept no settings, so there is nothing to migrate.
+
+## 0.1.5 — 2026-12-23 — unreleased internal test build
+
+- [Groundwork for third-party MCP tools](docs/verification/mcp.md): starting local services with the private Node.js tools, connecting to remote ones, reading their tool lists, checking arguments and preparing results. Nothing uses it yet, so the app behaves as in 0.1.4 and no upgrade steps are needed. MCP tools are still not available in chat.
+
+## 0.1.4 — 2026-12-23 — unreleased internal test build
+
+- The bundled setup now installs Claude Code CLI 2.1.352 (previously 2.1.141). **Upgrade note:** if ZoneCode still uses the CLI from the original setup, it asks you to prepare the local environment again and downloads only the new CLI. The download is larger: about 157 MB from the mainland China mirror or 332 MB from the international source. Each file now has 10 minutes to finish instead of 5. Tools already updated through **Check for updates** stay selected.
+- [Newer CLI versions](docs/verification/mcp.md): messages with image attachments no longer fail, the assistant's to-do list appears again, and the first and later requests of a chat share the same cacheable prefix.
+- Tools with optional arguments keep them optional on Responses endpoints.
+- Groundwork for third-party MCP tools: argument validation and a CLI behaviour test suite. MCP tools are not available in chat yet.
+
+## 0.1.3 — 2026-12-22 — unreleased internal test build
+
+- [Tool update prompt](docs/verification/runtime-tools.md): ZoneCode now checks for new CLI, Node.js and npx versions shortly after startup and every 24 hours, using the download region chosen during setup. When compatible versions are available, a prompt appears at the bottom of the right panel. Later hides it for those versions. **Network note:** this background request is new. It retrieves public version information only and sends no account or project content. Setup and the Local tools page both state this.
+- **Local tools** has its own category in Settings instead of sitting at the end of General. It lists installed and available versions. Updates still start only when you click Check for updates.
+
 ## 0.1.2 — 2026-12-22 — unreleased internal test build
 
 - [Assistant identity](docs/verification/m3-4.md): when asked about its identity, model or app version, the assistant is instructed to name the running ZoneCode build separately from the configured model ID and CLI. The version comes from the app build, not the conversation history.

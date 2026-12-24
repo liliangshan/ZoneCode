@@ -7,20 +7,23 @@ import license from '../../LICENSE?raw';
 import { Icon } from '../shell/Icon';
 import { ConnectionInfo } from '../shell/PanelDialog';
 import type { Project, Target } from '../shell/projects';
+import type { Leave } from './McpEditor';
+import type { Guard } from './McpPanel';
 import { BackupSettings, Releases } from './Releases';
 import { Diagnostics } from './Diagnostics';
 import { CloudSettings } from './CloudSettings';
 import { RuntimeTools } from './RuntimeTools';
+import { useRuntimeUpdates } from './runtimeUpdates';
 import { modifier } from '../shell/systemControls';
 import { Providers } from './Providers';
 import { fonts, languages, sizes, themes, type PreferenceProps, type Preferences, type ProviderProps } from './preferences';
 
 const categories = [
-  ['general', '通用', 'general'], ['providers', '模型供应商', 'provider'], ['cloud', '图片云存储', 'cloud'], ['mcp', 'MCP 工具', 'tools'],
+  ['general', '通用', 'general'], ['runtime', '本地运行环境', 'download'], ['providers', '模型供应商', 'provider'], ['cloud', '图片云存储', 'cloud'], ['mcp', 'MCP 工具', 'tools'],
   ['remote', '远程办公', 'office'], ['browser', '浏览器', 'preview'], ['shortcuts', '快捷键', 'keyboard'],
   ['data', '数据与日志', 'archive'], ['about', '关于', 'info'],
 ] as const;
-type Category = typeof categories[number][0];
+export type Category = typeof categories[number][0];
 
 /** Keep descriptive text and the corresponding control together when the pane wraps. */
 function Row({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
@@ -116,7 +119,7 @@ function About() {
 }
 
 /** Present the category's currently available local information without implying system integration. */
-function OtherSettings({ section, project, target, cancel }: { section: Category; project?: Project; target?: Target | null; cancel: () => void }) {
+function OtherSettings({ section, project, target, cancel, guard }: { section: Category; project?: Project; target?: Target | null; cancel: () => void; guard: Guard }) {
   const t = useText();
   if (section === 'about') return <About />;
   if (section === 'shortcuts') return <>
@@ -131,19 +134,24 @@ function OtherSettings({ section, project, target, cancel }: { section: Category
     <p className="settings-note">{t('只在当前窗口生效。发送和停止仅作用于当前聊天区域。')}</p>
   </>;
   return <section className="settings-card settings-copy">
-    {(section === 'remote' || section === 'mcp') && <ConnectionInfo kind={section} project={project} target={target} cancel={cancel} />}
+    {(section === 'remote' || section === 'mcp') && <ConnectionInfo kind={section} project={project} target={target} cancel={cancel} guard={guard} />}
     {section === 'browser' && <p>{t('在隔离视图中打开项目内的静态 HTML。仅运行可信项目。')}</p>}
   </section>;
 }
 
 /** Keep one modal above the existing workspace. Closing restores the persistent opener, not a menu row. */
-export function SettingsDialog({ prefs, change, warning, providers, providerError, addProvider, imported, prepare, projects, project, target, onClose }: PreferenceProps & ProviderProps & {
-  projects: readonly Project[]; prepare?: () => void; project?: Project; target?: Target | null; onClose: () => void;
+export function SettingsDialog({ prefs, change, warning, providers, providerError, addProvider, imported, prepare, projects, project, target, initial, onClose }: PreferenceProps & ProviderProps & {
+  projects: readonly Project[]; prepare?: () => void; project?: Project; target?: Target | null; initial?: Category; onClose: () => void;
 }) {
   const t = useText();
-  const [section, setSection] = useState<Category>('general');
+  const { available } = useRuntimeUpdates();
+  const [section, setSection] = useState<Category>(initial ?? 'general');
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const leave = useRef<Leave | null>(null);
+  const hold = useRef<Guard>(next => { leave.current = next; }).current;
+  /** An editor with unsaved text answers before its page goes away. */
+  function ask(proceed: () => void) { if (!leave.current || leave.current(proceed)) proceed(); }
   useLayoutEffect(() => {
     const modal = dialog.current!;
     const opener = document.activeElement;
@@ -166,22 +174,22 @@ export function SettingsDialog({ prefs, change, warning, providers, providerErro
   }, [section, prefs.language]);
   const title = t(categories.find(([key]) => key === section)![1]);
   return <dialog className="settings-dialog" ref={dialog} aria-labelledby="settings-title"
-    onCancel={event => { event.preventDefault(); onClose(); }}
-    onClick={event => { if (event.target === dialog.current) onClose(); }}>
+    onCancel={event => { event.preventDefault(); ask(onClose); }}
+    onClick={event => { if (event.target === dialog.current) ask(onClose); }}>
     <div className="settings-layout">
       <div className="settings-rail">
         <h2 id="settings-title">{t('设置')}</h2>
-        <nav aria-label={t('设置分类')}>{categories.map(([key, label, icon]) =>
+        <nav aria-label={t('设置分类')}>{categories.filter(([key]) => key !== 'runtime' || prepare).map(([key, label, icon]) =>
           <button key={key} className="nav-button" data-category={key} aria-current={section === key ? 'page' : undefined}
-            onClick={e => { setSection(key); e.currentTarget.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }}>
+            onClick={e => { if (key !== section) ask(() => setSection(key)); e.currentTarget.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }}>
             <Icon name={icon} size={15} />{t(label)}
+            {key === 'runtime' && available && <span className="update-dot" role="img" aria-label={t('组件有新版本')} />}
           </button>)}</nav>
       </div>
-      <button className="icon-button settings-close" aria-label={t('关闭设置')} title={t('关闭设置')} onClick={onClose}><Icon name="close" size={16} /></button>
+      <button className="icon-button settings-close" aria-label={t('关闭设置')} title={t('关闭设置')} onClick={() => ask(onClose)}><Icon name="close" size={16} /></button>
       <div className="settings-content" ref={content} role="region" aria-label={title}>
-        {section === 'cloud' ? <CloudSettings providers={providers} /> : section === 'data' ? <><Diagnostics projects={projects} /><BackupSettings imported={imported} /></> : section === 'general' ? <General prefs={prefs} change={change} warning={warning} /> : section === 'providers' ?
-          <Providers providers={providers} providerError={providerError} imported={imported} addProvider={addProvider} /> : <><h3>{title}</h3><OtherSettings section={section} project={project} target={target} cancel={onClose} /></>}
-        {section === 'general' && prepare && <RuntimeTools prepare={prepare} />}
+        {section === 'runtime' && prepare ? <RuntimeTools prepare={prepare} /> : section === 'cloud' ? <CloudSettings providers={providers} /> : section === 'data' ? <><Diagnostics projects={projects} /><BackupSettings imported={imported} /></> : section === 'general' ? <General prefs={prefs} change={change} warning={warning} /> : section === 'providers' ?
+          <Providers providers={providers} providerError={providerError} imported={imported} addProvider={addProvider} /> : <><h3>{title}</h3><OtherSettings section={section} project={project} target={target} cancel={onClose} guard={hold} /></>}
       </div>
     </div>
   </dialog>;

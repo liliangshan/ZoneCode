@@ -208,7 +208,7 @@ impl Trace {
     pub(super) fn attribution(&self, message: &str, event: &Output) -> Option<Uuid> {
         match event {
             Output::Request { request } => Some(request.model_request_id),
-            Output::ToolResult { id, .. } => self.call(id),
+            Output::ToolResult { id, .. } | Output::External { id, .. } => self.call(id),
             Output::Tool { id, .. } => {
                 if message.is_empty() {
                     return self.call(id);

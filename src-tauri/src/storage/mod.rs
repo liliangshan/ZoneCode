@@ -33,7 +33,7 @@ pub use catalog::{
     RestorePlan, SamplingMode, WorkspaceDefaults,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-pub use sessions::{Area, Attachment, Context, Draft, Event, Queue, Session};
+pub use sessions::{Area, Attachment, Context, Draft, Event, Queue, Session, ToolCall};
 pub(crate) use sessions::{Publication, digest};
 use std::{
     fs::{self, File, OpenOptions},
@@ -311,6 +311,15 @@ impl Store {
         let path = self.root.join(name);
         if !exists(&self.root, true)? || !exists(&path, true)? {
             return Err(Error::UnsafePath);
+        }
+        Ok(path)
+    }
+
+    /// The npm cache and Node.js link shared by the third-party tools of all workspaces.
+    pub(crate) fn mcp_home(&self) -> Result<PathBuf> {
+        let path = self.root.join(".mcp");
+        if !exists(&path, true)? {
+            std::fs::create_dir(&path)?;
         }
         Ok(path)
     }

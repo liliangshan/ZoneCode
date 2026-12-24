@@ -243,6 +243,15 @@ impl Session {
     }
 }
 impl Store {
+    /// Restart on the same profile while keeping the synthetic OS key store.
+    #[cfg(test)]
+    pub(crate) fn restarted(self) -> Self {
+        let (root, backend) = (self.root.clone(), self.vault.backend.clone());
+        drop(self);
+        let mut store = Self::open(&root).unwrap();
+        store.vault = Arc::new(Vault::new(backend));
+        store
+    }
     fn bindings(&self) -> Result<Vec<Binding>> {
         let mut entries = Vec::new();
         for p in self.catalog()?.providers {
@@ -517,6 +526,22 @@ impl Store {
             *state = State::Recovery;
         }
         result
+    }
+    /// A key for workspace MCP files, derived from the master so no second OS entry or prompt
+    /// is needed. The vault ID tells files from another computer apart from damaged ones.
+    pub(crate) fn mcp_key(&self) -> Result<(Uuid, Zeroizing<[u8; 32]>)> {
+        use ring::hkdf::{HKDF_SHA256, Salt};
+        let state = lock(&self.vault.state)?;
+        let State::Ready(session) = &*state else {
+            return Err(Error::KeyStore);
+        };
+        let mut key = Zeroizing::new([0; 32]);
+        Salt::new(HKDF_SHA256, session.id.as_bytes())
+            .extract(&session.key)
+            .expand(&[b"zonecode/mcp/servers/v1"], HKDF_SHA256)
+            .and_then(|okm| okm.fill(&mut *key))
+            .map_err(|_| Error::KeyStore)?;
+        Ok((session.id, key))
     }
     /// The startup worker already unlocked this profile. Never prompt while inspecting
     /// tools, and never interpret a locked or damaged vault as a fresh install.

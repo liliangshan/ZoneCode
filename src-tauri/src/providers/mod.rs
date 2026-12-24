@@ -170,7 +170,9 @@ impl Target {
             body["tools"]=Value::Array(turn.tools.iter().map(|t|match self.protocol {
                 Protocol::Anthropic=>json!({"name":t.name,"description":t.description,"input_schema":t.schema}),
                 Protocol::OpenaiCompatible=>json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.schema}}),
-                Protocol::V1Response=>json!({"type":"function","name":t.name,"description":t.description,"parameters":t.schema}),
+                // Responses rewrites a schema without this field to strict mode when it can, which
+                // makes every optional argument required. Chat Completions defaults to non-strict.
+                Protocol::V1Response=>json!({"type":"function","name":t.name,"description":t.description,"parameters":t.schema,"strict":false}),
             }).collect());
         }
         Ok(body)

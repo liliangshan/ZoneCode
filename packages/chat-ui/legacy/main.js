@@ -648,6 +648,29 @@ window.startChat = function startChat(host, viewRoot, signal) {
             toolPages: ['页码','頁碼','Pages','ページ','페이지','Pages','Seiten'],
             toolTodoCount: ['待办：{n}','待辦：{n}','To-dos: {n}','タスク：{n}','할 일: {n}','Tâches : {n}','Aufgaben: {n}'],
             toolQuestionCount: ['问题：{n}','問題：{n}','Questions: {n}','質問：{n}','질문: {n}','Questions : {n}','Fragen: {n}'],
+            toolService: ['MCP 服务','MCP 服務','MCP service','MCP サービス','MCP 서비스','Service MCP','MCP-Dienst'],
+            toolFind: ['查找 MCP 工具','尋找 MCP 工具','Find MCP tools','MCP ツールを検索','MCP 도구 찾기','Rechercher des outils MCP','MCP-Werkzeuge suchen'],
+            toolRemote: ['工具','工具','Tool','ツール','도구','Outil','Werkzeug'],
+            toolReadOnly: ['只读','唯讀','Read-only','読み取り専用','읽기 전용','Lecture seule','Schreibgeschützt'],
+            toolReadOnlyYes: ['是（由服务声明）','是（由服務宣告）','Yes, declared by the service','はい（サービスの申告）','예(서비스 선언)','Oui, selon le service','Ja, laut Dienst'],
+            toolReadOnlyNo: ['未声明，可能修改数据','未宣告，可能修改資料','Not declared, may change data','申告なし（データを変更する可能性あり）','선언되지 않음, 데이터를 변경할 수 있음','Non déclarée, peut modifier des données','Nicht angegeben, kann Daten ändern'],
+            toolState: ['状态','狀態','Status','状態','상태','État','Status'],
+            toolNotRun: ['未执行','未執行','Not run','未実行','실행 안 됨','Non exécuté','Nicht ausgeführt'],
+            toolNotRunNote: ['请求没有发给服务。','請求沒有傳給服務。','The request was not sent to the service.','リクエストはサービスに送信されていません。','요청이 서비스로 전송되지 않았습니다.','La requête n’a pas été envoyée au service.','Die Anfrage wurde nicht an den Dienst gesendet.'],
+            toolDetailLoading: ['正在读取…','正在讀取…','Loading…','読み込み中…','읽는 중…','Chargement…','Wird geladen…'],
+            toolDetailNone: ['没有找到这次调用的详细记录，会话记录可能已被清理。','找不到這次呼叫的詳細記錄，會話記錄可能已被清理。','No details were found for this call. The session record may have been removed.','この呼び出しの詳細が見つかりません。セッション記録が削除された可能性があります。','이 호출의 상세 기록을 찾을 수 없습니다. 세션 기록이 삭제되었을 수 있습니다.','Aucun détail trouvé pour cet appel. L’historique de session a peut-être été supprimé.','Zu diesem Aufruf wurden keine Details gefunden. Das Sitzungsprotokoll wurde möglicherweise entfernt.'],
+            toolDetailFailed: ['无法读取详细记录，收起后再展开可重试。','無法讀取詳細記錄，收合後再展開可重試。','Could not read the details. Close and open this row to try again.','詳細を読み込めません。閉じてから開き直すと再試行します。','상세 기록을 읽을 수 없습니다. 접었다가 다시 펼치면 재시도합니다.','Impossible de lire les détails. Refermez puis rouvrez la ligne pour réessayer.','Details konnten nicht gelesen werden. Zeile schließen und erneut öffnen, um es zu wiederholen.'],
+            toolQueued: ['等待名额','等待名額','Queued','順番待ち','대기열','En file','In Warteschlange'],
+            toolQueuedNote: ['同时运行的服务已达上限，有空位后自动开始。','同時執行的服務已達上限，有空位後自動開始。','Too many services are running. The call starts as soon as a place is free.','実行中のサービスが上限に達しています。空きが出ると自動で開始します。','실행 중인 서비스가 한도에 도달했습니다. 자리가 나면 자동으로 시작합니다.','Trop de services sont actifs. L’appel démarre dès qu’une place se libère.','Zu viele Dienste laufen. Der Aufruf startet, sobald ein Platz frei ist.'],
+            toolWhyOff: ['没有执行：工具已停用，或这次调用与模型的请求不一致。','沒有執行：工具已停用，或這次呼叫與模型的請求不一致。','Not run: the tool is switched off, or the call did not match the model’s request.','未実行：ツールが無効か、呼び出しがモデルの要求と一致しません。','실행 안 됨: 도구가 꺼져 있거나 호출이 모델의 요청과 일치하지 않습니다.','Non exécuté : l’outil est désactivé ou l’appel ne correspond pas à la demande du modèle.','Nicht ausgeführt: Das Werkzeug ist aus oder der Aufruf passt nicht zur Anfrage des Modells.'],
+            toolWhyChanged: ['没有执行：服务更新了工具定义，下一条消息会使用新定义。','沒有執行：服務更新了工具定義，下一則訊息會使用新定義。','Not run: the service changed this tool. The next message uses the new definition.','未実行：サービスがツールの定義を変更しました。次のメッセージから新しい定義を使います。','실행 안 됨: 서비스가 도구 정의를 변경했습니다. 다음 메시지부터 새 정의를 사용합니다.','Non exécuté : le service a modifié cet outil. Le prochain message utilisera la nouvelle définition.','Nicht ausgeführt: Der Dienst hat das Werkzeug geändert. Ab der nächsten Nachricht gilt die neue Definition.'],
+            toolWhyArguments: ['没有执行：模型给出的参数不符合工具要求。','沒有執行：模型給出的參數不符合工具要求。','Not run: the model’s arguments do not match what the tool expects.','未実行：モデルの引数がツールの要件を満たしていません。','실행 안 됨: 모델이 보낸 인수가 도구의 요구 사항과 맞지 않습니다.','Non exécuté : les arguments du modèle ne conviennent pas à l’outil.','Nicht ausgeführt: Die Argumente des Modells passen nicht zum Werkzeug.'],
+            toolWhySearch: ['没有执行：模型需要先查找这个工具，再调用。','沒有執行：模型需要先尋找這個工具，再呼叫。','Not run: the model has to look up this tool before calling it.','未実行：モデルは先にこのツールを検索する必要があります。','실행 안 됨: 모델이 먼저 이 도구를 찾아야 합니다.','Non exécuté : le modèle doit d’abord rechercher cet outil.','Nicht ausgeführt: Das Modell muss dieses Werkzeug zuerst suchen.'],
+            toolWhyClosed: ['没有执行：你关闭了这个服务。','沒有執行：你關閉了這個服務。','Not run: you closed this service.','未実行：このサービスは閉じられました。','실행 안 됨: 이 서비스를 닫았습니다.','Non exécuté : vous avez fermé ce service.','Nicht ausgeführt: Du hast diesen Dienst geschlossen.'],
+            toolWhyLocked: ['没有执行：凭据库未解锁。','沒有執行：憑證庫未解鎖。','Not run: the credential vault is locked.','未実行：資格情報保管庫がロックされています。','실행 안 됨: 자격 증명 저장소가 잠겨 있습니다.','Non exécuté : le coffre d’identifiants est verrouillé.','Nicht ausgeführt: Der Zugangsdaten-Tresor ist gesperrt.'],
+            toolWhyStart: ['没有执行：服务没有启动，或无法连接。原因见下方。','沒有執行：服務沒有啟動，或無法連線。原因見下方。','Not run: the service did not start or could not be reached. See the reason below.','未実行：サービスを起動できないか、接続できません。理由は下に表示します。','실행 안 됨: 서비스가 시작되지 않았거나 연결할 수 없습니다. 이유는 아래에 있습니다.','Non exécuté : le service n’a pas démarré ou est injoignable. Voir la raison ci-dessous.','Nicht ausgeführt: Der Dienst startete nicht oder war nicht erreichbar. Grund siehe unten.'],
+            toolUnknown: ['待核对','待核對','Check needed','要確認','확인 필요','À vérifier','Zu prüfen'],
+            toolUnknownNote: ['请求已发出，但没有得到结果，可能已经生效。请先核对实际状态，再到「MCP 工具」里选择是否已生效。','請求已送出，但沒有得到結果，可能已經生效。請先核對實際狀態，再到「MCP 工具」裡選擇是否已生效。','The request was sent but no result arrived. It may have taken effect. Check the actual state, then say so under “MCP tools”.','リクエストは送信されましたが、結果を受け取れていません。すでに反映された可能性があります。実際の状態を確認し、「MCP ツール」で選択してください。','요청을 보냈지만 결과를 받지 못했습니다. 이미 적용되었을 수 있습니다. 실제 상태를 확인한 뒤 ‘MCP 도구’에서 선택하세요.','La requête a été envoyée, mais aucun résultat n’est arrivé. Elle a peut-être pris effet. Vérifiez l’état réel, puis indiquez-le sous « Outils MCP ».','Die Anfrage wurde gesendet, aber es kam kein Ergebnis. Sie kann bereits gewirkt haben. Prüfen Sie den tatsächlichen Stand und geben Sie ihn unter „MCP-Werkzeuge“ an.'],
             toolOnce: ['仅一次','僅一次','Once','1 回のみ','한 번만','Une seule fois','Einmal'],
         };
         for (const [index, language] of toolLanguages.entries()) {
@@ -4645,13 +4668,15 @@ window.startChat = function startChat(host, viewRoot, signal) {
         var tool = segment.tool || {};
         var name = tool.name || 'Tool';
         var status = tool.status || 'pending';
+        // Two more outcomes of a third-party call share the looks of existing ones.
+        var look = { unknown: 'permission_denied', not_run: 'pending', queued: 'pending' }[status] || status;
         var input = tool.input || tryParseJSON(tool.detail);
         var resultText = tool.resultText || '';
         var isError = !!tool.isError;
 
         var root = document.createElement('div');
         // 默认折叠：通过 is-collapsed class 控制
-        root.className = 'root_ZUQaOA tool-status-' + status + ' tool-name-' + sanitizeToolClassName(name) + ' is-collapsed';
+        root.className = 'root_ZUQaOA tool-status-' + look + ' tool-name-' + sanitizeToolClassName(name) + ' is-collapsed';
         if (segment.id) root.dataset.segmentId = segment.id;
         root.dataset.toolStatus = status;
         root.dataset.toolName = name;
@@ -4676,11 +4701,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
 
         var nameSpan = document.createElement('span');
         nameSpan.className = 'toolNameText_ZUQaOA';
-        nameSpan.textContent = buildToolSummaryText(name, input) || name;
+        nameSpan.textContent = tool.external ? tool.external.service + ' · ' + tool.external.tool : buildToolSummaryText(name, input) || name;
         summary.appendChild(nameSpan);
 
         var badge = document.createElement('span');
-        badge.className = 'toolStatusBadge_ZUQaOA toolStatusBadge-' + status;
+        badge.className = 'toolStatusBadge_ZUQaOA toolStatusBadge-' + look;
         badge.textContent = pickToolStatusLabel(status);
         summary.appendChild(badge);
 
@@ -4708,12 +4733,12 @@ window.startChat = function startChat(host, viewRoot, signal) {
         }
         root.appendChild(body);
         // Keep raster previews visible even when the tool's text/details are folded.
-        if (name === 'Read' && status === 'success' && !isError && tool.imageTokens?.length) {
+        if ((name === 'Read' || tool.external) && status === 'success' && !isError && tool.imageTokens?.length) {
             const gallery = document.createElement('div');
             gallery.className = 'chat-read-images';
             const filename = String(input?.file_path || input?.path || '').split(/[\\/]/).pop();
             for (const token of tool.imageTokens) {
-                appendChatPreview(gallery, token, filename || name);
+                appendChatPreview(gallery, token, tool.external?.tool || filename || name);
             }
             root.appendChild(gallery);
         }
@@ -4812,6 +4837,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
      * @returns {string} 摘要文案。
      */
     function buildToolSummaryText(name, input) {
+        if (name === 'mcp__zonecodeMcp__find_tools') return t('toolFind') + (input?.query ? ' · ' + truncateInline(String(input.query), 80) : '');
         if (!input || typeof input !== 'object') return name;
         try {
             switch (name) {
@@ -4899,6 +4925,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
      * @param {any} segment 原始 segment（用于回退展示）。
      */
     function renderToolBody(body, name, input, resultText, isError, tool, segment) {
+        if (tool.external) return renderExternalTool(body, input, resultText, isError, tool);
         switch (name) {
             case 'Bash':
                 return renderBashTool(body, input, resultText, isError);
@@ -5129,6 +5156,35 @@ window.startChat = function startChat(host, viewRoot, signal) {
         if (resultText) appendToolResult(body, resultText, isError);
     }
 
+    /** The host explains refusals to the model in English. Tell the user the same in their language. */
+    function notRunReason(text) {
+        const reasons = [
+            [/switched off or changed|^Tool unavailable/, 'toolWhyOff'], [/changed this tool since/, 'toolWhyChanged'],
+            [/arguments are not valid/, 'toolWhyArguments'], [/find_tools/, 'toolWhySearch'], [/user closed/, 'toolWhyClosed'],
+            [/vault is locked/, 'toolWhyLocked'], [/^Not run\. (?!The (call was cancelled|app is closing))/, 'toolWhyStart'],
+        ];
+        return reasons.find(([pattern]) => pattern.test(text || ''))?.[1] || 'toolNotRunNote';
+    }
+
+    /** Third-party calls run without a dialog, so the card carries what the dialog would have said. */
+    function renderExternalTool(body, input, resultText, isError, tool) {
+        var grid = makeToolGrid();
+        appendToolRow(grid, t('toolService'), tool.external.service);
+        appendToolRow(grid, t('toolRemote'), tool.external.tool);
+        // Sentences wrap. Only code and arguments may scroll sideways.
+        var sentence = function (label, value) {
+            appendToolRow(grid, t(label), t(value));
+            grid.lastElementChild.querySelector('pre').className = 'tool-sentence';
+        };
+        // The history keeps the names only.
+        if (tool.external.readOnly !== undefined) sentence('toolReadOnly', tool.external.readOnly ? 'toolReadOnlyYes' : 'toolReadOnlyNo');
+        if (input) appendToolRow(grid, 'input', JSON.stringify(input, null, 2));
+        var note = { unknown: 'toolUnknownNote', not_run: notRunReason(resultText), queued: 'toolQueuedNote' }[tool.status];
+        if (note) sentence('toolState', note);
+        body.appendChild(grid);
+        if (resultText) appendToolResult(body, resultText, isError);
+    }
+
     /**
      * 创建一个工具主体的 grid 容器。
      *
@@ -5258,8 +5314,37 @@ window.startChat = function startChat(host, viewRoot, signal) {
         label.className = 'toolResultLabel_ZUQaOA';
         label.textContent = host.desktop ? t(isError ? 'toolError' : 'usageOutput') : (isError ? 'Error' : 'Output');
         wrap.appendChild(label);
-        appendToolResultContent(wrap, resultText, isError);
+        const data = body.matches('.task-tool__body') && readableOutput(body, resultText, isError);
+        if (data) {
+            const pre = taskElement('pre','toolResultPre_ZUQaOA',truncateLongText(data));
+            wrap.append(pre);
+        } else appendToolResultContent(wrap, resultText, isError);
         body.appendChild(wrap);
+    }
+
+    /** Data, files and terminal output are not Markdown. */
+    function readableOutput(body, text, isError) {
+        if (/^\s*[[{]/.test(text)) {
+            try { JSON.parse(text); return indentJson(text); } catch { /* Not JSON after all. */ }
+        }
+        return !isError && body.dataset.plain ? text : '';
+    }
+
+    /** Only spaces and line breaks change: a long ID would lose digits as a JavaScript number. Strings
+     * break where their text does, such as in a statement that creates a table. For display only. */
+    function indentJson(text) {
+        let depth = 0, out = '';
+        const line = extra => '\n' + '  '.repeat(depth + (extra || 0));
+        const tokens = text.match(/"(?:[^"\\]|\\.)*"|[[{]\s*[\]}]|[[\]{}:,]|[^\s[\]{}:,"]+/g) || [];
+        for (const token of tokens) {
+            if (token[0] === '"') out += token.replace(/\\(.)/g, (all, next) => next === 'n' ? line(1) : all);
+            else if (token === '{' || token === '[') { depth++; out += token + line(); }
+            else if (token === '}' || token === ']') { depth--; out += line() + token; }
+            else if (token === ',') out += token + line();
+            else if (token === ':') out += ': ';
+            else out += token.replace(/\s+/g, '');
+        }
+        return out;
     }
 
     /**
@@ -5407,6 +5492,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
             case 'success': return '✓';
             case 'failed': return '✗';
             case 'permission_denied': return '🔒';
+            case 'unknown': return '?';
             case 'pending':
             default: return '○';
         }
@@ -5424,6 +5510,9 @@ window.startChat = function startChat(host, viewRoot, signal) {
             case 'success': return t('toolSuccess');
             case 'failed': return t('toolFailed');
             case 'permission_denied': return t('toolPermissionDenied');
+            case 'unknown': return t('toolUnknown');
+            case 'not_run': return t('toolNotRun');
+            case 'queued': return t('toolQueued');
             case 'pending':
             default: return t('toolPending');
         }
@@ -5886,18 +5975,64 @@ window.startChat = function startChat(host, viewRoot, signal) {
         const duration = (seconds >= 60 ? Math.floor(seconds / 60)+' '+w[8]+' ' : '')+seconds%60+' '+w[9];
         return title + (currentLanguage.startsWith('zh') ? '，' : ' · ') + w[7]+' '+duration;
     }
+    const toolReplies = new Map();
+    /** One line per call. Opening it asks the host for the arguments and the result of this call only. */
     function renderToolSummary(part) {
-        const tool = part.tool;
-        const line = taskElement('div','task-tool-line');
+        const tool = part.tool, root = taskElement('div','task-tool');
+        const line = taskElement(tool.call ? 'button' : 'div','task-tool-line');
         line.dataset.toolStatus = tool.status;
         line.dataset.toolName = tool.name;
         const icon = taskElement('span','toolKindIcon_ZUQaOA');
         icon.append(createChatToolIcon(tool.name));
-        const name = tool.name === 'Workflow' ? taskWords()[15] : ['Agent','Task'].includes(tool.name) ? t('subagentsLabel') : tool.name;
-        line.append(icon,taskElement('span','toolNameText_ZUQaOA',name),
-            taskElement('span','toolStatusBadge_ZUQaOA toolStatusBadge-'+tool.status,pickToolStatusLabel(tool.status)));
-        return line;
+        const look = { unknown: 'permission_denied', not_run: 'pending', queued: 'pending' }[tool.status] || tool.status;
+        const name = externalName(tool) || (tool.name === 'Workflow' ? taskWords()[15] : ['Agent','Task'].includes(tool.name) ? t('subagentsLabel') : tool.name);
+        const label = taskElement('span','toolNameText_ZUQaOA',name);
+        line.append(icon,label,taskElement('span','toolStatusBadge_ZUQaOA toolStatusBadge-'+look,pickToolStatusLabel(tool.status)));
+        root.append(line);
+        if (!tool.call) return root;
+        const arrow = taskElement('span','thinking-disclosure__chevron','›');
+        arrow.setAttribute('aria-hidden','true');
+        line.prepend(arrow);
+        line.type = 'button';
+        line.dataset.taskKey = part.id;
+        const body = taskElement('div','task-tool__body'), key = 'tool:' + part.id;
+        body.id = 'tool-' + crypto.randomUUID();
+        line.setAttribute('aria-controls', body.id);
+        root.append(body);
+        let asked = false;
+        function load() {
+            asked = true;
+            const requestId = crypto.randomUUID();
+            body.replaceChildren(taskElement('div','task-process-note',t('toolDetailLoading')));
+            toolReplies.set(requestId, ({ detail, failed }) => {
+                body.replaceChildren();
+                if (!detail) {
+                    asked = false; // Opening it again asks again.
+                    body.append(taskElement('div','task-process-note',t(failed ? 'toolDetailFailed' : 'toolDetailNone')));
+                    return;
+                }
+                const { input, resultText, isError, imageTokens } = detail;
+                if (!tool.external && !['Workflow','Agent','Task'].includes(tool.name)) label.textContent = buildToolSummaryText(detail.name,input) || name;
+                if (['Bash','Read','Grep','Glob','Edit','Write','NotebookEdit'].includes(detail.name)) body.dataset.plain = 'true';
+                renderToolBody(body, detail.name, input, resultText || '', isError, { ...tool, resultText }, part);
+                if (imageTokens?.length) {
+                    const gallery = taskElement('div','chat-read-images');
+                    for (const token of imageTokens) appendChatPreview(gallery, token, tool.external?.tool || detail.name);
+                    body.append(gallery);
+                }
+            });
+            post({ type: 'tool/detail', requestId, call: tool.call, status: tool.status });
+        }
+        function reveal(open) {
+            line.setAttribute('aria-expanded', String(open));
+            body.hidden = !open;
+            if (open && !asked) load();
+        }
+        line.onclick = () => { rememberTask(key, body.hidden); reveal(body.hidden); };
+        reveal(taskChoices.get(key) === true);
+        return root;
     }
+    function externalName(tool) { return tool.external ? tool.external.service + ' · ' + tool.external.tool : ''; }
     // Reuse existing Markdown and image nodes. Selection-safe patches never
     // recreate a preview merely because a later token or receipt arrived.
     function renderTaskView(item, content, message) {
@@ -5970,13 +6105,13 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     while (i < process.length) {
                         const next = process[i];
                         if (next.executionId !== first.executionId || next.modelRequestId !== first.modelRequestId ||
-                            next.boundary !== first.boundary || next.tool?.name !== first.tool.name) break;
+                            next.boundary !== first.boundary || next.tool?.name !== first.tool.name || externalName(next.tool) !== externalName(first.tool)) break;
                         group.push(next); i++;
                     }
                 }
                 if (group.length === 1) { append(section.panel,first); continue; }
                 const failures = group.filter(p => p.tool.status === 'failed').length;
-                const label = (first.tool.name === 'Bash' ? w[10] : first.tool.name+' · '+w[16]).replace('{n}',group.length)
+                const label = (first.tool.name === 'Bash' ? w[10] : (externalName(first.tool) || first.tool.name)+' · '+w[16]).replace('{n}',group.length)
                     + (failures ? ' · '+w[11].replace('{n}',failures) : '');
                 const nested = disclosure(key+':'+first.modelRequestId+':'+first.id,'task-tools',label,false);
                 nested.button.dataset.taskKey = first.id;
@@ -6154,7 +6289,10 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     tool.detail || '',
                     tool.resultText || '',
                     tool.imageTokens || null,
-                    !!tool.isError
+                    !!tool.isError,
+                    // A call can run for minutes; its arguments must not wait for the result.
+                    tool.external ? [tool.external, tool.input] : null,
+                    tool.call || ''
                 ]);
             }
             // File permissions and image tokens can change independently of the visible label.
@@ -6866,6 +7004,19 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 currentCliDetail = message.detail || '';
                 updateCliStatusText();
                 break;
+            case 'tool/detail': {
+                const show = toolReplies.get(message.requestId);
+                toolReplies.delete(message.requestId);
+                show?.(message);
+                break;
+            }
+            case 'mcp/lost': {
+                // Calls the user still has to look into. The tool list behind this button names them.
+                const lost = message.add ? Number(mcpEl.dataset.lost || 0) + message.add : message.count;
+                if (lost > 0) { mcpEl.dataset.lost = String(lost); mcpEl.setAttribute('aria-description', t('toolUnknown') + ' ' + lost); }
+                else { delete mcpEl.dataset.lost; mcpEl.removeAttribute('aria-description'); }
+                break;
+            }
             case 'toast':
                 showToast(message.level || 'info', message.text || '');
                 break;

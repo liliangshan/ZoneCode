@@ -67,9 +67,11 @@ function taskPart(p: Fields) {
   }
   const t = p.tool;
   if (p.kind !== 'tool' || !fieldsOnly(p, common+' tool boundary delivery') || !object(t) ||
-      !fieldsOnly(t,'id name status summaryOnly isError imageTokens') || t.summaryOnly !== true ||
+      !fieldsOnly(t,'id name status summaryOnly isError imageTokens external call') || t.summaryOnly !== true ||
       !matches('Read|Write|Edit|Bash|Grep|Glob|WebSearch|WebFetch|TodoWrite|NotebookEdit|AskUserQuestion|Agent|Task|Workflow|Tool',t.name) ||
-      !matches('pending|running|success|failed',t.status) || (t.id !== undefined && !id(t.id)) ||
+      !matches('pending|running|success|failed|queued|not_run|unknown',t.status) || (t.id !== undefined && !id(t.id)) ||
+      (t.call !== undefined && !id(t.call)) ||
+      (t.external !== undefined && !(object(t.external) && fieldsOnly(t.external,'service tool') && id(t.external.service) && id(t.external.tool))) ||
       (t.isError !== undefined && t.isError !== (t.status === 'failed')) || (p.boundary !== undefined && !uint(p.boundary))) return false;
   if (p.delivery !== true) return (p.delivery === undefined || p.delivery === false) && t.imageTokens === undefined;
   return t.name === 'Read' && t.status === 'success' && Array.isArray(t.imageTokens) && t.imageTokens.length > 0 &&

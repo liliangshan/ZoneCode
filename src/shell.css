@@ -62,6 +62,10 @@ svg { flex: none; }
 .sidebar-brand { display: inline-flex; align-items: center; gap: 5px; }
 .sidebar-foot { height: 56px; flex: none; border-top: 1px solid var(--rule); padding: 0 9px; }
 .sidebar-foot .nav-button { flex: 1; }
+.gear-anchor > button { position: relative; }
+.update-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--focus); }
+.gear-anchor .update-dot { position: absolute; top: 5px; right: 5px; }
+.settings-rail .update-dot { margin-left: auto; }
 .project-tools { padding: 3px 8px 0; flex: none; }
 .project-tools .search { margin: 0 4px 9px; border: 1px solid var(--rule); color: var(--muted); }
 .project-tools .search input { height: 100%; color: var(--text); }
@@ -172,6 +176,16 @@ svg { flex: none; }
 .dialog-row span { flex: 1; overflow-wrap: anywhere; }
 .drawer-shade { position: fixed; inset: 0; background: var(--shade); border-radius: 0; z-index: 2; }
 .drawer-shade:hover:not(:disabled) { background: var(--shade); }
+/* Matches the sidebar foot. Sticky keeps it in view while the tools above it scroll. */
+.inspector:has(> .runtime-notice) { display: flex; flex-direction: column; padding-bottom: 0; }
+.inspector:has(> .runtime-notice) > * { flex-shrink: 0; }
+.runtime-notice { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 4px; min-height: 56px; margin-top: auto; padding: 6px 0; border-top: 1px solid var(--rule); background: var(--canvas); font-size: 12px; }
+.runtime-notice button { min-height: 33px; padding: 4px 7px; color: var(--quiet); }
+.runtime-notice > button:last-child:not(:first-child) { flex: none; }
+.runtime-notice .runtime-notice-open { flex: 1; min-width: 0; justify-content: flex-start; gap: 8px; margin-left: -7px; text-align: start; }
+.runtime-notice-open > span { min-width: 0; flex: 1; }
+.runtime-notice strong { display: block; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.runtime-notice small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 @media (max-width: 999px) {
   .inspector { position: fixed; inset: 0 0 0 auto; z-index: 3; width: min(var(--tools), calc(100% - 40px)); }
 }
