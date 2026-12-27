@@ -17,6 +17,17 @@ const inputs = ['.gitattributes', '.gitignore', 'CHANGELOG.md', 'CLAUDE.md', 'CO
   'src-tauri/tauri.macos.conf.json', 'src-tauri/tauri.windows.conf.json'];
 const roots = ['src', 'src-tauri/src', 'src-tauri/icons', 'src-tauri/capabilities', 'packages', 'scripts', 'tests', 'docs'];
 
+// Explicit source paths only. Never admit a vault file just because it has a code suffix.
+const credentialSources = new Set([
+  'docs/verification/project-credentials.md', 'src-tauri/src/runtime/credentials.rs',
+  'src-tauri/src/runtime/tests/credentials.rs', 'src-tauri/src/storage/credentials.rs',
+  'src-tauri/src/workspace/credentials.rs', 'src/i18n/credentials.ts',
+  'src/settings/credentials.css', 'src/settings/credentials.ts', 'tests/browser/credentials.spec.ts',
+]);
+export function credentialPathAllowed(file) {
+  return !/credentials\./i.test(file) || credentialSources.has(file);
+}
+
 /** No repository-wide wildcard, contents, absolute paths, historical captures or signing inputs. */
 export function candidates() {
   assert.match(read('.gitignore'), /^\.LLSOAI\/\r?$/m);
@@ -26,16 +37,19 @@ export function candidates() {
   const removed = new Set(git('ls-files', '-z', '--deleted').split('\0'));
   const paths = [...new Set(files.filter(file => {
     if (inputs.includes(file)) return true;
-    if (removed.has(file)) return false;
+    if (removed.has(file) || !credentialPathAllowed(file)) return false;
     if (!/^[\w@-][\w@./-]+$/.test(file) || /\/\.|\/\/|\.\./.test(file)) return false;
     if (file.startsWith('docs/')) return file.endsWith('.md'); // Media and historical logs require separate review.
     if (file.startsWith('src-tauri/icons/')) return /\.(?:icns|ico|png)$/.test(file);
     return /\.(?:[cm]?js|tsx?|css|html|md|rs|toml|m|swift|py|go|ps1)$/.test(file) ||
       /\/(?:LICENSE|tauri\.conf\.json)$/.test(file) || file.startsWith('scripts/notices/') && file.endsWith('.txt') ||
       ['src/mark.png', 'tests/fixtures/config-v0.zcbackup', 'tests/fixtures/mcp-coercion.json', 'tests/demo/drawer.txt', 'src-tauri/capabilities/main.json',
-        'packages/chat-protocol/contract.json', 'packages/chat-protocol/samples.json'].includes(file);
+        'tests/remote-owner/remote-office-v1.json', 'tests/remote-owner/directory-key-v1.json', 'tests/remote-owner/mount-batch-v1.json', 'packages/chat-protocol/contract.json', 'packages/chat-protocol/samples.json'].includes(file);
   }))].sort();
-  for (const file of [...inputs, 'tests/fixtures/config-v0.zcbackup', 'tests/fixtures/runtime-cli.mjs',
+  const probes = ['run.mjs', 'run.test.mjs', 'contract.test.mjs', 'remote-office-v1.json', 'directory-key-v1.json', 'mount-batch-v1.json',
+    ...['fixture', 'ownership', 'office', 'connection', 'projects', 'reconnect', 'cross', 'task', 'replies', 'waits', 'batch', 'reports', 'hub', 'hub_native', 'backlog', 'r0'].map(name => `${name}_test.go`)];
+  for (const file of [...inputs, ...probes.map(file => `tests/remote-owner/${file}`),
+    'tests/fixtures/config-v0.zcbackup', 'tests/fixtures/runtime-cli.mjs',
     'packages/chat-ui/legacy/LICENSE', 'docs/verification/project-evaluation-implementation.md']) assert(paths.includes(file));
   const counts = {};
   for (const file of paths) {
@@ -57,13 +71,22 @@ const groups = {
     'installed_cli_never_calls_a_lost_result_rejected', 'installed_cli_runs_a_saved_tool_in_both_access_modes',
     'installed_every_protocol_calls_once_and_continues', 'installed_faults_send_at_most_once_without_a_dialog',
     'installed_too_many_tools_are_searched_first', 'installed_many_screenshots_leave_the_conversation_usable',
-    'installed_workflow_waits_when_a_result_is_unknown'],
+    'installed_project_credential_fill', 'installed_project_credential_fetch',
+    'installed_project_credential_first_api', 'installed_project_credential_restart', 'installed_project_credential_flow_review',
+    'installed_project_credential_lost_fill', 'installed_project_credential_exchange', 'installed_project_credential_update',
+    'installed_project_credential_isolation', 'installed_project_credential_inline_limit',
+    'installed_workflow_waits_when_a_result_is_unknown', 'installed_project_credential_list', 'installed_project_credential_roles',
+    'installed_cli_reads_pages_and_searches', 'installed_cli_waits_for_an_overloaded_service', 'installed_cli_is_woken_up',
+    'installed_cli_stop_advances_ordinary_queue',
+    'installed_full_access_does_not_ask_or_block', 'installed_cli_goes_on_after_failed_interrupted_and_lost_tasks', 'installed_cli_force_continue'],
+  browser: ['installed_browser_is_driven_and_shown', 'installed_cli_uses_the_browser'],
   archives: ['full_chromium_setup_and_visible_launch', 'mirror_unpacks_to_official_binary',
     'batch_keeps_verified_siblings_and_retries_only_missing_files', 'fresh_profile_ignores_verified_tools_in_old_directory',
     'private_toolchain_rechecks_all_three_and_reuses_valid_files', 'verified_repair_only_opens_eligible_areas'],
   network: ['updated_conversation_handoff', 'live_private_update', 'live_version_metadata',
     'real_packages_that_cannot_connect_are_not_saved', 'a_saved_npx_command_runs_with_the_private_tools'],
-  controller: ['isolated_workspace_controller', 'controller_matrix', 'desktop_without_phone', 'controller_receipts'],
+  controller: ['isolated_workspace_controller', 'isolated_ownership_controller', 'controller_matrix', 'desktop_without_phone', 'controller_receipts',
+    'controller_hub_routes', 'controller_hub_remount', 'controller_connection', 'controller_certificates'],
   platform: ['chat_before_tools_without_node', 'installed_default_tools'], // macOS + Python; Unix. Both also need CLI.
 };
 
@@ -79,7 +102,7 @@ export function ignoredTests(paths, library) {
     result[group] = [];
     for (const name of names) {
       const hits = library.filter(n => n.endsWith(`::${name}`));
-      const excluded = name === 'chat_before_tools_without_node' && process.platform !== 'darwin' ||
+      const excluded = ['chat_before_tools_without_node', 'installed_cli_uses_the_browser'].includes(name) && process.platform !== 'darwin' ||
         name === 'installed_default_tools' && process.platform === 'win32';
       assert.equal(hits.length, excluded ? 0 : 1);
       result[group].push(...hits);
@@ -122,7 +145,7 @@ export const specs = () => readdirSync(join(root, 'tests/browser')).filter(f => 
 // Only the six required originals plus *all* specs added since the Z23 baseline. Never pass
 // arbitrary discovered filenames through npm's script shell.
 const fullOnly = new Set(`attachments build chat-probe closing conversations files image-cloud languages mcp model-scope
-  office onboarding preview projects providers queue-batch recovery releases runtime-tools runtime settings shortcuts
+  office office-projects onboarding preview projects providers queue-batch recovery releases runtime-tools runtime settings shortcuts
   storage system task-history usability website workspace`.split(/\s+/));
 export const focus = specs().filter(f => !fullOnly.has(f.split('.')[0]));
 assert(focus.every(f => /^[\w-]+\.spec\.(?:ts|mjs)$/.test(f)));
@@ -173,6 +196,7 @@ export function inspectDocument(file, text) {
     || file === 'docs/phase1-final-recheck-implementation.md'
     || file === 'docs/verification/phase1-final-recheck-implementation.md'
     || file.startsWith('docs/verification/project-evaluation-implementation/')
+    || /^docs\/verification\/remote-office-r(?:0|1a|2)\.md$/.test(file)
     || file === 'docs/verification-ci.md' || file === 'docs/ARCHITECTURE.md';
   // Evidence may identify its relative scratch area; that marker is forbidden only in packaged bytes.
   if (current) inspectBytes(Buffer.from(text.replaceAll('tests/.data/project-evaluation/', 'scratch/')));

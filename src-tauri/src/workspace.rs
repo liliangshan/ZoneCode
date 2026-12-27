@@ -1,9 +1,11 @@
 //! Main-window storage commands. Project-relative file access never accepts a root from IPC or reads a vault entry.
-use std::sync::RwLock;
-use tauri::{Manager, State, Webview};
+use std::sync::{Mutex, RwLock};
+use tauri::{Manager, State, Webview, async_runtime::JoinHandle, ipc::Channel};
 use uuid::Uuid;
 mod background;
+pub mod browser;
 pub mod cloud;
+pub mod credentials;
 pub mod execution;
 pub mod files;
 pub mod images;
@@ -15,6 +17,9 @@ pub mod preview;
 mod probe;
 pub mod releases;
 mod startup_window;
+#[cfg(target_os = "macos")]
+pub mod system_language;
+mod wakeups;
 pub use background::handle_event;
 use zonecode::runtime::{ClosePlan, Runtimes, State as RuntimeState};
 use zonecode::storage::{
@@ -29,6 +34,36 @@ type Recovery = RwLock<storage::Result<Startup>>;
 
 type Owner = storage::Result<Store>;
 type Reply<T> = Result<T, &'static str>;
+
+/// What the remote connection works with. The application keeps these until it ends.
+struct Desktop {
+    app: tauri::AppHandle,
+    store: Store,
+}
+impl zonecode::remote::App for Desktop {
+    fn office(&self) -> &zonecode::remote::Office {
+        self.app.state::<zonecode::remote::Office>().inner()
+    }
+    fn store(&self) -> &Store {
+        &self.store
+    }
+    fn runtimes(&self) -> &Runtimes {
+        self.app.state::<Runtimes>().inner()
+    }
+}
+
+/// The page that follows the remote connection. A reloaded page replaces its predecessor.
+#[derive(Default)]
+struct OfficePage(Mutex<Option<JoinHandle<()>>>);
+
+/// A command that may open, close, archive or remove a directory, or call that off. However it ends, the remote connection
+/// looks again at once: it gives up what is not open any more, and it offers again what is.
+struct Recheck<'a>(State<'a, zonecode::remote::Office>);
+impl Drop for Recheck<'_> {
+    fn drop(&mut self) {
+        self.0.recheck();
+    }
+}
 
 /// Resolve the platform's per-user application directory once. Surface startup errors in the shell.
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -51,12 +86,23 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(zonecode::remote::Office::new(
         cfg!(feature = "lifecycle-probe") || owner.is_err(),
     ));
+    app.manage(OfficePage::default());
+    app.manage(credentials::Page::new(
+        owner
+            .as_ref()
+            .ok()
+            .and_then(|s| s.last_workspace().ok().flatten()),
+    ));
     app.manage(zonecode::mcp::manage::Services::default());
     app.manage(providers::Checks::default());
     app.manage(releases::Pending::default());
+    app.manage(execution::ChatScan::default());
     app.manage(Runtimes::default());
+    browser::install(app, &app.state::<onboarding::Guide>(), &owner);
     app.manage(Recovery::new(startup));
     app.manage(owner);
+    #[cfg(windows)]
+    files::install(app);
     background::install(app)?;
     notifications::install(app);
 
@@ -82,7 +128,16 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 .initialize(store, &runtimes);
             runtimes.restore(store, prepared);
         }
+        wakeups::install(&handle);
         let _ = ready.send(true);
+        // The connection comes last. A second process never gets here with the data of the first one, and without a login
+        // nothing is sent.
+        let store = owner.inner().as_ref().ok().cloned();
+        if let Some(store) = store {
+            let app = handle.clone();
+            let desktop = std::sync::Arc::new(Desktop { app, store });
+            tauri::async_runtime::spawn(zonecode::remote::Office::run_hub(desktop));
+        }
     });
     Ok(())
 }
@@ -112,14 +167,18 @@ pub async fn credential_vault(
 }
 
 /// Allow only the app's main document, including the configured Vite origin in development.
-fn authorize(webview: &Webview) -> Reply<()> {
+fn authorize<R: tauri::Runtime>(webview: &Webview<R>) -> Reply<()> {
     let url = webview.url().map_err(|_| "无法识别当前窗口。")?;
-    let local = matches!(
-        (url.scheme(), url.host_str()),
-        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
-    ) || (cfg!(debug_assertions)
-        && url.origin().ascii_serialization() == "http://127.0.0.1:1420");
+    let local = (url.port().is_none()
+        && matches!(
+            (url.scheme(), url.host_str()),
+            ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+        ))
+        || (cfg!(debug_assertions)
+            && url.origin().ascii_serialization() == "http://127.0.0.1:1420");
     if !local
+        || !url.username().is_empty()
+        || url.password().is_some()
         || webview.label() != "main"
         || webview.window().label() != "main"
         || !matches!(url.path(), "/" | "/index.html")
@@ -130,7 +189,7 @@ fn authorize(webview: &Webview) -> Reply<()> {
 }
 
 /// Require the process lease for file access and preference writes. Never substitute another root.
-fn owner<'a>(webview: &Webview, state: &'a Owner) -> Reply<&'a Store> {
+fn owner<'a, R: tauri::Runtime>(webview: &Webview<R>, state: &'a Owner) -> Reply<&'a Store> {
     authorize(webview)?;
     state.as_ref().map_err(|error| match error {
         Error::InUse => "数据目录正在使用中。请切回已打开的 ZoneCode 窗口。",
@@ -163,6 +222,11 @@ pub struct ProjectRow {
     pending_confirmation: Option<ClosePlan>,
     #[serde(rename = "pendingRelease", skip_serializing_if = "Option::is_none")]
     pending_release: Option<CloseDecision>,
+    #[serde(
+        rename = "detachedCredentials",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    detached_credentials: bool,
 }
 
 impl ProjectRow {
@@ -180,6 +244,7 @@ impl ProjectRow {
             runtimes,
             pending_confirmation: None,
             pending_release: None,
+            detached_credentials: false,
         }
     }
 
@@ -247,18 +312,23 @@ pub async fn list_projects(
 
 /// Record only the view chosen in the main window. This never opens or resumes a project.
 #[tauri::command]
-pub async fn remember_workspace(
-    webview: Webview,
+pub async fn remember_workspace<R: tauri::Runtime>(
+    webview: Webview<R>,
     state: State<'_, Owner>,
     project_id: Uuid,
     chat_area: Area,
 ) -> Reply<()> {
     let store = owner(&webview, &state)?.clone();
+    let page = webview.state::<credentials::Page>().inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.remember_workspace(storage::system::WorkspaceLocation {
+        // The live selection belongs to the main document. A failed preference save must
+        // not leave the previous project's management panel authorized.
+        let target = storage::system::WorkspaceLocation {
             project_id,
             chat_area,
-        })
+        };
+        page.select(store.preview_ready(project_id).ok().map(|()| target));
+        store.remember_workspace(target)
     })
     .await
     .map_err(|_| "无法保存上次打开的工作区。")?
@@ -272,11 +342,44 @@ pub async fn office_action(
     webview: Webview,
     state: State<'_, Owner>,
     office: State<'_, zonecode::remote::Office>,
+    runtimes: State<'_, Runtimes>,
     revision: Uuid,
     action: zonecode::remote::Action,
 ) -> Reply<zonecode::remote::Snapshot> {
     let store = owner(&webview, &state)?;
-    Ok(office.act(store, revision, action).await)
+    Ok(match action {
+        // The only action about a saved result. It needs the queue that holds it, and neither an account nor a connection.
+        zonecode::remote::Action::Retire(shown) => {
+            office
+                .end_deliveries(store, &runtimes, revision, &shown)
+                .await
+        }
+        action => office.act(store, revision, action).await,
+    })
+}
+
+/// Send the account projection now and after every change of the connection, of an open directory or of a result that
+/// waits. The page only observes: subscribing neither opens a connection nor asks the controller for anything.
+#[tauri::command]
+pub async fn watch_office(
+    webview: Webview,
+    state: State<'_, Owner>,
+    events: Channel<zonecode::remote::Snapshot>,
+) -> Reply<()> {
+    let store = owner(&webview, &state)?.clone();
+    let app = webview.app_handle().clone();
+    let page = tauri::async_runtime::spawn(async move {
+        let office = app.state::<zonecode::remote::Office>();
+        office
+            .follow(&store, |view| events.send(view).is_ok())
+            .await;
+    });
+    let current = webview.state::<OfficePage>();
+    let earlier = current.0.lock().map_err(|_| "watch")?.replace(page);
+    if let Some(earlier) = earlier {
+        earlier.abort();
+    }
+    Ok(())
 }
 
 /// Read process facts independently of chat selection, without creating or restarting any slots.
@@ -324,6 +427,33 @@ pub async fn retry_runtime(
     })
     .await
     .map_err(|_| unavailable)?
+}
+
+/// Restart one idle CLI generation in place without changing conversation, context or queue.
+#[tauri::command]
+pub async fn restart_runtime(
+    webview: Webview,
+    state: State<'_, Owner>,
+    project_id: Uuid,
+    chat_area: Area,
+    generation: u64,
+) -> Reply<RuntimeState> {
+    let store = owner(&webview, &state)?.clone();
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let recovery = app.state::<Recovery>();
+        app.state::<Runtimes>()
+            .restart_area(&store, recovery.inner(), project_id, chat_area, generation)
+            .ok_or("无法重启 CLI，请重试。")?
+            .map_err(|e| match e {
+                zonecode::storage::Error::ProjectBusy => {
+                    "当前工作区还有未结束的任务，请先处理队列。"
+                }
+                _ => "无法重启 CLI，请重试。",
+            })
+    })
+    .await
+    .map_err(|_| "无法重启 CLI，请重试。")?
 }
 
 /// What one displayed tool call was asked and what it returned. Read when the user opens the row.
@@ -381,7 +511,9 @@ pub async fn load_area(
     if let DisplayView::Open(open) = &mut view {
         let runtimes = webview.state::<Runtimes>();
         open.bind_editor(editor_id);
-        open.lost_calls = runtimes.lost_calls(store, project_id).len();
+        let (lost, unavailable) = runtimes.lost_calls(store, project_id);
+        open.lost_calls = lost.len();
+        open.receipts_unavailable = unavailable;
         open.queue.activity = runtimes.queue_activity(project_id, chat_area, &open.queue);
         runtimes.overlay_flow_delay(project_id, chat_area, &mut open.queue);
     }
@@ -439,8 +571,8 @@ pub async fn save_preferences(
 pub async fn list_providers(
     webview: Webview,
     state: State<'_, Owner>,
-) -> Reply<Vec<storage::ProviderRow>> {
-    owner(&webview, &state)?.provider_rows().map_err(|error| {
+) -> Reply<storage::CatalogView> {
+    owner(&webview, &state)?.catalog_view().map_err(|error| {
         storage_message(
             error,
             "模型配置读取失败。请检查供应商和模型文件，原文件未改动。",
@@ -520,6 +652,7 @@ pub async fn resolve_close(
     decision: CloseDecision,
 ) -> Reply<ProjectRow> {
     let store = owner(&webview, &state)?;
+    let _open = Recheck(webview.state());
     let mut cache = recovery.write().map_err(|_| project_error(Error::Io))?;
     let startup = cache.as_mut().map_err(|e| project_error(*e))?;
     let project = match decision {
@@ -528,7 +661,12 @@ pub async fn resolve_close(
         CloseDecision::Review => runtimes.review_close(store, startup, project_id, token),
     };
     match project {
-        Ok(row) => Ok(ProjectRow::new(row, &runtimes.states())),
+        Ok(row) => {
+            if decision != CloseDecision::Cancel {
+                webview.state::<credentials::Page>().forget(project_id);
+            }
+            Ok(ProjectRow::new(row, &runtimes.states()))
+        }
         Err(Error::DurabilityUncertain)
             if store.pending_release(project_id, token) == Some(decision) =>
         {
@@ -559,6 +697,7 @@ pub async fn project_action(
     action: ProjectAction,
 ) -> Reply<ProjectReply> {
     let store = owner(&webview, &state)?;
+    let _open = Recheck(webview.state());
     webview.state::<onboarding::Guide>().require_ready()?;
     let mut cache = recovery.write().map_err(|_| project_error(Error::Io))?;
     let startup = cache.as_mut().map_err(|e| project_error(*e))?;
@@ -617,17 +756,19 @@ pub async fn project_action(
             .project_action(store, startup, project_id, expected, action)
             .map_err(project_error)?
     };
-    if matches!(expected, ProjectState::Closed | ProjectState::Archived)
-        && project.state == ProjectState::Open
-    {
+    if project.removed || project.state != ProjectState::Open {
+        webview.state::<credentials::Page>().forget(project_id);
+    }
+    let opened = matches!(expected, ProjectState::Closed | ProjectState::Archived)
+        && project.state == ProjectState::Open;
+    if opened {
         webview
             .state::<onboarding::Guide>()
             .opened(store, &runtimes, startup, &project)?;
     }
-    Ok(ProjectReply::Row(Box::new(ProjectRow::new(
-        project,
-        &runtimes.states(),
-    ))))
+    let mut row = ProjectRow::new(project, &runtimes.states());
+    row.detached_credentials = opened && store.has_detached_credentials(project_id);
+    Ok(ProjectReply::Row(Box::new(row)))
 }
 
 /// Register only the folder selected by the system dialog and return the native stable identity.
@@ -641,6 +782,7 @@ pub async fn choose_workspace(
     child: Option<String>,
 ) -> Reply<Option<ProjectRow>> {
     let store = owner(&webview, &state)?;
+    let _open = Recheck(webview.state());
     webview.state::<onboarding::Guide>().require_ready()?;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
@@ -665,9 +807,10 @@ pub async fn choose_workspace(
         webview
             .state::<onboarding::Guide>()
             .opened(store, &runtimes, startup, &project)?;
-        Ok(Some(
-            ProjectRow::new(project, &runtimes.states()).with_confirmation(store, &runtimes),
-        ))
+        let mut row =
+            ProjectRow::new(project, &runtimes.states()).with_confirmation(store, &runtimes);
+        row.detached_credentials = store.has_detached_credentials(row.project.project_id);
+        Ok(Some(row))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     Err("当前系统暂不支持选择工作目录。")

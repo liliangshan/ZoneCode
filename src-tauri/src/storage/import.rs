@@ -301,12 +301,12 @@ impl Store {
                         fields.insert(field, value);
                     }
                 }
+                if !fields.contains_key("contextLength") || fields["contextLength"] == 0 {
+                    fields.insert("contextLength".into(), data.default_context_length().into());
+                }
                 let mut settings: ModelSettings =
                     serde_json::from_value(serde_json::Value::Object(fields))
                         .map_err(|_| Error::InvalidData)?;
-                if settings.context_length == 0 {
-                    settings.context_length = ModelSettings::default().context_length;
-                }
                 settings.display_name = settings.display_name.trim().to_owned();
                 settings.validate()?;
                 models.push(Model {

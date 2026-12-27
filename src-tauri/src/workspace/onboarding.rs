@@ -176,6 +176,10 @@ impl Guide {
         }
     }
 
+    pub(super) fn core(&self) -> PathBuf {
+        self.core.clone()
+    }
+
     pub(super) fn require_ready(&self) -> Reply<()> {
         let choices = self.choices.lock().map_err(|_| STALE)?;
         if !choices.saved.finished || !choices.ready || choices.transfer.is_some() {

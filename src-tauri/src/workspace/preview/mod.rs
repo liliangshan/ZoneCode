@@ -240,6 +240,8 @@ fn open(main: &Webview, scope: Scope, url: Url, bounds: Bounds, preview: &Previe
         .data_directory(profile.path().into())
         .incognito(true)
         .devtools(false)
+        // Opening a file leaves the keyboard where it is.
+        .focused(false)
         .on_navigation(local)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false)

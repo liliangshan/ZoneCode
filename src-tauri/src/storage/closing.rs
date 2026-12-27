@@ -184,6 +184,7 @@ impl Store {
                 CloseKind::Close => after.state = ProjectState::Closed,
                 CloseKind::Archive => after.state = ProjectState::Archived,
                 CloseKind::Remove => {
+                    self.detach_credentials(id)?;
                     after.state = ProjectState::Closed;
                     after.removed = true;
                     after.pinned = false;
@@ -192,6 +193,11 @@ impl Store {
             },
         }
         after.closing = None;
+        // Resolve remaining references before taking the release map: project_index reads it.
+        if after.state != ProjectState::Open && self.publish_role_change(&after, false)? {
+            lock(&self.releases)?.remove(&id);
+            return Ok(after);
+        }
         // Do not hold this mutex across session operations. A session writer
         // can itself need the read-only project projection.
         let mut releases = lock(&self.releases)?;

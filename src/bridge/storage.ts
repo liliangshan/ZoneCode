@@ -10,14 +10,17 @@ export type ReplyUsage = { input: number | null; output: number | null; cached: 
 export type RequestView = {
   executionId: string; modelRequestId: string; ordinal: number;
   origin: 'main' | 'child' | 'compaction'; parentCallId?: string;
-  state: 'open' | 'completed' | 'failed' | 'incomplete'; usageRevision: number; usage?: ReplyUsage;
+  state: 'open' | 'completed' | 'failed' | 'incomplete'; completedAtMs?: number; elapsedMs?: number;
+  usageRevision: number; usage?: ReplyUsage;
 };
 export type TaskPhase = 'running' | 'betweenSteps' | 'paused' | 'review' | 'succeeded' | 'failed' | 'cancelled' | 'cleared';
+export type HttpReport = { stage: 'notSent' | 'received' | 'withheld' | 'unknown' | 'undelivered'; status?: number };
 export type TaskDelta = {
   itemId: string; queueId: string; anchorId: string; phase: TaskPhase; viewRevision: number;
   elapsedMs?: number; truncated?: boolean; compaction?: boolean;
+  thinking?: { segment: number; modelRequestId?: string | null; text: string }[];
   tools: { segment: number; modelRequestId?: string | null; name: string; callId: string; status: 'pending' | 'success' | 'failed' | 'notRun' | 'unknown'; boundary: number;
-    external?: { service: string; tool: string } }[];
+    httpReport?: HttpReport; external?: { service: string; tool: string } }[];
 };
 export type RequestTrace = {
   task?: TaskDelta;
@@ -58,11 +61,11 @@ export type AreaView = Target & { messages: HistoryRow[] } & ({ state: 'archived
   queuePending?:boolean; reviewDecision?:ReviewDecision; reviewDecisions?:ReviewDecision[];
   state: 'open'; policy?: AreaPolicy | null; selection?: ModelChoices | null; imageModel?: ModelKey | null;
   nativeTodos?: import('../../packages/chat-protocol/index.ts').NativeTodos;
-  lostCalls?: number;
+  lostCalls?: number; receiptsUnavailable?: boolean;
   imageTools?: import('./images').ImageView | null; imageContext?: number; draft: { text: string; attachments: Resource[] };
   queue: { queueId: string; version: number; paused: string | null; batch?: BatchView; activity?: RuntimeState['activity']; items: {
     itemId: string; executionId?: string; imageTaskId?: string; revision: number; sequence: number; state: 'waiting' | 'editing' | 'dispatching' | 'running' | 'failed' | 'cancelled' | 'unknown';
-    displayAnchor?: string; displayTurn?: number; editableHere?: boolean; claimGeneration?:number;
+    displayAnchor?: string; displayTurn?: number; submittedAtMs?: number; editableHere?: boolean; claimGeneration?:number;
     taskFlow?: boolean; directOnly?: boolean;
     flowStatus?: { stepId: string | null; reason: 'ready' | 'retry' | 'advance' | 'exhausted' | 'hold' | 'review' | 'maintenance' | 'creationFailed';
       retriesUsed: number; requiresReview: boolean; remainingMs?: number };
@@ -90,7 +93,7 @@ export async function loadArea(target: Target, archived: boolean, retry: boolean
 export type StoredProject = {
   projectId: string; displayName: string; path: string; state: 'open' | 'closed' | 'archived'; runtimes?: RuntimeState[];
   pinned?: boolean; removed?: boolean; closing?: Project['closing']; pendingConfirmation?: Project['pendingConfirmation'];
-  pendingRelease?: Project['pendingRelease'];
+  pendingRelease?: Project['pendingRelease']; detachedCredentials?: boolean;
 };
 
 /** Reading a config does not start a CLI or imply that either area is running. */
@@ -113,7 +116,7 @@ export function mergeRuntimes(project: Project, updates: RuntimeState[]): Projec
     if (prev?.generation === update.generation) {
       if (prev.status !== 'starting' && update.status === 'starting') continue;
       if (prev.status === update.status && prev.failure === update.failure && prev.pid === update.pid && prev.cwd === update.cwd
-          && prev.conversationId === update.conversationId && prev.contextGeneration === update.contextGeneration && prev.contextTokens === update.contextTokens && prev.contextLimit === update.contextLimit && prev.compactAt === update.compactAt
+          && prev.conversationId === update.conversationId && prev.contextGeneration === update.contextGeneration && prev.contextLost === update.contextLost && prev.contextTokens === update.contextTokens && prev.contextLimit === update.contextLimit && prev.compactAt === update.compactAt
           && prev.activity?.activitySeq === update.activity?.activitySeq && prev.activity?.clockRevision === update.activity?.clockRevision
           && prev.activity?.queueId === update.activity?.queueId && prev.activity?.itemId === update.activity?.itemId
           && prev.activity?.executionId === update.activity?.executionId && prev.activity?.lastModelResponseAtMs === update.activity?.lastModelResponseAtMs

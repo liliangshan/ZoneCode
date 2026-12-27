@@ -437,7 +437,13 @@ impl Process {
         process.workers.push(watch);
         let mut init = json!({"subtype":"initialize"});
         if plan.program.is_some() {
-            let mut servers = vec!["llsccaiImage", "llsccaiTask"];
+            let mut servers = vec![
+                "llsccaiImage",
+                "llsccaiTask",
+                crate::http_tool::SERVER,
+                crate::browser_tool::SERVER,
+                crate::wakeup_tool::SERVER,
+            ];
             servers.extend(external.then_some(crate::mcp::SERVER));
             init["sdkMcpServers"] = json!(servers);
         }
@@ -473,6 +479,12 @@ impl Process {
     fn disconnect(&mut self) {
         self.watchdog.take();
         self.close_input();
+    }
+
+    /// Simulate a lost fixture CLI without disconnecting its watchdog or its reader.
+    #[cfg(test)]
+    pub(super) fn terminate_fixture(&mut self) {
+        self.child.terminate().unwrap();
     }
 
     /// A callback can signal its own group and collect an already dead leader,
@@ -721,29 +733,39 @@ impl Instance {
                 use super::TurnOutcome;
                 let stream = self.stream.as_mut().ok_or(Failure::Protocol)?;
                 let acknowledged = self.interrupt.is_some_and(|(_, ack)| ack);
-                let outcome = match (event["is_error"].as_bool(), event["subtype"].as_str()) {
-                    (Some(true), Some("cancelled" | "interrupted")) => TurnOutcome::Cancelled,
-                    // The CLI emits a synthetic interruption marker and a generic error result on stop.
-                    (Some(true), Some("error_during_execution"))
-                        if acknowledged && stream.interrupted =>
-                    {
-                        TurnOutcome::Cancelled
-                    }
-                    _ if stream.transport_lost => TurnOutcome::Unknown,
+                let terminal = (event["is_error"].as_bool(), event["subtype"].as_str());
+                let error_result = matches!(
+                    terminal,
+                    (Some(true), Some(kind)) if kind.starts_with("error") || kind == "success"
+                );
+                // The CLI can acknowledge a stop with a synthetic marker and a generic error.
+                let cancelled = matches!(terminal, (Some(true), Some("cancelled" | "interrupted")))
+                    || (terminal == (Some(true), Some("error_during_execution"))
+                        && acknowledged
+                        && stream.interrupted);
+                // A local disconnect is benign only after the original CLI confirms cancellation.
+                // An unconfirmed stop, genuine transport loss or earlier rejection stays guarded.
+                if stream.interrupted_relay && !cancelled {
+                    stream.transport_lost = true;
+                    stream
+                        .relay_issue
+                        .get_or_insert_with(|| "ZC_NETWORK".into());
+                }
+                let outcome = match terminal {
+                    _ if cancelled => TurnOutcome::Cancelled,
+                    // A lost model connection is not a CLI protocol fault when the CLI reports an error turn.
+                    // Keep the healthy child idle so the user can Force Continue on the existing session.
+                    _ if stream.transport_lost && error_result => TurnOutcome::Unknown,
+                    _ if stream.transport_lost => return Err(Failure::Protocol),
                     _ if stream.rejected => TurnOutcome::Failed,
                     (Some(false), Some("success"))
                         if self.wait.is_none() && !stream.interrupted =>
                     {
                         TurnOutcome::Succeeded
                     }
-                    (Some(true), Some(kind)) if kind.starts_with("error") || kind == "success" => {
-                        TurnOutcome::Failed
-                    }
-                    _ => TurnOutcome::Unknown,
+                    _ if error_result => TurnOutcome::Failed,
+                    _ => return Err(Failure::Protocol),
                 };
-                if outcome == TurnOutcome::Unknown {
-                    return Err(Failure::Protocol);
-                }
                 // A compaction boundary, not the summary request's token bill, describes the new context.
                 let auto = self
                     .queue
@@ -796,6 +818,7 @@ impl Instance {
                     outcome
                 };
                 if outcome == TurnOutcome::Succeeded {
+                    self.state.context_lost = false;
                     self.state.context_tokens = boundary.unwrap_or(stream.context_tokens);
                     if auto
                         && self
@@ -824,7 +847,76 @@ impl Instance {
     }
 }
 
+/// What a status of one area would be about, as far as the memory knows it. Another value means that another status is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Outline {
+    pub target: super::QueueTarget,
+    status: Status,
+    ready: bool,
+    version: u64,
+    execution: Option<super::Execution>,
+    waiting: Option<super::WaitKind>,
+    tools: u8,
+}
+impl Outline {
+    fn of(area: &Instance) -> Option<Self> {
+        if area.retiring || area.interrupt.is_some() {
+            return None;
+        }
+        let state = &area.state;
+        Some(Self {
+            target: super::QueueTarget {
+                project_id: state.project_id,
+                chat_area: state.chat_area,
+                generation: state.generation,
+                queue_id: area.queue.as_ref()?.queue_id,
+            },
+            status: state.status,
+            ready: state.execution_ready && state.failure.is_none() && !state.recovery_pending,
+            version: state.queue_version,
+            execution: state.execution,
+            waiting: area.wait,
+            // A private call must not even trigger a remote heartbeat. Authority is
+            // rechecked against the persisted head when the status is prepared.
+            tools: area
+                .stream
+                .as_ref()
+                .filter(|s| s.shared_written)
+                .map_or(0, |s| s.progress_mask()),
+        })
+    }
+}
+
 impl Runtimes {
+    /// Look at one area without the disk and without any other project. There is nothing to say while it is starting,
+    /// stopping a task or closing. That passes, and whatever was said before still holds until then.
+    pub(crate) fn outline(&self, project: Uuid, area: super::Area) -> Option<Outline> {
+        let slot = self.outlined(project, area)?;
+        Outline::of(&*slot.lock().ok()?)
+    }
+
+    /// Whether the area still looks like this, without waiting for it. One that is busy right now may be changing.
+    pub(crate) fn matches_outline(&self, seen: &Outline) -> bool {
+        let slot = self.outlined(seen.target.project_id, seen.target.chat_area);
+        slot.is_some_and(|slot| {
+            let area = slot.try_lock();
+            area.is_ok_and(|area| Outline::of(&area).as_ref() == Some(seen))
+        })
+    }
+
+    /// The area as it is running or failed. None while it is starting, and once its project is closing.
+    pub(super) fn outlined(
+        &self,
+        project: Uuid,
+        area: super::Area,
+    ) -> Option<Arc<Mutex<Instance>>> {
+        let registry = locked(&self.registry);
+        if registry.exiting || registry.closing.contains_key(&project) {
+            return None;
+        }
+        registry.observed_slot((project, area)).cloned()
+    }
+
     /// Read process, queue and initialized CLI identity under one area lock. No task bodies, prompts,
     /// model settings or answers are copied to the registration layer. Never start or advance the queue.
     pub(crate) fn registration_state(
@@ -1057,6 +1149,7 @@ impl Instance {
         }
         if let Some(previous) = instance.stream.as_mut() {
             stream.image_history = std::mem::take(&mut previous.image_history);
+            stream.http.credential_ids = std::mem::take(&mut previous.http.credential_ids);
         }
         if item["autoCompacting"] != true
             && item["modelRole"] != "compaction"

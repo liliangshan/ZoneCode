@@ -1,6 +1,6 @@
 //! Change only one area. No queue item or transcript is ever submitted by a switch.
 use super::{Instance, QueueTarget, Runtimes, State, Status, locked, queue::increment};
-use crate::storage::{Error, Result, Store, recovery::Startup};
+use crate::storage::{Error, Result, Store, conversations::external::Import, recovery::Startup};
 use std::sync::RwLock;
 use uuid::Uuid;
 
@@ -31,7 +31,25 @@ impl Runtimes {
         };
         let reserved = {
             let mut cache = recovery.write().ok()?;
-            self.reserve_conversation(store, cache.as_mut().ok()?, target, wanted)
+            self.reserve_conversation(store, cache.as_mut().ok()?, target, wanted, None)
+        };
+        Some(reserved.and_then(|job| {
+            self.finish_replacement(store, job, Some(recovery))?
+                .ok_or(Error::ProjectBusy)
+        }))
+    }
+
+    /// Import and switch under the same generation/idle checks as an ordinary conversation.
+    pub fn restore_conversation(
+        &self,
+        store: &Store,
+        recovery: &RwLock<Result<Startup>>,
+        target: QueueTarget,
+        import: &Import,
+    ) -> Option<Result<State>> {
+        let reserved = {
+            let mut cache = recovery.write().ok()?;
+            self.reserve_conversation(store, cache.as_mut().ok()?, target, None, Some(import))
         };
         Some(reserved.and_then(|job| {
             self.finish_replacement(store, job, Some(recovery))?
@@ -46,7 +64,7 @@ impl Runtimes {
         target: QueueTarget,
         wanted: Option<Uuid>,
     ) -> Result<State> {
-        let job = self.reserve_conversation(store, startup, target, wanted)?;
+        let job = self.reserve_conversation(store, startup, target, wanted, None)?;
         self.finish_replacement(store, job, None)?
             .ok_or(Error::ProjectBusy)
     }
@@ -74,6 +92,7 @@ impl Runtimes {
         startup: &mut Startup,
         target: QueueTarget,
         wanted: Option<Uuid>,
+        import: Option<&Import>,
     ) -> Result<super::Replacement<'_>> {
         let key = (target.project_id, target.chat_area);
         let mut registry = locked(&self.registry);
@@ -100,18 +119,22 @@ impl Runtimes {
             return Err(Error::StaleRevision);
         }
         if matches!(old.state.status, Status::Starting | Status::Running)
+            || (import.is_some() && old.state.outcome == Some(super::TurnOutcome::Unknown))
             || old.draining()
             || old.state.recovery_pending
             || old.current.is_some()
             || old.interrupt.is_some()
             || old.driver.is_some()
             || old.writing.is_some()
-            // A dropped authority or socket cannot be renewed. Keep the gate for
-            // live owners (including temporarily late heartbeats), and still
-            // require the storage writer to prove an empty, confirmed outbox.
+            // What a phone was allowed to do ends with this generation. Its registration holds up the switch only while the
+            // receipt of a result may still arrive. Without it, the storage writer has to prove a confirmed outbox.
             || old.shared_lease.as_ref().is_some_and(|lease| {
                 lease.account.strong_count() != 0 && lease.connection.strong_count() != 0
-            })
+            }) && !store
+                .session(target.project_id, target.chat_area)?
+                .report_snapshot()?
+                .pending_reports
+                .is_empty()
         {
             return Err(Error::ProjectBusy);
         }
@@ -133,7 +156,7 @@ impl Runtimes {
             }
         }
         let generation = increment(registry.next)?;
-        let (selected, uncertain) = store.choose_conversation(area, wanted)?;
+        let (selected, uncertain) = store.select_conversation(area, wanted, import)?;
         // A late directory-sync error may already have changed ownership. Retire
         // all old handles in that case too, and require a fresh read, never replay.
         old.state.generation = 0;

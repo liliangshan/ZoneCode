@@ -3,7 +3,7 @@
 use super::reconnect::Wire;
 use super::*;
 use crate::remote::{Action, Office, registration::Registration};
-use crate::runtime::shared::{Access, Intent, Lease, Origin, Photos};
+use crate::runtime::shared::{Access, Intent, Lease, Origin, Photos, Until};
 mod photos;
 
 /// Exercise the actual owner handler between request forwarding and delivery to the calling viewer.
@@ -24,7 +24,7 @@ impl Relay<'_> {
             .reg
             .status(self.socket, self.store, self.runtime, self.target, true)
             .unwrap();
-        let answer = self.wire.exchange(&status);
+        let answer = self.wire.status(&status);
         assert_eq!(
             self.reg.registered(self.socket, &answer),
             Ok(self.target.chat_area)
@@ -105,14 +105,14 @@ async fn controller_matrix() {
             },
         )
         .await;
-    let mut reg = office.registration(&store, id).await.unwrap();
+    let reg = office.registration(&store, id).await.unwrap();
     let r = controlled(fixture, 8);
     r.open(&store, &startup, id);
     let main = target(&r, &store, (id, Area::Main));
     let parallel = target(&r, &store, (id, Area::Parallel));
     let session = store.session(id, Area::Main).unwrap();
     let mut wire = Wire::connect();
-    let socket = wire.open(&mut reg, &office, &store).await;
+    let socket = wire.open(&reg, &office).await;
     let mut host = Relay {
         wire,
         reg,
@@ -131,7 +131,8 @@ async fn controller_matrix() {
     if std::env::var_os("ZONECODE_PHOTO_CHECK").is_some() {
         photos::handoff(&mut host, &queue).await;
         host.reg.release_viewers(&store, &r, socket).unwrap();
-        host.wire.close(&mut host.reg, socket);
+        host.wire.close(&host.reg, socket);
+        report_controller_inputs(&store, id);
         r.shutdown();
         return;
     }
@@ -296,6 +297,10 @@ async fn controller_matrix() {
         "QUEUE_TARGET_CHANGED",
     )
     .await;
+    // Subscribe before resuming. Polling and decoding the entire queue every 5 ms
+    // competes with the very writer the matrix is waiting for. Keep one 8 s bound.
+    let finished = store.activity.subscribe();
+    store.activity.configure(true, false, false);
     r.change_queue(
         &store,
         main,
@@ -304,7 +309,31 @@ async fn controller_matrix() {
         },
     )
     .unwrap();
-    saved(&store, main, |q| q.results.len() == 9);
+    let until = Instant::now() + Duration::from_secs(8);
+    let mut committed = Vec::new();
+    for _ in &expected {
+        let Ok(notice) = finished.recv_timeout(until.saturating_duration_since(Instant::now()))
+        else {
+            let q = session.queue().unwrap();
+            panic!(
+                "timed out: rows={}, results={}, paused={}",
+                q.items.len(),
+                q.results.len(),
+                q.paused.is_some()
+            );
+        };
+        assert_eq!((notice.project_id, notice.chat_area), (id, Area::Main));
+        assert_eq!(notice.kind, crate::storage::activity::Kind::Succeeded);
+        committed.push(notice.execution_id);
+    }
+    store.activity.configure(false, false, false);
+    let done = session.queue().unwrap();
+    assert!(done.items.is_empty() && done.paused.is_none());
+    assert_eq!(done.results.len(), 9);
+    for ((row, item), run) in done.results.iter().zip(&paused.items).zip(committed) {
+        assert_eq!(row["executionId"], json!(run));
+        assert_eq!(row["itemId"], item["itemId"]);
+    }
     assert_eq!(received(&r, &store, main), expected);
     host.heartbeat();
     let status = host.read("web").await;
@@ -358,17 +387,27 @@ async fn controller_matrix() {
         Some("fixture")
     );
     assert_eq!(received(&r, &store, main), expected);
-    host.call("mini",json!({"op":"submit","submissionId":Uuid::new_v4(),"draftRevision":0,"queueId":queue,"prompt":"A"}),"").await;
+    // A late callback for the same recording must return the very same receipt, even
+    // when the viewer has to reconnect. It cannot repeat the original task.
+    let speech = json!({"op":"submit","submissionId":Uuid::new_v4(),"draftRevision":0,"queueId":queue,"prompt":"A"});
+    let saved_voice = host.call("mini", speech.clone(), "").await;
+    assert_eq!(host.call("web", speech, "").await, saved_voice);
     saved(&store, main, |q| {
         q.submissions
             .last()
             .is_some_and(|s| s["controls"][0]["state"] == "pending")
     });
     let pending = host.heartbeat();
-    let question = &pending["questions"][0]["id"];
-    assert!(question.is_string());
+    assert!(pending.get("waitReason").is_none());
+    assert_eq!(pending["waitingApproval"], false);
+    let question = pending["questions"][0]["id"].as_str().unwrap();
+    let owner = wait(&r, (id, Area::Main), Status::Running)
+        .execution
+        .unwrap();
+    assert_eq!(pending["runId"], json!(owner.execution_id));
+    host.read("mini").await;
     host.roundtrip(
-        json!({"type":"ask","viewer":"web","questionId":question}),
+        json!({"type":"ask","viewer":"mini","questionId":question}),
         "",
     )
     .await;
@@ -378,7 +417,58 @@ async fn controller_matrix() {
     saved(&store, main, |q| {
         q.items.first().is_some_and(|row| row["phase"] == "written")
     });
+    // Inject only synthetic provider and CLI events into the actual written queue head.
+    // The controller must receive neither external configuration nor the SDK argument/result.
+    let before = r.outline(id, Area::Main).unwrap();
+    let tool_event = |finish: bool| {
+        use crate::providers::{Answer, Call, RequestSignal};
+        let slot = r.registry.lock().unwrap().slots[&(id, Area::Main)].clone();
+        let mut area = slot.lock().unwrap();
+        let stream = area.stream.as_mut().unwrap();
+        if finish {
+            stream.ingest(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"fixture-call","content":"private-output"}]}}),false).unwrap();
+            return;
+        }
+        let owner = stream.owner;
+        let request = Uuid::new_v4();
+        let answer = Answer {
+            calls: vec![Call {
+                id: "fixture-call".into(),
+                name: "Read".into(),
+                arguments: json!({"file_path":"/fixture/never-publish"}),
+            }],
+            ..Default::default()
+        };
+        stream.observe_request(owner, request, None, false, RequestSignal::Sending);
+        stream.observe_request(
+            owner,
+            request,
+            None,
+            false,
+            RequestSignal::Response("fixture-message"),
+        );
+        stream.bind_calls(request, &answer.calls, &store, false, None);
+        stream.observe_request(
+            owner,
+            request,
+            None,
+            false,
+            RequestSignal::Completed(&answer),
+        );
+        stream.ingest(&json!({"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"fixture-call","name":"Read","input":{"file_path":"/fixture/never-publish"}}]}}),false).unwrap();
+    };
+    tool_event(false);
+    assert!(!r.matches_outline(&before));
+    let active = host.heartbeat();
+    assert_eq!(active["toolNames"], json!(["Read"]));
+    assert!(
+        !active.to_string().contains("never-publish")
+            && !active.to_string().contains("fixture-call")
+    );
+    tool_event(true);
     let first = host.heartbeat();
+    assert!(first.get("toolNames").is_none() && !first.to_string().contains("private-output"));
+    assert_eq!(active["runId"], first["runId"]);
     let original = host.read("web").await;
     let mut delayed = json!({"op":"stop","queueId":queue,"queueVersion":original["version"],"runId":first["runId"]});
     let pending_stop = host
@@ -518,7 +608,7 @@ async fn controller_matrix() {
     let waiting=host.call("mini",json!({"op":"submit","queueId":queue,"submissionId":Uuid::new_v4(),"draftRevision":1,"prompt":"keep-paused"}),"").await;
     host.call("web",json!({"op":"begin","queueId":queue,"itemId":waiting["receipt"]["itemId"],"itemRevision":1}),"").await;
     host.reg.release_viewers(&store, &r, socket).unwrap();
-    host.wire.close(&mut host.reg, socket);
+    host.wire.close(&host.reg, socket);
     let detached = session.queue().unwrap();
     assert_eq!(detached.items[0]["state"], "waiting");
     assert_eq!(detached.items[0]["text"], "keep-paused");
@@ -534,6 +624,7 @@ async fn controller_matrix() {
         .is_err()
     );
     assert_eq!(received(&r, &store, main), expected);
+    report_controller_inputs(&store, id);
     r.shutdown();
 }
 
@@ -557,7 +648,7 @@ fn shared_disposition(tail: bool) {
         let t = target(&r, &store, (p.project_id, Area::Main));
         let session = store.session(p.project_id, t.chat_area).unwrap();
         let proof = Arc::new(());
-        let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+        let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
         let access = Access {
             target: t,
             viewer: "isolated-client".into(),
@@ -566,7 +657,9 @@ fn shared_disposition(tail: bool) {
             deadline: Instant::now() + Duration::from_secs(30),
             lease: Lease {
                 scope: "scope".into(),
+                provenance: None,
                 account: Arc::downgrade(&proof),
+                link: Arc::downgrade(&proof),
                 connection: Arc::downgrade(&clock),
                 expires: u64::MAX,
             },

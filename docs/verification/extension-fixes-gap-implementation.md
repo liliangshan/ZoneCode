@@ -412,7 +412,7 @@
 
 ### 首跑与改动依据
 
-- 改前 `rm4_` 和 `z31_stop_late_terminal` 11/11（16.84 秒），包括 [两种请求截止](../../src-tauri/src/remote/registration/tests/waits/stop.rs#L94-L148)及[撤权后迟到](../../src-tauri/src/remote/registration/tests/waits.rs#L735-L802)。新组首跑 5/6：[原处理器短读](../../src-tauri/src/remote/registration/tests/waits/stop/boundaries.rs#L332-L376)已观测到一个终态、一个已确认的取消结果、一次会话锁拒绝，交还锁后原登记及租约仍有效、请求未过期，回复却是 `QUEUE_OUTCOME_UNKNOWN`。不是根据外层登录成功推断应当取消。
+- 改前 `rm4_` 和 `z31_stop_late_terminal` 11/11（16.84 秒），包括 [两种请求截止](../../src-tauri/src/remote/registration/tests/waits/stop.rs#L94-L148)及[撤权后迟到](../../src-tauri/src/remote/registration/tests/waits.rs#L735-L802)。新组首跑 5/6：[原处理器短读](../../src-tauri/src/remote/registration/tests/waits/stop/boundaries.rs#L326-L370)已观测到一个终态、一个已确认的取消结果、一次会话锁拒绝，交还锁后原登记及租约仍有效、请求未过期，回复却是 `QUEUE_OUTCOME_UNKNOWN`。不是根据外层登录成功推断应当取消。
 - [停止授权](../../src-tauri/src/runtime/shared.rs#L401-L485)仍要求已写入的原执行和修订。只在收到 `Cancelled` 且读到唯一已确认取消后区分[登录拒绝与锁忙](../../src-tauri/src/remote/registration/operations.rs#L513-L547)。遇忙退出槽内回调，以原请求、连接和账号最早截止为限等待一次锁可用；获锁即释放，不把可用当作授权。[重新核对一次](../../src-tauri/src/runtime/shared.rs#L997-L1108)原目标、登录代和绑定、租约、原提交回执、执行、共享范围与整条取消结果；再忙或证据变化仍不确定。保留[外层复核](../../src-tauri/src/remote/registration/operations.rs#L469-L497)，不重发中断，不延长期限。
 - 扩充负例时，仅换草稿修订、随后仅换客户端号分别暴露了错误成功；补齐完整原回执、原指纹及范围内唯一客户端绑定。一次编译因本机空间不足（`No space left on device`）未进入测试，清理旧增量构建缓存后复跑；没有调整截止时间或放宽断言。
 

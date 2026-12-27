@@ -878,11 +878,13 @@ test('message copy: user originals, private attachment labels and language switc
     send({type:'message/append',message:{id:'private',role:'user',privateAttachmentPrompt:true,text:'not displayed',segments:[
       {kind:'text',id:'first',text:'public line'}, {kind:'text',id:'second',sourceText:'second line'}]}});
     send({type:'message/append',message:{id:'blank',role:'user',text:'  ',segments:[]}});
+    send({type:'message/append',message:{id:'invalid-time',role:'user',createdAt:9e15,text:'legacy',segments:[]}});
     send({type:'message/append',message:{id:'image-result-fixture',role:'user',segments:[{kind:'text',text:'status'}]}});
     send({type:'i18n/update',language:'de'});
   });
   await expect(button).toHaveAccessibleName('Kopieren');
   await expect(chat.locator('[data-id=blank] .user-message-copy,[data-id=image-result-fixture] .user-message-copy')).toHaveCount(0);
+  await expect(chat.locator('[data-id=private] time,[data-id=invalid-time] time')).toHaveCount(0);
   const label=chat.locator('[data-id=private] .user-message-copy');
   await expect(label).toHaveAccessibleName('Kopieren');await label.hover();await label.click();
   await copied('public line\nsecond line');await expect(input).toHaveValue('draft');

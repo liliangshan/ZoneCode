@@ -29,8 +29,7 @@ async fn exercise(point: Point, clock: Clock, fence: bool) {
         peer.cancel_frame(&l),
     ];
     let mut frame = l.stop_frame(owner.execution_id);
-    let version = l.reg.probes[&Area::Main].version;
-    let seq = l.reg.seq;
+    let version = l.reg.now().held(Area::Main).unwrap().version;
     let open = (point == Point::Queued).then(|| gate(&l));
     let probe = Arc::new(Probe::default());
     let has_write = matches!(point, Point::Written | Point::Saved);
@@ -60,7 +59,7 @@ async fn exercise(point: Point, clock: Clock, fence: bool) {
                 );
                 assert!(Instant::now() >= cutoff);
             }
-            let mut state = l.office.session.try_lock().unwrap();
+            let mut state = l.office.session.try_write().unwrap();
             if fence {
                 state.fence();
             }
@@ -92,7 +91,7 @@ async fn exercise(point: Point, clock: Clock, fence: bool) {
             written(&l.r, l.target).await;
             assert_eq!(l.r.stop_flags(owner), (false, true));
         }
-        let mut state = l.office.session.try_lock().unwrap();
+        let mut state = l.office.session.try_write().unwrap();
         let session = l.store.session(owner.project_id, owner.chat_area).unwrap();
         if point == Point::Saved {
             release(l._root.path());
@@ -132,15 +131,12 @@ async fn exercise(point: Point, clock: Clock, fence: bool) {
     drop(handler);
     reply_code(&frame, reply, "STALE_TARGET");
     // No heartbeat, handler, or call to can_publish between the reply and this snapshot.
-    let seen = l.reg.clients.viewer_evidence(&a, &frame).1.is_some();
-    let retained = (
-        l.reg.checked,
-        l.reg.socket == Some(l.socket),
-        l.reg.hello.is_some(),
-        l.reg.seq,
-        l.reg.probes.len(),
-        seen,
-    );
+    let seen = l.reg.now().clients.viewer_evidence(&a, &frame).1.is_some();
+    let usable = l.reg.is_open(l.socket);
+    let retained = {
+        let now = l.reg.now();
+        (usable, now.areas.len(), seen)
+    };
     assert_eq!(now() >= account, expired);
     assert_eq!(l.reg.epoch.live().is_err(), fence);
     let live = a.lease.live();
@@ -175,11 +171,11 @@ async fn exercise(point: Point, clock: Clock, fence: bool) {
     );
     control.verify().await;
     if global {
-        assert_eq!(retained, (false, false, false, 0, 0, false));
+        assert_eq!(retained, (false, 0, false));
         assert!(!live && !confirmed);
         revoked_routes(&mut l, &a, &peer, &originals).await;
     } else {
-        assert_eq!(retained, (true, true, true, seq, 2, true));
+        assert_eq!(retained, (true, 2, true));
         let valid = clock == Clock::Request;
         assert_eq!((live, confirmed), (valid, valid));
         assert_eq!(l.r.shared_read(&l.store, &a, None).is_ok(), valid);

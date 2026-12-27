@@ -24,6 +24,7 @@ async function desktop(page: Page) {
         if (cmd==='list_projects') return {setup:{finished:true},projects,systemEvents:true};
         if (cmd==='list_providers') return [];
         if (cmd==='watch_system') {events=args.events; return;}
+        if (cmd==='watch_browser') return;
         if (cmd==='save_preferences') {const p=args.preferences; preferences.push([p.finished,p.question,p.authorization]);return;}
         if (cmd==='diagnostics') {
           calls.push(args.operation);

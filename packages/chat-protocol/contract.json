@@ -1,6 +1,8 @@
 {
   "version": 1,
   "optionalDisplay": {
+    "taskView usage segment.elapsedMs": "nonnegative active task milliseconds at completion of this modelRequestId, cumulative across steps, not per-call latency",
+    "taskView usage segment.completedAtMs": "local host completion of this modelRequestId, positive Unix milliseconds within Date range; not the task or usage update time",
     "queue/snapshot.snapshot.keptStep": "v1 read-only retryStep decision validated against the current unclaimed manual head, generation and turn",
     "queue/snapshot.snapshot.keptSteps": "v1 read-only ordered keep-step links for this waiting head and anchor, unique turns and executions, maximum 4096; no execution capability",
     "taskView.clearTail": "ordered reviewed missing tail on explicit clear; start = revision/1000000 - saved count - tail count",
@@ -9,6 +11,8 @@
     "taskView.phaseLink": "v1 later turn, executionId and generation checked against the accepted queue and its prior held claim",
     "nativeTodos/snapshot.snapshot.rebuild": "positive safe integer, legacy defaults to 0",
     "taskHistory/result.detail.missingReplies": "true",
+    "taskHistory/result.rows[].endedReason": "moved|identity|target|revoked|unclear|signedOut|otherAccount|unproven|unknown; local history only, absence is not an ACK",
+    "queue/snapshot.snapshot.canForceContinue": "boolean, explicit one-shot desktop follow-up on the current unknown ordinary head only",
     "queue/snapshot.snapshot.reconnect": "boolean",
     "queue/snapshot.snapshot.reread": "true when reconnect=true",
     "queue/snapshot.snapshot.items[].failureReason": "attachment|autoContinue"
@@ -24,6 +28,7 @@
     "queue/edit": {"queueId":"id","itemId":"id","revision":"uint","action":"begin|cancel|save|remove"},
     "queue/pause": {"queueId":"id","version":"uint"},
     "queue/resume": {"queueId":"id","version":"uint"},
+    "queue/continueItem": {"queueId":"id","version":"uint","generation":"uint","itemId":"id","revision":"uint","executionId":"id"},
     "queue/reviewStop": {"queueId":"id","version":"uint","itemId":"id","revision":"uint","executionId":"id"},
     "queue/pick": {"queueId":"id","itemId":"id","revision":"uint","requestId":"id"},
     "queue/preview": {"queueId":"id","itemId":"id","revision":"uint","requestId":"id","resourceId":"id"},

@@ -10,12 +10,9 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,17 +23,6 @@ import (
 type zcRemote struct {
 	conn *websocket.Conn
 	csrf string
-}
-
-// zcExchange writes one message with a bounded deadline. Only validated fixture connections are used.
-func zcExchange(t *testing.T, c *websocket.Conn, value any) {
-	t.Helper()
-	if err := c.SetWriteDeadline(time.Now().Add(4 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.WriteJSON(value); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // zcNext waits for one specific response, tolerating only the controller's viewer notifications.
@@ -66,17 +52,6 @@ func zcNext(t *testing.T, c *websocket.Conn, expected string) json.RawMessage {
 	return nil
 }
 
-// zcCrossSocket establishes a loopback transport and leaves hello consumption to its caller.
-func zcCrossSocket(t *testing.T, host string, headers http.Header) *websocket.Conn {
-	t.Helper()
-	conn, _, err := websocket.DefaultDialer.Dial("ws://"+host+"/workspace/ws", headers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return conn
-}
-
 // zcPhotoRequest creates a web fixture request against the ephemeral controller only.
 func zcPhotoRequest(t *testing.T, origin, endpoint, mime string, body []byte) *http.Request {
 	t.Helper()
@@ -91,10 +66,10 @@ func zcPhotoRequest(t *testing.T, origin, endpoint, mime string, body []byte) *h
 	return r
 }
 
-// zcUpload stages three distinguishable JPEGs under the current area and returns only their refs.
-func zcUpload(t *testing.T, client *http.Client, origin string, route Frame, epoch string) json.RawMessage {
+// Produce the expected normalized digests locally, then stage only the positions of each real request.
+func zcPictures(t *testing.T) (json.RawMessage, map[string][]byte) {
 	t.Helper()
-	query := url.Values{"workspacePath": {route.WorkspacePath}, "chatArea": {route.ChatArea}, "conversationId": {route.ConversationID}, "target": {route.Target}, "targetVersion": {fmt.Sprint(route.TargetVersion)}, "queue": {"1"}, "epoch": {epoch}}
+	pictures := map[string][]byte{}
 	var refs []string
 	for _, shade := range []uint8{25, 105, 230} {
 		var buffer bytes.Buffer
@@ -107,7 +82,52 @@ func zcUpload(t *testing.T, client *http.Client, origin string, route Frame, epo
 		if err := jpeg.Encode(&buffer, pixels, nil); err != nil {
 			t.Fatal(err)
 		}
-		req := zcPhotoRequest(t, origin, "input-images?"+query.Encode(), "image/jpeg", buffer.Bytes())
+		decoded, err := jpeg.Decode(bytes.NewReader(buffer.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var normalized bytes.Buffer
+		if err = jpeg.Encode(&normalized, decoded, &jpeg.Options{Quality: 88}); err != nil {
+			t.Fatal(err)
+		}
+		ref := inputDay(time.Now()) + "/" + Digest(normalized.String())
+		refs = append(refs, ref)
+		pictures[ref] = buffer.Bytes()
+	}
+	out, err := json.Marshal(refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, pictures
+}
+
+func zcUpload(t *testing.T, client *http.Client, origin string, route Frame, pictures map[string][]byte, token string) int {
+	t.Helper()
+	query := url.Values{"workspacePath": {route.WorkspacePath}, "chatArea": {route.ChatArea}, "conversationId": {route.ConversationID}, "target": {route.Target}, "targetVersion": {fmt.Sprint(route.TargetVersion)}, "queue": {"1"}, "epoch": {route.Epoch}}
+	var intent queueIntent
+	if err := json.Unmarshal(route.Queue, &intent); err != nil {
+		t.Fatal(err)
+	}
+	if intent.Images == nil {
+		return 0
+	}
+	count := 0
+	for index, pic := range *intent.Images {
+		data := pictures[pic.Ref]
+		if data == nil {
+			continue
+		} // retained handle or deliberately missing part
+		req := zcPhotoRequest(t, origin, "input-images?"+query.Encode(), "image/jpeg", data)
+		if token != "" {
+			req.Header.Del("Cookie")
+			req.Header.Del("Origin")
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Referer", testMiniReferer)
+			req.Header.Set("X-CSRF-Token", route.CSRF)
+		}
+		req.Header.Set("X-Queue-View", route.ViewRevision)
+		req.Header.Set("X-Queue-Request", route.RequestID)
+		req.Header.Set("X-Queue-Index", fmt.Sprint(index))
 		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -120,13 +140,12 @@ func zcUpload(t *testing.T, client *http.Client, origin string, route Frame, epo
 		if err != nil || res.StatusCode != 200 || !inputRefPattern.MatchString(saved.InputImage) {
 			t.Fatalf("input image upload: %d", res.StatusCode)
 		}
-		refs = append(refs, saved.InputImage)
+		if saved.InputImage != pic.Ref {
+			t.Fatal("unexpected normalized photo")
+		}
+		count++
 	}
-	out, err := json.Marshal(refs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return count
 }
 
 // zcPreview waits in parallel with the native owner. Report only the JPEG digest or a denial.
@@ -166,49 +185,21 @@ func TestZoneCodeCross(t *testing.T) {
 	if err != nil || u.Hostname() != "127.0.0.1" {
 		t.Fatal("expected IPv4 loopback")
 	}
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	if err = listener.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), os.Getenv("ZONECODE_OFFICE_TEST_BINARY"), "--exact", "--ignored", "runtime::tests::fifo::cross::controller_matrix")
-	cmd.Env = append(os.Environ(), "ZONECODE_OFFICE_TEST_PORT="+u.Port(), fmt.Sprintf("ZONECODE_FRAME_PORT=%d", listener.Addr().(*net.TCPAddr).Port))
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-		if t.Failed() {
-			t.Logf("native assertions: %s", output.String())
-		}
-	}()
-	pipe, err := listener.AcceptTCP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pipe.Close()
-	if err = pipe.SetDeadline(time.Now().Add(40 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	pipe, native := zcStartNative(t, u, "runtime::tests::fifo::cross::controller_matrix")
 	web := dial(t, server, "")
-	mini := zcCrossSocket(t, u.Host, http.Header{"Authorization": {"Bearer " + token}, "Referer": {testMiniReferer}})
+	mini := zcSocket(t, u.Host, http.Header{"Authorization": {"Bearer " + token}, "Referer": {testMiniReferer}})
 	zcNext(t, mini, "hello")
 	viewers := map[string]zcRemote{"web": {web, "csrf"}, "mini": {mini, csrf}}
 	scanner := bufio.NewScanner(pipe)
 	scanner.Buffer(make([]byte, 4096), 256*1024)
 	var host *websocket.Conn
 	var pending *websocket.Conn
+	proofs := map[*websocket.Conn]string{}
 	var request, relay, browser, epoch string
 	var route Frame
-	var replies, questions, previews int
+	var replies, questions, previews, staged, toolStarts, toolClears int
+	var toolRun string
+	var pictures map[string][]byte
 	var preview chan json.RawMessage
 	var expired, disconnected bool
 	for scanner.Scan() {
@@ -222,29 +213,36 @@ func TestZoneCodeCross(t *testing.T) {
 		var response json.RawMessage
 		switch input.Type {
 		case "open":
-			h := http.Header{}
-			h.Set("Authorization", "Bearer extension-token")
-			h.Set("X-Computer-ID", "a")
-			h.Set("X-Computer-Credential", "computer-secret")
-			h.Set("X-Computer-Version", "1")
-			host = zcCrossSocket(t, u.Host, h)
+			host = zcHostSocket(t, u.Host, scanner.Bytes())
 			response = zcNext(t, host, "hello")
-			var hello Frame
-			if json.Unmarshal(response, &hello) != nil || hello.Epoch == "" {
-				t.Fatal("missing epoch")
-			}
-			epoch = hello.Epoch
+			epoch = zcMounted(t, response, epoch)
+		case "workspace.attach":
+			response = zcMount(t, host, scanner.Bytes())
 		case "workspace.status":
+			route = Frame{} // An omitted field clears that capability; never merge two statuses.
 			if err = json.Unmarshal(scanner.Bytes(), &route); err != nil {
 				t.Fatal(err)
 			}
-			zcExchange(t, host, json.RawMessage(scanner.Bytes()))
+			if len(route.ToolNames) != 0 {
+				if len(route.ToolNames) != 1 || route.ToolNames[0] != "Read" || route.RunID == "" || route.SessionID == "" || route.ChatArea != "main" || bytes.Contains(scanner.Bytes(), []byte("never-publish")) {
+					t.Fatal("unexpected tool projection")
+				}
+				toolStarts++
+				toolRun = route.RunID
+			} else if toolRun != "" && route.RunID == toolRun {
+				toolClears++
+				toolRun = ""
+			}
+			zcSend(t, host, json.RawMessage(scanner.Bytes()))
 			response = zcNext(t, host, "queue.registered")
 		case "upload":
 			if !photos || pending != nil || expired {
 				t.Fatal("unexpected upload")
 			}
-			response = zcUpload(t, server.Client(), server.URL, route, epoch)
+			if !route.InputImages || route.MaxInputImages != 5 || route.InputMarkdown || route.FileResultV1 {
+				t.Fatal("incorrect media declaration")
+			}
+			response, pictures = zcPictures(t)
 		case "preview":
 			if !photos || preview != nil || pending != nil {
 				t.Fatal("overlapping preview")
@@ -254,6 +252,7 @@ func TestZoneCodeCross(t *testing.T) {
 				t.Fatal(err)
 			}
 			body["computerId"], body["workspacePath"], body["chatArea"], body["conversationId"] = route.ComputerID, route.WorkspacePath, route.ChatArea, route.ConversationID
+			body["viewRevision"] = proofs[web]
 			body["target"], body["targetVersion"], body["epoch"] = route.Target, route.TargetVersion, epoch
 			data, e := json.Marshal(body)
 			if e != nil {
@@ -319,13 +318,24 @@ func TestZoneCodeCross(t *testing.T) {
 			}
 			request = ID()
 			frame := Frame{Type: "queue.request", CSRF: viewer.csrf, RequestID: request, ComputerID: route.ComputerID, WorkspacePath: route.WorkspacePath,
-				ChatArea: route.ChatArea, ConversationID: route.ConversationID, Target: route.Target, TargetVersion: route.TargetVersion, Epoch: epoch, Queue: input.Queue}
+				ChatArea: route.ChatArea, ConversationID: route.ConversationID, Target: route.Target, TargetVersion: route.TargetVersion, Epoch: epoch, ViewRevision: proofs[viewer.conn], Queue: input.Queue}
 			if input.Type == "ask" {
 				frame.Type, frame.QuestionID, frame.Selections = "question.answer", input.QuestionID, []QuestionChoice{{Selected: []int{0}}}
 			} else if input.Type == "denied" {
 				frame.CSRF = "invalid-fixture-csrf"
 			}
-			zcExchange(t, viewer.conn, frame)
+			// Within seconds this test asks for what takes people minutes. The limits have tests of their own.
+			app.mu.Lock()
+			clear(app.attempts)
+			app.mu.Unlock()
+			if photos && !expired && input.Type == "call" {
+				bearer := ""
+				if viewer.conn == mini {
+					bearer = token
+				}
+				staged += zcUpload(t, server.Client(), server.URL, frame, pictures, bearer)
+			}
+			zcSend(t, viewer.conn, frame)
 			if input.Type == "denied" {
 				response = zcNext(t, viewer.conn, "error")
 				break
@@ -341,7 +351,7 @@ func TestZoneCodeCross(t *testing.T) {
 			if pending == nil || json.Unmarshal(scanner.Bytes(), &result) != nil || result.RequestID != request || result.BrowserID != browser || result.RelayID != relay || result.Epoch != epoch {
 				t.Fatal("uncorrelated owner reply")
 			}
-			zcExchange(t, host, json.RawMessage(scanner.Bytes()))
+			zcSend(t, host, json.RawMessage(scanner.Bytes()))
 			kind := "queue.result"
 			if input.Type == "question.answered" {
 				kind = input.Type
@@ -353,6 +363,9 @@ func TestZoneCodeCross(t *testing.T) {
 			var delivered Frame
 			if json.Unmarshal(response, &delivered) != nil || delivered.RequestID != request || delivered.Code != result.Code {
 				t.Fatal("viewer received a different adjudication")
+			}
+			if delivered.ViewRevision != "" {
+				proofs[pending] = delivered.ViewRevision
 			}
 			pending = nil
 		case "close":
@@ -368,11 +381,20 @@ func TestZoneCodeCross(t *testing.T) {
 	if err = scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err = cmd.Wait(); err != nil || !strings.Contains(output.String(), "1 passed") || pending != nil {
-		t.Fatal("native matrix did not finish", err)
+	main, parallel := native.inputs(t)
+	if pending != nil {
+		t.Fatal("unanswered viewer request")
 	}
+	counts := map[string]int{"replies": replies, "questions": questions, "previews": previews, "inputs": main, "parallelInputs": parallel}
+	if photos && expired {
+		counts["staged"], counts["expired"] = staged, 1
+	}
+	if !photos {
+		counts["toolStarts"], counts["toolClears"] = toolStarts, toolClears
+	}
+	zcEvidence(t, "passed", counts)
 	if photos {
-		if !expired || !disconnected || preview != nil || previews < 5 || replies < 16 || questions != 0 {
+		if !expired || !disconnected || preview != nil || previews < 8 || replies < 25 || questions != 0 {
 			t.Fatal("image handoff checks incomplete")
 		}
 	} else if questions != 1 || replies < 30 {
@@ -384,7 +406,7 @@ func TestZoneCodeCross(t *testing.T) {
 		}
 	})
 	if photos {
-		t.Logf("photo relay: both viewers closed; expired staging; CLI [B,C]+caption, [A,B] only; preview checks=%d, queue replies=%d, direct commands=0", previews, replies)
+		t.Logf("photo relay: both viewers closed; expired staging; CLI [B,C]+caption, [B,A] only; preview checks=%d, queue replies=%d, direct commands=0", previews, replies)
 	} else {
 		t.Logf("native/web/mini protocol: 9 submit-edit pairs; queue replies=%d, answers=%d, direct commands=0", replies, questions)
 	}

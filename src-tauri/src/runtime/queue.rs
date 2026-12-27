@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use uuid::Uuid;
 
 mod unadmitted;
@@ -23,13 +24,40 @@ pub(super) enum Dispatch<'a> {
 }
 
 /// A queue operation is never relative to the currently selected sidebar row.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueueTarget {
     pub project_id: Uuid,
     pub chat_area: Area,
     pub generation: u64,
     pub queue_id: Uuid,
+}
+
+/// The host selects the current UI language, never arbitrary follow-up text.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FollowUpLanguage {
+    ZhCn,
+    ZhTw,
+    En,
+    Ja,
+    Ko,
+    Fr,
+    De,
+}
+
+impl FollowUpLanguage {
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::ZhCn => "继续",
+            Self::ZhTw => "繼續",
+            Self::En => "Continue",
+            Self::Ja => "続けてください",
+            Self::Ko => "계속해 주세요",
+            Self::Fr => "Continuez",
+            Self::De => "Bitte fortfahren",
+        }
+    }
 }
 
 /// Row changes compare item revisions; whole-queue decisions compare the displayed snapshot version.
@@ -86,6 +114,13 @@ pub enum QueueAction {
     RetryStep {
         version: u64,
         execution_id: Uuid,
+    },
+    ForceContinue {
+        version: u64,
+        item_id: Uuid,
+        revision: u64,
+        execution_id: Uuid,
+        language: FollowUpLanguage,
     },
     Review {
         version: u64,
@@ -166,6 +201,62 @@ impl ReviewCommit {
         }
         Ok(Some(witness))
     }
+    /// A follow-up is a new local message, never the old payload or the composer's draft.
+    /// Its position, not its title, makes it the next input to this conversation.
+    fn stage_follow_up(
+        &self,
+        store: &Store,
+        q: &mut Queue,
+        language: FollowUpLanguage,
+    ) -> Result<()> {
+        let t = self.target;
+        store.request_settings(t.project_id, t.chat_area, |prefs, catalog| {
+            let key = catalog
+                .model_key(prefs.normal_model_id.or(catalog.default_model_id))
+                .ok_or(Error::InvalidReference)?;
+            catalog.active_model(key.provider_id, &key.model_id)?;
+            Ok(())
+        })?;
+        let item = Uuid::new_v4();
+        let submission = Uuid::new_v4();
+        let receipt = super::SubmissionReceipt {
+            kind: super::ReceiptKind::Saved,
+            project_id: t.project_id,
+            chat_area: t.chat_area,
+            generation: t.generation,
+            execution: None,
+            queue_id: t.queue_id,
+            item_id: item,
+            submission_id: submission,
+            draft_revision: 0,
+            version: self.version,
+        };
+        let mut record = json!(receipt);
+        record["followUpOf"] = json!(self.owner.execution_id);
+        let sequence = increment(q.submissions.len() as u64)?;
+        // In a new batch, membership follows submission order. Keep all previous
+        // receipts in their relative order, including removed and edited rows.
+        let pos = match q.items.first() {
+            Some(next) => q
+                .submissions
+                .iter()
+                .position(|r| r["itemId"] == next["itemId"])
+                .ok_or(Error::InvalidReference)?,
+            None => q.submissions.len(),
+        };
+        q.submissions.insert(pos, record);
+        q.items.insert(
+            0,
+            json!({
+                "projectId":t.project_id, "chatArea":t.chat_area, "queueId":t.queue_id,
+                "itemId":item, "submissionId":submission, "revision":1, "sequence":sequence,
+                "submittedAtMs":super::timing::wall_ms(),
+                "text":language.prompt(), "state":"waiting", "attachments":[]
+            }),
+        );
+        Ok(())
+    }
+
     fn record<'a>(&self, q: &'a Queue) -> Result<&'a Value> {
         let mut rows = q.submissions.iter().filter(|r| {
             r["itemId"] == json!(self.item) || r["submissionId"] == json!(self.submission)
@@ -566,21 +657,27 @@ impl QueueAction {
 }
 
 impl Runtimes {
-    /// Identity only. Never call with_queue or hold a process lock during history I/O.
+    /// Identity only. Never call with_queue or hold a process lock during history I/O. An area that is busy with its disk
+    /// delays this answer, but nobody who needs the registry meanwhile.
     pub fn matches_history_view(&self, target: QueueTarget) -> bool {
         let key = (target.project_id, target.chat_area);
-        let registry = locked(&self.registry);
-        !registry.closed
-            && !registry.exiting
-            && !registry.closing.contains_key(&key.0)
-            && registry.slots.get(&key).is_some_and(|slot| {
-                let area = locked(slot);
-                area.state.generation == target.generation
-                    && area
-                        .queue
-                        .as_ref()
-                        .is_some_and(|q| q.queue_id == target.queue_id)
-            })
+        let current = || {
+            let registry = locked(&self.registry);
+            let ending =
+                registry.closed || registry.exiting || registry.closing.contains_key(&key.0);
+            registry.slots.get(&key).filter(|_| !ending).cloned()
+        };
+        let Some(slot) = current() else {
+            return false;
+        };
+        let same = {
+            let area = locked(&slot);
+            let queue = area.queue.as_ref();
+            area.state.generation == target.generation
+                && queue.is_some_and(|q| q.queue_id == target.queue_id)
+        };
+        // It may have been closed or replaced while we waited for the area.
+        same && current().is_some_and(|now| Arc::ptr_eq(&now, &slot))
     }
 
     /// Take the current generation only, then release the registry before doing this area's disk I/O.
@@ -588,6 +685,18 @@ impl Runtimes {
         &self,
         store: &Store,
         target: QueueTarget,
+        work: impl FnOnce(&mut Instance, Queue) -> Result<T>,
+    ) -> Result<T> {
+        self.with_queue_reader(store, target, |s| s.request_queue(), work)
+    }
+
+    /// Delivery and ordinary requests share every slot and lifecycle check.
+    /// Only the session knows which committed image the reader may observe.
+    pub(super) fn with_queue_reader<T>(
+        &self,
+        store: &Store,
+        target: QueueTarget,
+        read: impl FnOnce(&crate::storage::Session<'_>) -> Result<Queue>,
         work: impl FnOnce(&mut Instance, Queue) -> Result<T>,
     ) -> Result<T> {
         let key = (target.project_id, target.chat_area);
@@ -617,7 +726,7 @@ impl Runtimes {
         }
         // Requests see neither a speculative after-image nor a stale baseline.
         // Recovery uses read_queue instead: it must inspect the physical witness.
-        let queue = area.read_queue_with(store, |s| s.request_queue())?;
+        let queue = area.read_queue_with(store, read)?;
         work(&mut area, queue)
     }
 
@@ -629,6 +738,15 @@ impl Runtimes {
         action: QueueAction,
     ) -> Result<()> {
         self.apply_queue_change(store, target, action, None)
+    }
+
+    /// Whether this click needs the phone's registration first: the next task came from a phone, and nothing allows it to go
+    /// on now. Reading an outdated queue answers no, and the ordinary click then explains itself.
+    pub fn waits_for_phone(&self, store: &Store, target: QueueTarget, version: u64) -> bool {
+        let waits = self.with_queue(store, target, |area, q| {
+            Ok(q.version == version && area.waits_for_grant(&q))
+        });
+        waits.unwrap_or(false)
     }
 
     /// Commit a user-requested continuation only while the original slot is idle, ready and still
@@ -666,8 +784,12 @@ impl Runtimes {
             }) {
                 return Err(Error::StaleRevision);
             }
+            let follow_up = match &action {
+                QueueAction::ForceContinue { language, .. } => Some(*language),
+                _ => None,
+            };
             let resume_flow = matches!(action, QueueAction::ResumeFlow { .. });
-            if resume_flow
+            if (resume_flow || follow_up.is_some())
                 && (!area.can_send_direct()
                     || area.driver.is_some()
                     || area.wait.is_some()
@@ -678,16 +800,43 @@ impl Runtimes {
             {
                 return Err(Error::ProjectBusy);
             }
+            // Consume the exact reviewed claim and save its follow-up in one barrier.
+            // Never release a waiting successor between the two operations.
+            let action = if let QueueAction::ForceContinue {
+                version,
+                item_id,
+                revision,
+                execution_id,
+                ..
+            } = action
+            {
+                let head = q.items.first().ok_or(Error::StaleRevision)?;
+                if q.head != Some(item_id)
+                    || head["revision"] != revision
+                    || q.version != version
+                    || area.state.context_lost
+                    || head["directOnly"] == true
+                    || !head["imageTaskId"].is_null()
+                    || head["autoCompacting"] == true
+                    || head["taskFlow"] == true
+                    || head.get("flowDone").is_some()
+                    || q.items.iter().skip(1).any(|row| row["state"] == "unknown")
+                {
+                    return Err(Error::StaleRevision);
+                }
+                QueueAction::Review {
+                    version,
+                    execution_id,
+                    keep_paused: false,
+                }
+            } else {
+                action
+            };
             if matches!(
                 action,
                 QueueAction::Resume { .. } | QueueAction::ResumeFlow { .. }
-            ) && q.items.first().is_some_and(|row| {
-                row.get("sharedScope").is_some_and(|scope| {
-                    area.shared_lease
-                        .as_ref()
-                        .is_none_or(|lease| !lease.permits(scope))
-                })
-            }) {
+            ) && area.waits_for_grant(&q)
+            {
                 return Err(Error::StaleRevision);
             }
             let review = matches!(
@@ -707,18 +856,26 @@ impl Runtimes {
                 && let Some(fields) = item.as_object_mut()
             {
                 fields.remove("sharedScope");
+                fields.remove("sharedProvenance");
                 fields.remove("sharedDesktop");
                 fields.remove("sharedImages");
             }
             let preimage = resume_flow.then(|| q.fingerprint()).transpose()?;
             let decision = ReviewCommit::capture(target, &q, &action)?;
-            let session = if resume_flow || matches!(action, QueueAction::ClearFlow { .. }) {
+            let session = if follow_up.is_some()
+                || resume_flow
+                || matches!(action, QueueAction::ClearFlow { .. })
+            {
                 area.recovery_session(store)?
             } else {
                 store.session(target.project_id, target.chat_area)?
             };
             if !action.apply(&mut q, &session)? {
                 return Ok(());
+            }
+            if let Some(language) = follow_up {
+                let reviewed = decision.ok_or(Error::StaleRevision)?;
+                reviewed.stage_follow_up(store, &mut q, language)?;
             }
             // Keep the durable pause until the new claim (or a preflight
             // pause) replaces it. No intermediate unpaused, ticketless row.
@@ -729,6 +886,11 @@ impl Runtimes {
             Ok(())
         })
     }
+}
+
+/// Whether an item is part of the conversation with the model, unlike a direct command.
+fn continues(item: &Value) -> bool {
+    item["directOnly"] != true || item["modelRole"] == "compaction"
 }
 
 impl Instance {
@@ -1034,6 +1196,20 @@ impl Instance {
         self.dispatch(store, q, source)
     }
 
+    /// Work that came from a phone needs its original grant and a live registration. Local work needs neither.
+    fn may_advance(&self, item: &Value) -> bool {
+        let lease = self.shared_lease.as_ref();
+        item.get("sharedScope")
+            .is_none_or(|scope| lease.is_some_and(|lease| lease.permits(scope)))
+    }
+
+    /// Whether going on now would start a task that may not start. A task that is already running, or a message that is just
+    /// being edited, does not count: nothing starts before it is done, and then the next task is checked by itself.
+    fn waits_for_grant(&self, q: &Queue) -> bool {
+        let next = q.items.first().filter(|row| row["state"] == "waiting");
+        next.is_some_and(|row| !self.may_advance(row))
+    }
+
     /// Commands and image results are admitted only by their original caller, never a scheduler tick.
     pub(super) fn dispatch(
         &mut self,
@@ -1066,12 +1242,7 @@ impl Instance {
         }
         // Recovered or remotely edited work needs the original account and a fresh, live
         // registration even when the scheduler was woken by a purely local successor tick.
-        if let Some(scope) = item.get("sharedScope")
-            && self
-                .shared_lease
-                .as_ref()
-                .is_none_or(|lease| !lease.permits(scope))
-        {
+        if !self.may_advance(item) {
             q.paused = Some("manual".into());
             return pause(self, store, &mut q);
         }
@@ -1167,6 +1338,15 @@ impl Instance {
             q.paused = Some("failed".into());
             return pause(self, store, &mut q);
         };
+        #[cfg(test)]
+        if self.cut == Some(super::tests::checkpoints::Cut::Prepared) {
+            self.shared_lease = None;
+        }
+        // Reading the files may have taken a while. From here on the task counts as handed over.
+        if !self.may_advance(item) {
+            q.paused = Some("manual".into());
+            return pause(self, store, &mut q);
+        }
         if auto {
             item["autoCompacting"] = true.into();
         }
@@ -1328,6 +1508,10 @@ impl Instance {
         if let Some(clock) = self.stream.as_mut().and_then(|s| s.clock.as_mut()) {
             clock.written();
         }
+        let shared_written = item["sharedScope"].is_string()
+            && item["autoCompacting"] != true
+            && item["directOnly"] != true
+            && item.get("flowDone").is_none();
         item["phase"] = "written".into();
         item["state"] = "running".into();
         if item["directOnly"] == true {
@@ -1344,7 +1528,28 @@ impl Instance {
             record["kind"] = "written".into();
             record["version"] = increment(q.version)?.into();
         }
+        // The CLI has this message now. However the turn ends, the next start goes on from here.
+        if self.relay.is_some()
+            && let Some(process) = &self.process
+            && continues(item)
+        {
+            use crate::storage::conversations::Continuation;
+            let (generation, session) = (self.state.context_generation, process.session);
+            let tokens = q
+                .continuation
+                .as_ref()
+                .filter(|c| (c.generation, c.session) == (generation, session))
+                .and_then(|c| c.tokens);
+            q.continuation = Some(Continuation {
+                generation,
+                session,
+                tokens,
+            });
+        }
         self.commit(&store, &mut q)?;
+        if let Some(stream) = self.stream.as_mut() {
+            stream.shared_written = shared_written && Some(stream.owner) == self.state.execution;
+        }
         if let Some(signal) = self.writing.take() {
             signal.send_replace(true);
         }
@@ -1473,9 +1678,7 @@ impl Instance {
                     Some(child)
                         if outcome == TurnOutcome::Succeeded
                             && self.relay.is_some()
-                            && queue.items.first().is_some_and(|v| {
-                                v["directOnly"] != true || v["modelRole"] == "compaction"
-                            }) =>
+                            && queue.items.first().is_some_and(continues) =>
                     {
                         crate::storage::conversations::Settlement::Continue {
                             cli: child.session,
@@ -1506,7 +1709,7 @@ impl Instance {
                 } else {
                     None
                 },
-                stream.flow_review,
+                stream.flow_review || !stream.http.unsettled.is_empty(),
             ),
         )
     }
@@ -1529,7 +1732,12 @@ impl Instance {
         if let Some(item_id) = self.queue.as_ref().and_then(|q| q.head) {
             let phase = super::presentation::Phase::resolve(saved, item_id, execution);
             let elapsed_ms = stream.clock.as_ref().map(|c| c.snapshot().elapsed_ms);
-            stream.push(super::Output::TaskState { phase, elapsed_ms });
+            let completed_at_ms = stream.clock.as_ref().and_then(|c| c.stopped_at_ms);
+            stream.push(super::Output::TaskState {
+                phase,
+                elapsed_ms,
+                completed_at_ms,
+            });
         }
     }
 

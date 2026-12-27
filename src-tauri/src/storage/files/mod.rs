@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     fs::File,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 use uuid::Uuid;
@@ -21,13 +21,20 @@ mod windows;
 use platform::Folder;
 #[cfg(windows)]
 use windows as platform;
+pub(crate) mod archive;
+mod clock;
+pub(crate) use clock::local_offset;
 pub(crate) mod images;
 pub(crate) mod mcp;
+pub mod media;
+mod private;
+pub(crate) mod redact;
 #[cfg(test)]
 mod tests;
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_BYTES: usize = 1024 * 1024;
+const READ_MAX_BYTES: usize = 100 * 1024 * 1024;
 const JOURNAL_BYTES: usize = 16 * MAX_BYTES;
 
 /// Closed categories only. Never forward an OS error, path or file content as a diagnostic.
@@ -55,6 +62,13 @@ pub struct Entry {
     pub directory: bool,
 }
 
+/// A file or folder that the user dropped into the chat. Only its path is passed on.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    pub name: String,
+    pub path: String,
+}
+
 /// Extra identity checks reject a replacement even when it has the same length and timestamp.
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp {
@@ -64,6 +78,34 @@ struct Stamp {
     mode: u32,
 }
 
+/// Native profile files use the same pinned, no-follow handles as the inspector. This is
+/// not a renderer command; the caller supplies a fixed directory and a UUID-derived leaf.
+pub(super) fn private_bytes(
+    root: &Path,
+    directory: &str,
+    name: &str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>> {
+    let dir = Folder::open(root, &[directory])?;
+    let Some(file) = dir.file(name)? else {
+        return Ok(None);
+    };
+    let before = platform::stamp(&file)?;
+    #[cfg(unix)]
+    if before.mode & 0o077 != 0 {
+        return Err(Issue::Unavailable);
+    }
+    if before.size > limit as u64 {
+        return Err(Issue::Limit);
+    }
+    let mut bytes = Vec::new();
+    (&file).take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != before.size || platform::stamp(&file)? != before {
+        return Err(Issue::Conflict);
+    }
+    Ok(Some(bytes))
+}
+
 /// Complete source bytes only: no lossy decoding, newline conversion or truncated undo records.
 #[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
@@ -71,14 +113,17 @@ struct Snapshot {
     text: String,
 }
 impl Snapshot {
-    /// Read from the validated handle, including a second metadata check against concurrent writes.
-    fn read(file: File) -> Result<Self> {
+    /// Read from the validated handle up to `limit` bytes, including a second metadata check against concurrent writes.
+    fn read_limited(file: File, limit: usize) -> Result<Self> {
         let stamp = platform::stamp(&file)?;
-        if stamp.size > MAX_BYTES as u64 {
+        if stamp.size > limit as u64 {
             return Err(Issue::Text);
         }
         let mut bytes = Vec::new();
-        (&file).take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        bytes
+            .try_reserve_exact(usize::try_from(stamp.size).map_err(|_| Issue::Text)?)
+            .map_err(|_| Issue::Text)?;
+        (&file).take(limit as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != stamp.size || platform::stamp(&file)? != stamp {
             return Err(Issue::Conflict);
         }
@@ -130,6 +175,21 @@ fn parent<'a>(root: &Path, path: &'a str) -> Result<(Folder, &'a str)> {
     let mut components = parts(path)?;
     let name = components.pop().ok_or(Issue::Unavailable)?;
     Ok((Folder::open(root, &components)?, name))
+}
+
+/// What the user can look at also includes `.LLSOAI`. Changes, undo and page previews keep to `parts`.
+fn visible(path: &str) -> Result<Vec<&str>> {
+    let names: Vec<_> = path.split('/').take(65).collect();
+    if path.is_empty() {
+        return Ok(vec![]);
+    }
+    if path.len() > 4096
+        || names.len() > 64
+        || !(0..names.len()).all(|i| private::shown(&names[..i], names[i]))
+    {
+        return Err(Issue::Unavailable);
+    }
+    Ok(names)
 }
 
 /// Captured from an original tool invocation before its authorization can leave the native owner.
@@ -345,7 +405,9 @@ impl Store {
     /// Load one explicitly requested directory; selecting a project never scans descendants.
     pub fn list_files(&self, id: Uuid, path: &str) -> Result<Vec<Entry>> {
         self.inspect(id, |root| {
-            let mut entries = Folder::open(root, &parts(path)?)?.entries()?;
+            let folder = visible(path)?;
+            let mut entries = Folder::open(root, &folder)?.entries()?;
+            entries.retain(|entry| private::shown(&folder, &entry.name));
             entries.sort_by(|a, b| {
                 b.directory
                     .cmp(&a.directory)
@@ -355,11 +417,71 @@ impl Store {
         })
     }
 
+    /// Where a listed file or folder is, for the system's file manager. Its content is not read.
+    pub fn locate(&self, id: Uuid, path: &str) -> Result<PathBuf> {
+        self.inspect(id, |root| {
+            let names = visible(path)?;
+            let (name, parents) = names.split_last().ok_or(Issue::Unavailable)?;
+            let dir = Folder::open(root, parents)?;
+            if Folder::open(root, &names).is_err() && dir.file(name)?.is_none() {
+                return Err(Issue::Unavailable);
+            }
+            let mut full = root.to_owned();
+            full.extend(&names);
+            Ok(full)
+        })
+    }
+
+    /// Name dropped files the way the chat does: relative inside the project, in full outside, folders with `/`.
+    pub fn dropped(&self, id: Uuid, files: Vec<PathBuf>) -> Result<Vec<Dropped>> {
+        self.inspect(id, |root| {
+            files
+                .into_iter()
+                .map(|file| {
+                    let name = file.file_name().ok_or(Issue::Unavailable)?;
+                    // Resolve the folder only. A link keeps the name that the user sees.
+                    let real = file.parent().ok_or(Issue::Unavailable)?;
+                    let real = real.canonicalize()?.join(name);
+                    let inside = real.strip_prefix(root).ok();
+                    let mut path = inside
+                        .unwrap_or(&file)
+                        .to_str()
+                        .ok_or(Issue::Text)?
+                        .to_owned();
+                    if cfg!(windows) {
+                        path = path.replace('\\', "/");
+                    }
+                    if path.is_empty() {
+                        path.push('.');
+                    }
+                    if file.is_dir() {
+                        path.push('/');
+                    }
+                    // The path is sent as one line of the message.
+                    if path.contains(char::is_control) {
+                        return Err(Issue::Text);
+                    }
+                    let name = name.to_str().ok_or(Issue::Text)?.to_owned();
+                    Ok(Dropped { name, path })
+                })
+                .collect()
+        })
+    }
+
     /// Expose only complete bounded UTF-8 text, never executable markup or a writable file handle.
     pub fn read_file(&self, id: Uuid, path: &str) -> Result<String> {
         self.inspect(id, |root| {
-            let (dir, name) = parent(root, path)?;
-            let snapshot = dir.snapshot(name)?.ok_or(Issue::Unavailable)?;
+            let mut folder = visible(path)?;
+            let name = folder.pop().ok_or(Issue::Unavailable)?;
+            let dir = Folder::open(root, &folder)?;
+            let snapshot = dir
+                .snapshot_limited(name, READ_MAX_BYTES)?
+                .ok_or(Issue::Unavailable)?;
+            // Private text (including `.LLSOAI/zonecode/*.json`) and large (> 1 MiB) files are read-only
+            // and never retained in the in-memory change journal.
+            if folder.iter().any(|part| private::named(part)) || snapshot.text.len() > MAX_BYTES {
+                return Ok(snapshot.text);
+            }
             let text = snapshot.text.clone();
             self.changes
                 .lock()
@@ -568,7 +690,13 @@ impl Store {
 impl Folder {
     /// Decode only validated ordinary files for the read-only inspector.
     fn snapshot(&self, name: &str) -> Result<Option<Snapshot>> {
-        self.file(name)?.map(Snapshot::read).transpose()
+        self.snapshot_limited(name, MAX_BYTES)
+    }
+
+    fn snapshot_limited(&self, name: &str, limit: usize) -> Result<Option<Snapshot>> {
+        self.file(name)?
+            .map(|file| Snapshot::read_limited(file, limit))
+            .transpose()
     }
 
     /// Stage and flush original bytes first. Move the live entry aside without overwriting any name,

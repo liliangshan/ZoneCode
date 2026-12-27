@@ -1,0 +1,37 @@
+/* The built-in browser shares the frame and the toolbars of the preview. */
+.browser-tabs { display: flex; align-items: center; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.browser-tab { display: flex; align-items: center; flex: 0 1 170px; min-width: 64px; border-radius: 6px; }
+.browser-tab:hover, .browser-tab[data-current=true] { background: var(--active); }
+.browser-tab[data-current=true] { color: var(--text); }
+.browser-tab > button:first-child { flex: 1; min-width: 0; height: 26px; padding: 0 0 0 8px; justify-content: flex-start; font-size: 12px; }
+.browser-tab small { flex: none; margin-right: 6px; font-size: 11px; font-variant-numeric: tabular-nums; opacity: .65; }
+.browser-tabs .icon-button { width: 22px; height: 24px; }
+.browser-panel [role=alert] { margin: 0; overflow-wrap: anywhere; max-height: 5lh; overflow-y: auto; }
+.browser-slot { position: relative; overflow: hidden; }
+.browser-slot[hidden] { display: none; }
+.browser-screen { position: absolute; inset: 0; margin: auto; }
+.browser-screen[data-device=true] { outline: 1px solid var(--rule); }
+.browser-device { display: flex; align-items: center; gap: 4px; min-width: 0; margin-left: auto; }
+.browser-device .dropdown { width: 148px; }
+.browser-device .icon-button[aria-pressed=true] { background: var(--active); color: var(--text); }
+.browser-slot :is(canvas, textarea) { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* Receives the keys and the text of input methods. The page draws its own caret. */
+.browser-slot textarea { padding: 0; border: 0; resize: none; background: transparent; color: transparent; caret-color: transparent; cursor: default; overflow: hidden; }
+.browser-slot textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.browser-menu { position: absolute; overflow-y: auto; padding: 4px; border: 1px solid var(--rule); border-radius: 7px; background: var(--canvas); box-shadow: 0 6px 20px #0003; }
+.browser-menu button { display: block; width: 100%; min-height: 26px; padding: 3px 8px; border-radius: 5px; text-align: left; color: var(--text); overflow-wrap: anywhere; }
+.browser-menu button:is(:hover, :focus-visible, [aria-selected=true]):not(:disabled) { background: var(--active); }
+.browser-report { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.browser-report pre { flex: 1; min-height: 0; margin: 0; padding: 10px; overflow: auto; border-radius: 6px; background: var(--rail); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: 12px/1.5 ui-monospace, monospace; }
+.browser-copy { align-self: flex-end; min-height: 26px; padding: 3px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--canvas); color: var(--text); }
+.browser-shot { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.browser-shot img { min-height: 0; max-width: 100%; object-fit: contain; object-position: top left; }
+.browser-row { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 28px; padding: 0 3px 0 8px; font-size: 12px; }
+.browser-row > svg { flex: none; }
+.browser-row > span { flex: 1; min-width: 0; color: var(--text); }
+.browser-row small { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; }
+.browser-row button { flex: none; min-height: 24px; padding: 2px 7px; border-radius: 6px; font-size: 12px; }
+.browser-row .icon-button { width: 22px; height: 24px; padding: 0; }
+.browser-row[role=status], .browser-downloads { border: 1px solid var(--rule); border-radius: 7px; }
+/* Three rows, then it scrolls. The page keeps its place. */
+.browser-downloads { flex: none; margin: 0; padding: 0; list-style: none; max-height: 86px; overflow-y: auto; }

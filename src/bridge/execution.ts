@@ -4,13 +4,13 @@ import { attachmentPort, invalidFile } from './attachments';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { validTodos, type NativeTodos, type Message } from '../../packages/chat-protocol/index.ts';
 import { translator, type Language, type Label } from '../i18n/index.ts';
-import type { Execution, Outcome, RuntimeState } from '../shell/projects';
+import { canRestartCli, type Execution, type Outcome, type RuntimeState } from '../shell/projects';
 import { loadArea, storageError, type AreaView, type ModelKey, type ReplyUsage, type RequestView } from './storage';
 import { matchesSend, canManageWaiting, reconcileSend, submissionKey, type Receipt, type PendingSend, type SendLedger } from './submissionEvidence';
 import { confirmsDisposition, scopedDecisions, keptSteps } from './reviewEvidence';
 import { verifiedLeadingKeeps, verifiedPhase } from '../../packages/chat-ui/taskEvidence.js';
 import { acceptsTask, keptStep, taskHistory, taskProjection, type TaskMessage, type TaskPart } from './taskProjection';
-import type { TaskPhase } from './storage';
+import type { TaskPhase, HttpReport } from './storage';
 import { projectRequests, savedParts, usageSegment, updateRequest } from './requestProjection';
 
 type OpenView = Extract<AreaView, { state: 'open' }>;
@@ -32,8 +32,10 @@ async function submitOnce(input: Record<string, unknown>) {
     return await Promise.race([invoke<Receipt>('submit_execution', { input }), timeout]);
   } finally { window.clearTimeout(timer); }
 }
+type Retry = { state: 'waiting' | 'recovered' | 'gaveUp'; attempt: number; max: number; status: number | null };
 type Delta = { type: 'text' | 'thinking'; segment: number; delta: string };
 type Event = Delta | { type: 'tool'; segment: number; id: string; name: string; input: unknown }
+  | { type: 'credentialHttp'; id: string; report: HttpReport }
   | { type: 'toolResult'; segment: number; id: string; failed: boolean; content: unknown }
   | { type: 'external'; segment: number; id: string; service: string; tool: string; readOnly: boolean; state: 'open' | 'waiting' | 'notRun' | 'unknown' }
   | { type: 'question'; requestId: string; questions: unknown[] }
@@ -44,15 +46,16 @@ type Event = Delta | { type: 'tool'; segment: number; id: string; name: string; 
   | { type: 'cloudFallback' }
   | { type: 'toolsOmitted' }
   | { type: 'relayIssue'; code: string }
+  | ({ type: 'retry'; request: string } & Retry)
   | { type: 'request'; request: RequestView } | { type: 'finalParts'; segments: number[] }
   | ({ type: 'usage' } & ReplyUsage)
   | { type: 'compacting' } | { type: 'compacted'; before: number | null; after: number | null }
-  | { type: 'taskState'; phase: TaskPhase; elapsedMs?: number }
+  | { type: 'taskState'; phase: TaskPhase; elapsedMs?: number; completedAtMs?: number }
   | { type: 'terminal'; outcome: Outcome };
 type Activity = NonNullable<RuntimeState['activity']>;
 type Packet = { owner: Execution; sequence: number; modelRequestId?: string; activity?: Activity; event: Event };
-type Segment = { id: string; kind: string; boundary?: number; executionId?: string; modelRequestId?: string; final?: boolean; text?: string; thinking?: { text: string; complete: boolean };
-  tool?: { id: string; name: string; input: unknown; status: string; resultText?: string; isError?: boolean; imageTokens?: string[];
+type Segment = { id: string; kind: string; waiting?: boolean; boundary?: number; executionId?: string; modelRequestId?: string; final?: boolean; text?: string; thinking?: { text: string; complete: boolean };
+  tool?: { id: string; name: string; input: unknown; status: string; httpReport?: HttpReport; automaticCredential?: boolean; resultText?: string; isError?: boolean; imageTokens?: string[];
     external?: { service: string; tool: string; readOnly: boolean } } };
 const uncertain = '结果不明，请核对。未自动重发。';
 const outcomes = { succeeded: '任务已完成', failed: '任务失败', cancelled: '任务已取消', unknown: uncertain } as const;
@@ -94,8 +97,16 @@ function showExternal(tool: NonNullable<Segment['tool']>, content: unknown, fail
   tool.resultText = text;
 }
 
+function retryText({ state, attempt, max, status }: Retry, language: Language) {
+  const t = translator(language);
+  if (state === 'recovered') return t('模型服务已恢复，共重试 {n} 次。', { n: attempt });
+  if (state === 'gaveUp') return t('已重试 {n} 次，仍未成功。', { n: attempt });
+  const reason = status ? t('模型服务返回 HTTP {status}。', { status }) : t('无法连接模型服务。');
+  return `${reason} ${t('正在重试（{n}/{max}）…', { n: attempt, max })}`;
+}
+
 /** Only native error categories are displayed; never interpolate a provider body or a tool argument. */
-function relayText(code: string, outcome: 'failed' | 'unknown', language: Language) {
+function relayReason(code: string, language: Language) {
   const t = translator(language);
   const http = /^ZC_HTTP_([1-5]\d{2})$/.exec(code);
   const labels: Record<string, Label> = {
@@ -108,8 +119,19 @@ function relayText(code: string, outcome: 'failed' | 'unknown', language: Langua
     ZC_CONFIGURATION: '请检查服务地址、协议和已保存的供应商配置。',
     ZC_UPSTREAM: '模型服务未返回可用的结果。',
   };
-  const reason = http ? t('模型服务返回 HTTP {status}。', {status: http[1]!}) : Object.hasOwn(labels, code) ? t(labels[code]!) : '';
+  return http ? t('模型服务返回 HTTP {status}。', {status: http[1]!}) : Object.hasOwn(labels, code) ? t(labels[code]!) : '';
+}
+
+function relayText(code: string, outcome: 'failed' | 'unknown', language: Language) {
+  const reason = relayReason(code, language), t = translator(language);
   return !reason ? t(outcomes[outcome]) : outcome === 'unknown' ? `${reason} ${t(uncertain)}` : reason;
+}
+
+// A confirmed skip retires the instruction to review, not the original reason.
+function taskNotices(code: string, outcome: 'failed' | 'unknown', language: Language) {
+  if (outcome === 'failed') return [{ id:'relay-failed', text:relayText(code, outcome, language) }];
+  const reason = relayReason(code, language);
+  return [...(reason ? [{ id:'relay-unknown', text:reason }] : []), { id:'review-hint', text:translator(language)(uncertain) }];
 }
 
 function displaySegments(row: AreaView['messages'][number], language: Language) {
@@ -145,7 +167,8 @@ export function historyRow(row: AreaView['messages'][number], language: Language
 }
 
 export function projectHistory(view: AreaView, language: Language, previews: Previews, generation?: number, decision = keptStep(view,generation)) {
-  return taskHistory(view, row => historyRow(row, language, view, previews), row => displaySegments(row, language), generation, decision);
+  return taskHistory(view, row => historyRow(row, language, view, previews), row => row.segments.flatMap(s =>
+    s.id === 'relay-failed' || s.id === 'relay-unknown' ? taskNotices(s.text, s.id === 'relay-unknown' ? 'unknown' : 'failed', language) : []), generation, decision);
 }
 
 /** Compare all native identity components. A stale channel cannot change a newer execution in the same area. */
@@ -262,6 +285,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
   let heldTurn: HeldTurn | undefined;
   const reviewed = new Set<string>();
   let reviewing: ReviewRef | undefined;
+  let resuming = false;
   function releaseReview(executionId:string) {
     reviewed.add(executionId);
     if (nativeHold===executionId) nativeHold=undefined;
@@ -324,13 +348,20 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
     showQueue();
     return true;
   }
+  // Display only. A retained step is not a skip, and a missing row alone is not a review.
+  function skippedTasks(saved: OpenView) {
+    const liveItems = new Set(saved.queue.items.map(i => i.itemId));
+    return scopedDecisions(saved).filter(d => d.action !== 'retryStep' && !liveItems.has(d.itemId))
+      .map(({ itemId, executionId }) => ({ itemId, executionId }));
+  }
+  let skipped = skippedTasks(view);
   let kept = keptStep(view,initialGeneration);
   let links=keptSteps(view,initialGeneration);
   let keptQueue = queue;
   function phaseEvidence() {
     const generation=runtime?.generation;
     if (queuePending || !generation || keptQueue!==queue) return {generation};
-    return {generation,keptStep:kept?.generation===generation ? kept : undefined,
+    return {generation, skipped, keptStep:kept?.generation===generation ? kept : undefined,
       keptSteps:links?.every(k=>k.generation<=generation) ? links : undefined};
   }
   let contextGeneration = view.imageContext ?? 0;
@@ -399,7 +430,8 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         while (last >= 0 && !owns(next.segments[last]!)) last--;
         if (last < 0 || (i >= 0 && (next.segments[i]!.usageRevision ?? 0) >= p.usageRevision)) continue;
         if (next.segments===cached.segments) next={...next,segments:[...cached.segments]};
-        if (i >= 0) next.segments[i]={...next.segments[i]!,usage:p.usage,usageRevision:p.usageRevision};
+        if (i >= 0) next.segments[i]={...next.segments[i]!,usage:p.usage,usageRevision:p.usageRevision,
+          completedAtMs:next.segments[i]!.completedAtMs ?? p.completedAtMs,elapsedMs:next.segments[i]!.elapsedMs ?? p.elapsedMs};
         else next.segments.splice(last+1,0,{...p,final:next.segments.some(s=>owns(s)&&s.final)});
       }
       if (next===cached) return;
@@ -615,6 +647,14 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       (!nativeHold || nativeHold === head.executionId) && (!!runtime.executionReady || !!runtime.cwd);
     return !nativeHold && !runtime.failure && !!runtime.executionReady;
   }
+  // A stopped child can only be reviewed. Never turn a direct command, a
+  // background image or a maintenance step into an ordinary continuation.
+  function canForceContinue() {
+    const head = queue.items[0];
+    return head?.state === 'unknown' && !head.directOnly && !head.imageTaskId && !head.autoCompacting &&
+      head.flowDone === undefined && !head.taskFlow && !active && !submitting && !waiting && !controls.size &&
+      !!runtime?.executionReady && !runtime.failure && !runtime.contextLost;
+  }
   /** The webview only projects committed rows. Edit rights are local to this document, not transferable by snapshots. */
   function showQueue() {
     const flow = queue.items.find(item => item.flowDone !== undefined);
@@ -655,7 +695,10 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       reconnect: reconnect === 'watch' || reread, ...(reread ? {reread:true} : {}), ...phaseEvidence(), activity,
       attachmentReason: queue.paused === 'attachment' ? t('附件缺失或损坏。请换图、移除附件或移除任务后再继续。') : undefined,
       retryStep: unknown && (head.flowDone !== undefined || head.autoCompacting) ? t('已核对，保留当前步骤') : undefined,
+      canForceContinue: canManage && canForceContinue(),
       reviewOnly: unknown && !runtime?.executionReady,
+      canRestartCli: live && !!queue.paused && !unknown && !active && canRestartCli(runtime) &&
+        runtime?.conversationId === queue.queueId && runtime.queueVersion === queue.version,
       unknownId: unknown && canManage ? head.executionId : undefined } });
   }
   /** A failed read is not a failed submission. Keep one identity-bound reader
@@ -800,6 +843,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       editing.delete(id); attachments.release(id);
     }
     bindHeldHead();
+    skipped = skippedTasks(snapshot);
     links=keptSteps(snapshot,generation);
     kept = keptStep(snapshot,generation);
     keptQueue = queue;
@@ -850,13 +894,24 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       change = { action, itemId, revision, ...(action === 'remove' ? {} : { editorId }), ...(action === 'save' ? { text: m.text } : {}) };
     } else if (m.type === 'queue/retryStep') {
       change = { action: 'retryStep', version: m.version, executionId: m.executionId };
+    } else if (m.type === 'queue/continueItem') {
+      const head = queue.items[0];
+      if (!canForceContinue() || m.generation !== target.generation || !head ||
+          m.itemId !== head.itemId || m.revision !== head.revision || m.executionId !== head.executionId) return;
+      if (!selection(false)) {
+        receive({type:'toast',level:'warn',text:t('模型不可用，请重新选择。')});
+        return;
+      }
+      change = {action:'forceContinue', version:m.version, itemId:head.itemId, revision:head.revision,
+        executionId:head.executionId, language:language()};
     } else if (m.type === 'queue/reviewStop' || m.acknowledgeUnknown) {
       change = { action: 'review', version: m.version, executionId: m.acknowledgeUnknown ?? m.executionId, keepPaused: m.type === 'queue/reviewStop' };
     } else {
       change = { action: m.type === 'queue/pause' ? 'pause' : 'resume', version: m.version };
     }
+    const isDecision = change.action==='review' || change.action==='retryStep' || change.action==='forceContinue';
     if (queue.items[0]?.state==='unknown') {
-      if (change.action!=='review' && change.action!=='retryStep') return;
+      if (!isDecision) return;
       if ((!runtime.executionReady || runtime.failure) && change.action==='review' && !change.keepPaused) return;
     } else if (waiting) {
       const head=queue.items[0];
@@ -871,7 +926,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
           (change.action!=='remove' && (waiting.pause==='attachment' || change.version!==waiting.waitingAt))) return;
     }
     let decision:ReviewRef | undefined;
-    if (change.action==='review' || change.action==='retryStep') {
+    if (isDecision) {
       const item=queue.items[0];
       if (!queue.paused || item?.state!=='unknown' || !item.executionId || item.executionId!==change.executionId || queue.version!==change.version) return;
       const original = heldTurn?.owner.executionId===item.executionId ? heldTurn.owner.generation : item.claimGeneration ?? target.generation;
@@ -893,6 +948,10 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         lease.refresh?.();
       }
     };
+    // A queue that waits for the phone takes a moment to go on. Another click meanwhile is the same wish.
+    const resume = change.action === 'resume';
+    if (resume && resuming) return;
+    resuming ||= resume;
     let conflict: Label | undefined;
     try {
       if (change.action === 'save') {
@@ -933,6 +992,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       conflict = storageError(reason, '队列已变化，请核对最新内容。');
     } finally {
       if (decision && reviewing===decision) reviewing=undefined;
+      if (resume) resuming = false;
     }
     try { await refresh(); } catch { review(); return; }
     if (live && conflict) receive({ type: 'toast', level: 'warn', text: t(conflict) });
@@ -978,14 +1038,23 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
     const id = `cli-reply-${anchor}`;
     const previous = tasks.get(id);
     const parts = new Map<number, Segment>();
+    const httpReports = new Map<string, HttpReport>();
+    function applyHttp(tool: NonNullable<Segment['tool']>, report: HttpReport) {
+      tool.httpReport = report;
+      tool.input = undefined;
+      delete tool.resultText;
+      tool.status = report.stage === 'notSent' ? 'not_run' : report.stage === 'unknown' || report.stage === 'undelivered'
+        ? 'unknown' : report.status !== undefined && report.status >= 400 ? 'failed' : 'success';
+    }
     let disposition: Extract<Event,{type:'taskState'}> | undefined;
     let boundary = 0;
     const requests = new Map<string, RequestView>();
+    const retried = new Map<string, number>();
     let final = new Set<number>();
     let usage: ReturnType<typeof usageSegment> | undefined;
     let relayCode: string | undefined;
     let seq = 0, compacting = false, compacted = false, localRevision = 0;
-    const createdAt = Date.now();
+    const createdAt = row.submittedAtMs ?? Date.now();
     // Match the native history projection: pure images still have searchable, non-sensitive labels.
     const names = row.attachments.map(file => file.name);
     // Internal prompts, including automatic compaction, are never user input.
@@ -1008,7 +1077,9 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       const shown = automatic && turn ? (compacted || (outcome === 'succeeded' && disposition?.phase === 'betweenSteps') ? [{id:'compact',kind:'compaction'}] : []) : visible;
       const segments = projectRequests(shown, Array.from(requests.values()), usage) as TaskPart[];
       if (relayCode && (outcome === 'failed' || outcome === 'unknown')) {
-        segments.push({ id: `relay-${outcome}`, kind: 'text', notice: true, text: relayText(relayCode, outcome, language()) });
+        if (turn) {
+          for (const notice of taskNotices(relayCode, outcome, language())) segments.push({...notice, kind:'text', notice:true});
+        } else segments.push({ id: `relay-${outcome}`, kind: 'text', notice: true, text: relayText(relayCode, outcome, language()) });
       }
       if (turn) {
         const phase: TaskPhase = !outcome ? 'running' : outcome === 'unknown' || disposition?.phase === 'review' ? 'review' :
@@ -1018,7 +1089,8 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         localRevision = Math.min(999_998, Math.max(seq, localRevision + 1));
         const viewRevision = turn * 1_000_000 + (outcome && !unconfirmed ? 999_999 : localRevision);
         const next = taskProjection(previous, {projectId, queueId:queue.queueId, itemId:item, anchorId:anchor, executionId:owner.executionId,
-          viewRevision, phase, elapsedMs:disposition?.elapsedMs ?? activity?.elapsedMs ?? previous?.taskView.elapsedMs, createdAt}, segments);
+          viewRevision, phase, elapsedMs:disposition?.elapsedMs ?? activity?.elapsedMs ?? previous?.taskView.elapsedMs,
+          createdAt: phase === 'succeeded' ? disposition?.completedAtMs ?? Date.now() : createdAt }, segments);
         if (deferPrompt) tasks.set(id,next);
         else publishTask(next);
         return;
@@ -1026,7 +1098,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       if (!relayCode && outcome && (outcome !== 'succeeded' || !parts.size)) {
         segments.unshift({ id: 'outcome', kind: 'text', text: t(outcomes[outcome]) });
       }
-      receive({ type: 'message/patch', id, segments: structuredClone(segments), pending: !outcome, requestSnapshot: requests.size > 0 });
+      receive({ type: 'message/patch', id, segments: segments.map(p => structuredClone(p.kind === 'retry' ? { ...p, kind: 'text' } : p)), pending: !outcome, requestSnapshot: requests.size > 0 });
     }
     // Reduce every packet immediately, but project the accumulated parts only once
     // per foreground frame. Control messages and terminal settlement never wait for RAF.
@@ -1038,11 +1110,44 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         if (live && same(active, owner) && runtime?.generation === owner.generation) paint();
       });
     }
+    function permissionText({name,input}: Extract<Event,{type:'permission'}>) {
+      if (name === 'mcp__llsccaiHttp__credential_update') {
+        if (!input || typeof input !== 'object' || !('id' in input) || typeof input.id !== 'string' ||
+            !('credentialName' in input) || typeof input.credentialName !== 'string' || !('target' in input) || typeof input.target !== 'string' ||
+            !('replace' in input) || typeof input.replace !== 'boolean') return t('凭据已更改，请重新加载后再编辑。');
+        const title = translator(language())(input.replace ? '允许更新自动凭据「{name}」并替换凭据值？' : '允许更新自动凭据「{name}」的说明或授权范围？',
+          {name:`${input.credentialName} (${input.id})`});
+        const field = 'key' in input && typeof input.key === 'string' ? input.key : 'Body';
+        return [title, 'name' in input && typeof input.name === 'string' && `${t('显示名称')} · ${input.name}`,
+          'description' in input && typeof input.description === 'string' && `${t('用途说明')} · ${input.description || '—'}`,
+          input.target.startsWith('http:') && t('HTTP 传输不加密。'), `${field} · ${input.target}`].filter(Boolean).join('\n');
+      }
+      if (name === 'mcp__llsccaiHttp__credential_create') {
+        if (input && typeof input === 'object' && 'automatic' in input && input.automatic === true &&
+            'id' in input && typeof input.id === 'string' && 'key' in input && typeof input.key === 'string' &&
+            'target' in input && typeof input.target === 'string') {
+          const warning = input.target.startsWith('http:') ? `\n${t('HTTP 传输不加密。')}` : '';
+          return `${translator(language())('允许将本次响应中的值保存为自动凭据「{id}」？',{id: input.id})}${warning}\n${input.key} · ${input.target}`;
+        }
+        return t('允许当前对话打开项目凭据填写窗口？凭据值不会发给模型。');
+      }
+      if (name === 'mcp__llsccaiHttp__http_fetch' && input && typeof input === 'object' &&
+          'credentialName' in input && typeof input.credentialName === 'string' &&
+          'method' in input && typeof input.method === 'string' && 'target' in input && typeof input.target === 'string') {
+        const warning = input.target.startsWith('http:') ? `\n${t('HTTP 传输不加密。')}` : '';
+        return `${translator(language())('允许使用项目凭据「{name}」发送这一次请求？', {name: input.credentialName})}${warning}\n${input.method} ${input.target}`;
+      }
+      return `${name === 'mcp__llsccaiHttp__credential_list' ? t('允许模型查看当前项目的凭据列表？只提供说明和授权范围，不提供凭据值。') : name}\n${JSON.stringify(input, null, 2)}`;
+    }
     function promptUser(e: Extract<Event,{type:'permission'|'question'}>) {
       const requestId = `${owner.executionId}:${token}:${e.requestId}`;
       if (controls.has(requestId) || disconnected || runtime?.failure) return;
       if (stopping || transport) { missedPrompt=true; return; }
-      const questions = e.type === 'question' ? e.questions : [{ header: t('等待授权'), question: `${e.name}\n${JSON.stringify(e.input, null, 2)}`,
+      const questions = e.type === 'question' ? e.questions : [{ header: t('等待授权'),
+        question: permissionText(e),
+        ...(e.input && typeof e.input === 'object' && ((e.name === 'mcp__llsccaiHttp__http_fetch' && 'credentialName' in e.input) ||
+          ((e.name === 'mcp__llsccaiHttp__credential_create' || e.name === 'mcp__llsccaiHttp__credential_update') && 'automatic' in e.input))
+          ? { credentialRequest: true } : {}),
         options: [{ label: t('拒绝') }, { label: t('允许') }] }];
       controls.set(requestId, { id: e.requestId, permission: e.type === 'permission', busy: false });
       receive({ type: 'askUser/request', requestId, route: 'normal', executionId: owner.executionId, permission: e.type === 'permission', questions });
@@ -1058,6 +1163,8 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       const modelRequestId = packet.modelRequestId;
       const scope = modelRequestId && requests.has(modelRequestId) ? { modelRequestId, executionId: owner.executionId } : {};
       if ('segment' in e && parts.has(e.segment) && parts.get(e.segment)?.modelRequestId !== scope.modelRequestId) return;
+      // A later block means that this one is finished, also while the task goes on.
+      if ('segment' in e) for (const [segment, part] of parts) if (part.thinking && segment < e.segment) part.thinking.complete = true;
       switch (e.type) {
         case 'request': {
           if (!updateRequest(requests, owner.executionId, modelRequestId, e.request) || !e.request.usage) return;
@@ -1068,7 +1175,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         case 'taskState': disposition = e; return;
         case 'finalParts': final = new Set(e.segments); return;
         case 'text': case 'thinking': {
-          if (turn && e.type === 'thinking') { boundary++; return; }
+          if (turn && e.type === 'thinking') boundary++;
           const previous = parts.get(e.segment);
           const text = (previous?.thinking?.text ?? previous?.text ?? '') + e.delta;
           parts.set(e.segment, e.type === 'text' ? { ...scope, id: key, kind: 'text', text } : { ...scope, id: key, kind: 'text', thinking: { text, complete: false } });
@@ -1076,14 +1183,31 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         }
         case 'tool': {
           const prior = parts.get(e.segment);
+          const create = e.name === 'mcp__llsccaiHttp__credential_create';
+          const update = e.name === 'mcp__llsccaiHttp__credential_update';
+          const automaticCredential = update || (create && !!e.input && typeof e.input === 'object' && 'automatic' in e.input && e.input.automatic === true);
           parts.set(e.segment, { ...scope, id: key, boundary: prior?.boundary ?? boundary, kind: 'tool',
-            tool: { id: e.id, name: e.name, status: 'running', input: turn ? undefined : e.input,
+            tool: { id: e.id, name: e.name, status: 'running', input: turn || create || update ? undefined : e.input,
+              ...(automaticCredential ? { automaticCredential: true } : {}),
               ...(prior?.tool?.id === e.id && prior.tool.external ? { external: prior.tool.external } : {}) } });
+          const tool=parts.get(e.segment)?.tool;
+          const report=httpReports.get(e.id);
+          if (report && tool && tool.name==='mcp__llsccaiHttp__http_fetch') applyHttp(tool,report);
+          break;
+        }
+        case 'credentialHttp': {
+          const {stage,status}=e.report;
+          if (!['notSent','received','withheld','unknown','undelivered'].includes(stage)) return;
+          const report:HttpReport={stage,...(typeof status==='number' && Number.isInteger(status) && status>=100 && status<=599 ? {status}: {})};
+          const prior=httpReports.get(e.id)?.stage;
+          httpReports.set(e.id,report);
+          for(const part of parts.values()) if(part.tool?.id===e.id && part.tool.name==='mcp__llsccaiHttp__http_fetch') applyHttp(part.tool,report);
+          if ((stage==='unknown'||stage==='undelivered') && prior!=='unknown' && prior!=='undelivered') receive({type:'mcp/lost',add:1});
           break;
         }
         case 'toolResult': {
           const tool = parts.get(e.segment)?.tool;
-          if (tool?.id !== e.id) return;
+          if (tool?.id !== e.id || tool.httpReport) return;
           if (tool.external || tool.name === searchTool) {
             showExternal(tool, e.content, e.failed);
             // The same checked previews as for images that were read from the project.
@@ -1111,6 +1235,16 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
         case 'cloudFallback': receive({ type: 'toast', level: 'warn', text: t('云端图片准备失败，已按设置改用 Base64。') }); return;
         case 'toolsOmitted': receive({ type: 'toast', level: 'warn', text: t('已启用的 MCP 工具超出当前模型的上下文上限，本轮没有提供。请停用部分工具。') }); return;
         case 'relayIssue': relayCode = e.code; return;
+        case 'retry': {
+          // One line per request, updated in its place. A subagent's request has no part of its own to follow.
+          const row = requests.get(e.request);
+          if (row?.origin === 'compaction') return;
+          const index = retried.get(e.request) ?? -1 - retried.size;
+          retried.set(e.request, index);
+          parts.set(index, { ...(row?.origin === 'main' ? { modelRequestId: e.request, executionId: owner.executionId } : {}),
+            id: `cli-retry-${e.request}`, kind: 'retry', text: retryText(e, language()), waiting: e.state === 'waiting' });
+          break;
+        }
         case 'usage': usage = usageSegment(e); break;
         case 'compacting': compacting = true; receive({ type: 'compaction/started' }); return;
         case 'compacted':
@@ -1134,6 +1268,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
           if (!Object.hasOwn(outcomes, e.outcome)) { review(); return; }
           for (const part of parts.values()) {
             if (part.thinking) part.thinking.complete = true;
+            if (part.waiting) { part.waiting = false; part.text = t('重试已停止。'); }
             if (part.tool?.status === 'running' || part.tool?.status === 'queued') part.tool.status = 'pending';
           }
           // A failed native publication emits no committed taskState. Keep
@@ -1532,6 +1667,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
       // read or rebuild the editor for a new sample of an unchanged execution.
       if (!prev || prev.generation !== next.generation || prev.executionReady !== next.executionReady || prev.cwd !== next.cwd ||
           prev.recoveryPending !== next.recoveryPending || prev.failure !== next.failure ||
+          (queue.paused && next.failure && (prev.outcome !== next.outcome || prev.queueVersion !== next.queueVersion)) ||
           ((prev.queueVersion ?? 0) > queue.version) !== ahead ||
           (couldManageFlow !== undefined && couldManageFlow !== canManageQueue()) ||
           prev.contextTokens !== next.contextTokens || prev.contextLimit !== next.contextLimit || prev.compactAt !== next.compactAt ||
@@ -1586,7 +1722,7 @@ export function executionBridge(view: OpenView, receive: (message: Message) => v
           void refresh().catch(review);
         }
       }
-      if (['queue/edit', 'queue/pause', 'queue/resume', 'queue/reviewStop', 'queue/retryStep'].includes(m.type)) void change(m);
+      if (['queue/edit', 'queue/pause', 'queue/resume', 'queue/reviewStop', 'queue/continueItem', 'queue/retryStep'].includes(m.type)) void change(m);
       if (m.type === 'user/cancel') void stop(m);
       if (m.type === 'askUser/answers') void answer(m);
     },

@@ -18,6 +18,10 @@ pub(super) struct Detail {
     attachments: Vec<String>,
     replies: Vec<String>,
     answer: String,
+    // Display truncation of a prompt or intermediate messages is not a clipped reply.
+    // Not part of the existing on-disk proof; it is derived again from the sealed spans.
+    #[serde(skip)]
+    answer_clipped: bool,
     truncated: bool,
     #[serde(rename = "missingReplies", skip_serializing_if = "std::ops::Not::not")]
     missing_replies: bool,
@@ -73,6 +77,51 @@ impl Detail {
             self.replies.truncate(self.replies.len() / 2);
         }
     }
+    /// This type also contains prompts, filenames and intermediate messages. Never serialize it to a viewer.
+    pub(super) fn into_reply(self) -> Option<(String, bool)> {
+        if self.answer.trim().is_empty() {
+            return None;
+        }
+        let mut text = filtered_text(&self.answer, false)
+            .split('\n')
+            .map(|line| {
+                let lower = line.to_ascii_lowercase();
+                if lower.contains("file:")
+                    || lower.contains("\\\\")
+                    || lower.contains(":\\")
+                    || lower
+                        .split(|c: char| c.is_whitespace() || "\"'`([=:：，".contains(c))
+                        .any(|part| {
+                            part.starts_with("~/")
+                                || part.starts_with("../")
+                                || part.starts_with("./")
+                                || part.starts_with('/')
+                                    && !part.starts_with("//")
+                                    && part.len() > 1
+                        })
+                {
+                    "[redacted]"
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        text.retain(|c| !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            && (!c.is_control() || matches!(c, '\n' | '\t' | '\r')));
+        // Both viewers count UTF-16 units, not Unicode scalar values or UTF-8 bytes.
+        let mut units = 0;
+        let mut clipped = self.answer_clipped;
+        if let Some((at, _)) = text.char_indices().find(|(_, c)| {
+            units += c.len_utf16();
+            units > 32_000
+        }) {
+            text.truncate(at);
+            clipped = true;
+        }
+        (!text.trim().is_empty()).then_some((text, clipped))
+    }
+
     pub(super) fn filter(&mut self) {
         for text in std::iter::once(&mut self.original)
             .chain(&mut self.replies)
@@ -204,7 +253,7 @@ impl<'a> Collector<'a> {
             detail,
         })
     }
-    pub(super) fn push(&mut self, e: Event) {
+    pub(super) fn push(&mut self, e: &Event) {
         if self.invalid {
             return;
         }
@@ -227,20 +276,20 @@ impl<'a> Collector<'a> {
                 self.invalid = true;
                 return;
             }
-            self.detail.bind(&e);
+            self.detail.bind(e);
             if self.seen_user || e.role != "user" || e.segment_id.is_some() || e.result_id.is_some()
             {
                 self.invalid = true;
                 return;
             }
             self.seen_user = true;
-            self.detail.original = e.text;
+            self.detail.original.clone_from(&e.text);
             self.detail.truncated = cut(&mut self.detail.original, TEXT);
-            for file in e.attachments {
+            for file in &e.attachments {
                 if self.detail.attachments.len() == 32 || !name(&file.name) {
                     self.detail.truncated = true;
                 } else {
-                    self.detail.attachments.push(file.name);
+                    self.detail.attachments.push(file.name.clone());
                 }
             }
             return;
@@ -257,7 +306,7 @@ impl<'a> Collector<'a> {
             self.invalid = true;
             return;
         }
-        self.detail.bind(&e);
+        self.detail.bind(e);
         if e.segment_id
             .as_ref()
             .is_some_and(|s| s.starts_with("relay-"))
@@ -277,6 +326,7 @@ impl<'a> Collector<'a> {
         let last = execution == self.key.execution && self.key.outcome == "succeeded";
         let Some(mut trace) = e
             .request_trace
+            .clone()
             .and_then(|raw| SavedTrace::restore(raw, &e.message_id, &e.text, last))
         else {
             self.invalid = true;
@@ -324,7 +374,8 @@ impl<'a> Collector<'a> {
         if self.invalid || !self.seen_user || self.next != self.claims.len() {
             return None;
         }
-        self.detail.truncated |= cut(&mut self.detail.answer, TEXT);
+        self.detail.answer_clipped = cut(&mut self.detail.answer, TEXT);
+        self.detail.truncated |= self.detail.answer_clipped;
         self.detail.fit();
         Some(self.detail)
     }
@@ -333,6 +384,35 @@ impl<'a> Collector<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_results_redact_before_utf16_clipping_and_never_return_process_text() {
+        let mut d = Detail {
+            original: "private-input".into(),
+            truncated: true,
+            replies: vec!["private-progress".into()],
+            attachments: vec!["private.jpg".into()],
+            ..Default::default()
+        };
+        assert!(Detail::default().into_reply().is_none());
+        d.answer="## Heading\nAuthorization: canary\nfile:///fixture/sample\n[local](/tmp/example)\nCookie: canary\n**answer**\u{202e}".into();
+        let (text, clipped) = d.into_reply().unwrap();
+        assert_eq!(
+            text,
+            "## Heading\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n**answer**"
+        );
+        assert!(!clipped);
+        for (count, clipped) in [(15999, false), (16000, true)] {
+            let d = Detail {
+                answer: format!("!{}", "🧪".repeat(count)),
+                ..Default::default()
+            };
+            let (body, cut) = d.into_reply().unwrap();
+            assert_eq!(cut, clipped);
+            assert_eq!(body.encode_utf16().count(), 31999);
+            assert!(body.ends_with('🧪'));
+        }
+    }
+
     #[test]
     fn unicode_byte_limits_safe_files_and_plain_text_copy() {
         let mut original = "🧪".repeat(TEXT + 2);

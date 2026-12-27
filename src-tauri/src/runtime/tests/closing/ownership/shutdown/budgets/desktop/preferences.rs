@@ -343,7 +343,7 @@ fn handoff(reset: bool, case: During) {
     let limits = if normal && !late {
         (160_000, 136_800)
     } else {
-        (1_000_000, 784_000)
+        (512_000, 393_600)
     };
     assert_eq!((current.context_limit, current.compact_at), limits);
     let session = store.session(key.0, key.1).unwrap();

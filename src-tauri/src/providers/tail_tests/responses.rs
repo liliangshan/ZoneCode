@@ -83,7 +83,9 @@ async fn relay(peer: &Peer, bytes: &[u8], public: bool) -> Result<usize> {
                     complete.fetch_add(1, SeqCst);
                 }
                 RequestSignal::PublicSummary => public_signals += 1,
-                RequestSignal::SummaryStatus(200) | RequestSignal::Response(_) => (),
+                RequestSignal::Prepared(_)
+                | RequestSignal::SummaryStatus(200)
+                | RequestSignal::Response(_) => (),
                 _ => panic!("unexpected observation"),
             }
             Ok(())

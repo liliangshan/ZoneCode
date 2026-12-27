@@ -1,5 +1,6 @@
 // This test is compiled into an isolated copy of the control test package via go test -overlay.
-// Both product labels are local to the test. The controller sees two normal machine connections.
+// The first scenarios use two earlier clients: both product labels are local to the test, and the controller sees two
+// normal machine connections. The last one uses two products that prove who they are.
 package control
 
 import (
@@ -7,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -29,8 +29,7 @@ func zcRoute(area string) Frame {
 	if area == "parallel" {
 		conversation = "parallel-original"
 	}
-	return Frame{ComputerID: "a", WorkspacePath: zcPath, ChatArea: area, ConversationID: conversation,
-		Target: "target-" + area, TargetVersion: 1, RequestID: ID()}
+	return zcRouteFor(zcPath, area, conversation, 1)
 }
 
 // zcFixture creates a new in-memory controller and uses its normal directory registration API.
@@ -38,15 +37,7 @@ func zcFixture(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()
 	app, server, _ := fixture(t)
 	for _, area := range []string{"main", "parallel"} {
-		r := zcRoute(area)
-		status, result := chatRequest(t, server.URL, "POST", "/workspaces/ensure", map[string]any{
-			"computerID": r.ComputerID, "workspacePath": r.WorkspacePath, "chatArea": area,
-			"conversationId": r.ConversationID, "target": r.Target, "targetVersion": r.TargetVersion,
-			"directoryBinding": true, "confirmed": area == "main",
-		})
-		if status != 200 || result["ok"] != true {
-			t.Fatalf("bind %s: HTTP %d", area, status)
-		}
+		zcBind(t, server, zcRoute(area))
 	}
 	return app, server
 }
@@ -63,34 +54,6 @@ func (p *zcPeer) status(area string) Frame {
 	r := zcRoute(area)
 	r.Type, r.Seq, r.RemoteQueueV1, r.Ready = "workspace.status", p.seq, true, true
 	return r
-}
-
-// zcSend writes one frame with a bounded deadline. No test traffic leaves the loopback fixture.
-func zcSend(t *testing.T, conn *websocket.Conn, f Frame) {
-	t.Helper()
-	if err := conn.SetWriteDeadline(time.Now().Add(4 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.WriteJSON(f); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// zcRead skips only viewer notifications. Unexpected deliveries, including duplicates, fail the test.
-func zcRead(t *testing.T, conn *websocket.Conn) Frame {
-	t.Helper()
-	if err := conn.SetReadDeadline(time.Now().Add(4 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		var f Frame
-		if err := conn.ReadJSON(&f); err != nil {
-			t.Fatal(err)
-		}
-		if f.Type != "workspace.changed" {
-			return f
-		}
-	}
 }
 
 // admitted validates the precise registration reply and pins the connection epoch for both areas.
@@ -139,7 +102,7 @@ type zcSender struct {
 }
 
 // submit refuses an unproven directory or a replacement connection before writing to the socket.
-// The fixture can pin a known peer, but the current protocol cannot prove its product after reconnect.
+// The fixture can pin a known peer, but an earlier client cannot prove its product after a reconnect.
 func (s zcSender) submit(t *testing.T, request Frame) bool {
 	t.Helper()
 	if s.owner == nil || s.owner.closed || s.owner.epoch == "" || request.Epoch != s.owner.epoch {
@@ -161,6 +124,7 @@ func (s zcSender) submit(t *testing.T, request Frame) bool {
 func zcVerifyDelivery(t *testing.T, app *Server, server *httptest.Server, owner, other *zcPeer) zcSender {
 	t.Helper()
 	sender := zcSender{viewer: dial(t, server, ""), owner: owner}
+	counts := map[string]int{"main": 0, "parallel": 0, "blocked": 0, "wrongRecipient": 0}
 	for _, area := range []string{"main", "parallel"} {
 		request := zcSubmit(area, owner.epoch)
 		key := Scope(request.ComputerID, zcPath, area, request.ConversationID)
@@ -180,6 +144,7 @@ func zcVerifyDelivery(t *testing.T, app *Server, server *httptest.Server, owner,
 			if sender.submit(t, invalid) {
 				t.Fatalf("%s: inconsistent route reached socket", area)
 			}
+			counts["blocked"]++
 		}
 		if !sender.submit(t, request) {
 			t.Fatalf("%s: expected only the exact owner route to pass", area)
@@ -200,6 +165,7 @@ func zcVerifyDelivery(t *testing.T, app *Server, server *httptest.Server, owner,
 		if ack.Type != "queue.result" || ack.RequestID != request.RequestID || ack.Code != "QUEUE_UNAVAILABLE" {
 			t.Fatalf("%s: synthetic rejection not correlated", area)
 		}
+		counts[area]++
 	}
 	// A status reply comes after earlier forwarded frames on each socket. No timeout-based negative proof.
 	owner.claim(t, "main", true)
@@ -210,6 +176,7 @@ func zcVerifyDelivery(t *testing.T, app *Server, server *httptest.Server, owner,
 		}
 	})
 	t.Logf("main=%s parallel=%s submit=1+1 other=%s:RECEIVER_CONFLICT deliveries-to-other=0", owner.name, owner.name, other.name)
+	zcEvidence(t, "passed", counts)
 	return sender
 }
 
@@ -290,30 +257,19 @@ func TestZoneCodeDirectoryOwnership(t *testing.T) {
 			t.Fatal("expected distinct connection epochs")
 		}
 		web := dial(t, server, "")
+		staleRejected := 0
 		for _, area := range []string{"main", "parallel"} {
 			stale := zcSubmit(area, original.epoch)
 			zcSend(t, web, stale)
 			if reply := zcRead(t, web); reply.RequestID != stale.RequestID || reply.Type != "error" || reply.Code != "STALE_TARGET" {
 				t.Fatalf("%s: expected old route rejection", area)
 			}
+			staleRejected++
 		}
 		t.Log("new epoch; previous epoch rejected on both areas: STALE_TARGET")
 		sender := zcVerifyDelivery(t, app, server, rebuilt, other)
-		// Probe the raw registration behavior only. It is not a reason to change directory ownership.
+		// The epoch of a closed connection never becomes valid again, for either of these earlier clients.
 		zcDisconnect(t, server, rebuilt)
-		attempt := other.status("parallel")
-		zcSend(t, other.conn, attempt)
-		registered := other.admitted(t, attempt)
-		if registered {
-			t.Log("GAP: competitor registered after owner disconnected; no persistent product reservation proven; no dispatch attempted")
-			// Check whether the original host is now refused on its other area, without forwarding any work.
-			originalReturn := zcConnect(t, server, "extension")
-			originalReturn.claim(t, "main", false)
-			t.Log("competitor-first: returning original refused on main; no explicit transfer")
-		} else {
-			t.Log("registration refused after owner disconnected; verify product binding before enabling dispatch")
-		}
-		// Neither the old epoch nor an acknowledgement from the other peer restores approval.
 		for _, area := range []string{"main", "parallel"} {
 			for _, epoch := range []string{rebuilt.epoch, other.epoch} {
 				if sender.submit(t, zcSubmit(area, epoch)) {
@@ -321,7 +277,126 @@ func TestZoneCodeDirectoryOwnership(t *testing.T) {
 				}
 			}
 		}
-		other.claim(t, "parallel", registered)
-		t.Log("fixture guard: unproven directory; main=blocked parallel=blocked writes=0")
+		t.Run("competitor-first", func(t *testing.T) { zcEvidence(t, "passed", zcPersistentOwner(t)) })
 	})
+}
+
+// zcPersistentOwner lets ZoneCode race for a folder while its owner, the extension, is offline. Both are verified
+// products on one machine. Neither the order of connections nor a controller restart moves the folder; one explicit
+// transfer does, for both areas, and the earlier owner then receives nothing.
+func zcPersistentOwner(t *testing.T) map[string]int {
+	l := newHostLab(newOwnershipLab(t, &memoryRepository{state: NewState()}))
+	e, z := l.extension, l.zonecode
+	e.enroll("", "")
+	z.enroll("", "")
+	_, err := l.relate(l.desktop, l.editor, true, nil)
+	l.ok(err)
+	e.change("", "authorize", zcPath, nil)
+	counts := map[string]int{"staleRejected": 0, "competitor": 0, "original": 0, "blocked": 0, "writes": 0, "restart": 0, "transfer": 0, "oldOwner": 0}
+	areas := []string{"main", "parallel"}
+	route := func(p *labProduct, area string) Frame {
+		f := labFrame(p, zcPath)
+		if area == "parallel" { // Each product registers its own second conversation.
+			f.ChatArea, f.ConversationID, f.Target = area, p.product, p.product+"-parallel"
+		}
+		return f
+	}
+	// admitted counts the areas a connection may receive for. It tries the registration first, as every client does, and
+	// ZoneCode then opens the folder. After a refusal it still sends its status, like a client that ignores the answer.
+	admitted := func(s *labSocket, p *labProduct) (n int) {
+		t.Helper()
+		if s.mounted() {
+			if refused := s.attach(p, zcPath, nil); refused["code"] != "" {
+				s.mounts = map[string]mountProof{zcPath: {refused["bindingId"].(string), int64(refused["ownerRevision"].(float64)), refused["mountId"].(string)}}
+			}
+		}
+		for _, area := range areas {
+			f, idle := route(p, area), false
+			registration := map[string]any{"computerID": f.ComputerID, "workspacePath": zcPath, "chatArea": f.ChatArea, "conversationId": f.ConversationID,
+				"target": f.Target, "targetVersion": f.TargetVersion, "directoryBinding": true, "confirmed": true}
+			status, _ := l.send("POST", "/workspaces/ensure", p.headers(), registration)
+			s.seq++
+			f.Type, f.Seq, f.Ready, f.RemoteQueueV1, f.Generating = "workspace.status", s.seq, true, true, &idle
+			l.ok(s.WriteJSON(s.host(f)))
+			if s.wait("queue.registered", "error")["type"] == "queue.registered" {
+				if status != 200 {
+					t.Fatal("a refused registration still receives work", area)
+				}
+				n++
+			}
+		}
+		return n
+	}
+	// prompt sends one synthetic task and returns the refusal, or the frame that reached a product.
+	prompt := func(viewer *labSocket, p *labProduct, area, epoch string, receiver *labSocket) string {
+		t.Helper()
+		f := route(p, area)
+		f.Type, f.Epoch, f.CSRF, f.Queue = "queue.request", epoch, "csrf", zcSubmit(area, epoch).Queue
+		l.ok(viewer.WriteJSON(f))
+		if receiver == nil {
+			return viewer.wait("error", "queue.result")["code"].(string)
+		}
+		got := receiver.wait("queue.request")
+		if got["requestId"] != f.RequestID || got["chatArea"] != area || got["computerId"] != p.computer {
+			t.Fatal("another prompt reached this product", got)
+		}
+		return ""
+	}
+	first, rival := e.connect(), z.connect()
+	if admitted(first, e) != 2 || admitted(rival, z) != 0 {
+		t.Fatal("the recorded owner is not the only receiver")
+	}
+	l.ok(first.Close())
+	online := func() bool {
+		for _, w := range l.rows() {
+			l.app.mu.Lock()
+			peer := l.app.owners[Scope(w.ComputerID, w.Path, w.ChatArea, w.ConversationID)]
+			l.app.mu.Unlock()
+			if peer != nil {
+				return true
+			}
+		}
+		return false
+	}
+	l.eventually("the extension stayed online", func() bool { return !online() })
+	counts["competitor"] = admitted(rival, z)
+	second := e.connect()
+	counts["original"] = admitted(second, e)
+	viewer := l.browse()
+	for _, area := range areas {
+		if prompt(viewer, e, area, first.epoch, nil) == "STALE_TARGET" {
+			counts["staleRejected"]++
+		}
+		for _, wrong := range []*labProduct{e, z} { // The rival's connection on the owner's route, and on a route of its own.
+			if code := prompt(viewer, wrong, area, rival.epoch, nil); code == "STALE_TARGET" || code == "NOT_FOUND" {
+				counts["blocked"]++
+			}
+		}
+	}
+	// Frames arrive in order, so an earlier prompt would be the first one here.
+	for _, area := range areas {
+		prompt(viewer, e, area, second.epoch, second)
+	}
+
+	l.reopen()
+	l.serve()
+	rival, second, viewer = z.connect(), e.connect(), l.browse()
+	if admitted(rival, z) == 0 {
+		counts["restart"] = admitted(second, e)
+	}
+	for _, area := range areas {
+		prompt(viewer, e, area, second.epoch, second)
+	}
+	// Both prompts are on record. The extension says that it finished them, as its queue does when asked.
+	second.run(labIdle)
+	z.change("", "transfer", zcPath, nil)
+	counts["transfer"] = admitted(rival, z)
+	counts["oldOwner"] = admitted(second, e)
+	for _, area := range areas {
+		if prompt(viewer, e, area, second.epoch, nil) == "" {
+			counts["writes"]++
+		}
+		prompt(viewer, z, area, rival.epoch, rival)
+	}
+	return counts
 }

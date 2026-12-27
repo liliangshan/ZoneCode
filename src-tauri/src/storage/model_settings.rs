@@ -43,7 +43,7 @@ impl Default for ModelSettings {
     fn default() -> Self {
         Self {
             display_name: String::new(),
-            context_length: 1_000_000,
+            context_length: 512_000,
             max_tokens: 0,
             temperature: 1.,
             top_p: 1.,
@@ -55,8 +55,19 @@ impl Default for ModelSettings {
     }
 }
 impl ModelSettings {
-    pub(super) fn is_default(&self) -> bool {
-        self == &Self::default()
+    // Older model files omitted the settings block when the window was one million.
+    pub(super) fn legacy() -> Self {
+        Self {
+            context_length: 1_000_000,
+            ..Self::default()
+        }
+    }
+    pub(super) fn is_legacy(&self) -> bool {
+        self == &Self::legacy()
+    }
+    pub(super) fn apply_context(&mut self, length: u32) {
+        self.context_length = length;
+        self.max_tokens = self.max_tokens.min(length);
     }
     pub(super) fn validate(&self) -> Result<()> {
         if self.context_length == 0
@@ -140,12 +151,15 @@ impl Store {
         expected: Uuid,
         action: CatalogAction,
     ) -> Result<Vec<ProviderRow>> {
+        let _writer = lock(&self.projects)?;
         let _guard = lock(&self.catalog)?;
+        let mut restored = HashSet::new();
         let dir = self.dir("models")?;
         let (revision, mut data) = load(&dir)?;
         if revision != expected {
             return Err(Error::StaleRevision);
         }
+        let context = data.default_context_length();
         let p = data
             .providers
             .iter_mut()
@@ -176,7 +190,7 @@ impl Store {
                     settings.explicit_cache = false;
                 }
                 settings.validate()?;
-                let mut model = Model::new(id, name);
+                let mut model = Model::new(id, name, context);
                 model.enabled = enabled;
                 model.disabled = !enabled;
                 model.settings = settings;
@@ -189,6 +203,7 @@ impl Store {
                         return Err(Error::InvalidData);
                     }
                     model.id = existing.id;
+                    restored.insert(existing.id);
                     *existing = model;
                 } else {
                     data.models.push(model);
@@ -209,11 +224,12 @@ impl Store {
                     let name = import::label(&raw)?;
                     if let Some(&i) = positions.get(&name) {
                         if !data.models[i].listed() {
+                            restored.insert(data.models[i].id);
                             data.models[i].enabled = true;
                         }
                     } else {
                         positions.insert(name.clone(), data.models.len());
-                        data.models.push(Model::new(id, name));
+                        data.models.push(Model::new(id, name, context));
                     }
                 }
             }
@@ -257,6 +273,7 @@ impl Store {
         {
             data.default_model_id = None;
         }
+        self.restored_contexts(&mut data, &restored)?;
         data.validate()?;
         publish(&dir, data)?;
         if let Some((key, scope)) = remove_key {

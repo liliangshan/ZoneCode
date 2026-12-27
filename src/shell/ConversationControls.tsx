@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { DisplayLanguage, useText } from '../i18n/context';
 import type { Label } from '../i18n';
@@ -6,9 +6,16 @@ import { storageError } from '../bridge/storage';
 import type { LayoutHost } from '../bridge/layoutHost';
 import { areaName, type RuntimeState, type Target } from './projects';
 import { Icon } from './Icon';
+import { RestoreChats } from './RestoreChats';
 import './conversations.css';
 
-type Conversation = { id: string; summary: string; owner: Target['chatArea'] | null; lastModified: number };
+type Conversation = { id: string; summary: string; owner: Target['chatArea'] | null; lastModified: number; restoredContext?: boolean };
+
+/** The refusal that no queue can settle. Why the results still wait is explained on the remote page of the folder. */
+const undelivered = '此会话还有结果未送达手机，暂不能切换。';
+
+/** The chat menu shares this drawer and its guards instead of keeping a second list. */
+export type ConversationActions = { create: () => void; list: (opener: HTMLElement | null) => void };
 
 /** Compare local calendar dates, not elapsed hours across daylight-saving changes. */
 function grouped(rows: Conversation[], t: ReturnType<typeof useText>, language: string) {
@@ -27,14 +34,18 @@ function grouped(rows: Conversation[], t: ReturnType<typeof useText>, language: 
 }
 
 /** A read never switches the CLI. Both actions below are scoped to the original project/area. */
-export function ConversationControls({ target, runtime, sample, host, changed }: {
+export function ConversationControls({ target, runtime, areas, sample, host, changed, actions, onRemote }: {
+  areas?: Partial<Record<Target['chatArea'], RuntimeState>>;
+  actions: Ref<ConversationActions>; onRemote: () => void;
   target: Target | null; runtime?: RuntimeState; sample: boolean; host: LayoutHost;
   changed: (state?: RuntimeState) => void;
 }) {
   const t = useText(), language = useContext(DisplayLanguage);
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [external, setExternal] = useState(false);
   const [rows, setRows] = useState<Conversation[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Label>();
@@ -46,7 +57,10 @@ export function ConversationControls({ target, runtime, sample, host, changed }:
     if (!open) return;
     const el = dialog.current!;
     el.showModal();
-    return () => { el.close(); trigger.current?.focus(); };
+    return () => {
+      el.close();
+      opener.current?.focus();
+    };
   }, [open]);
   useEffect(() => {
     if (!open || !projectId || !chatArea) return;
@@ -65,10 +79,17 @@ export function ConversationControls({ target, runtime, sample, host, changed }:
     return () => { live = false; };
   }, [open, projectId, chatArea, sample, host]);
   useEffect(() => {
-    if (!error || open) return;
+    if (!error || open || error === undelivered) return; // An error with a way out stays until it is used or closed.
     const timer = window.setTimeout(() => setError(undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [error, open]);
+
+  function show(from: HTMLElement | null) {
+    if (!enabled || busy) return;
+    opener.current = from;
+    setError(undefined); setRows(undefined); setExternal(false); setOpen(true);
+  }
+  useImperativeHandle(actions, () => ({ create: () => void change(), list: show }));
 
   async function change(row?: Conversation) {
     if (!target || !enabled || pending.current || blocked || row?.owner) return;
@@ -86,26 +107,37 @@ export function ConversationControls({ target, runtime, sample, host, changed }:
           || (row && state.conversationId !== row.id)) throw Error('Stale conversation');
         changed(state);
       }
+      // The chat pane is replaced in this commit, along with its menu button.
+      opener.current = trigger.current;
       setOpen(false);
     } catch (reason) {
       setError(storageError(reason, '会话切换失败，请重新打开会话列表。'));
     } finally { pending.current = false; setBusy(false); }
   }
 
+  /** Leave the focus on the control bar first. A closing drawer does the same, and the panel returns it there. */
+  function dismiss() { trigger.current?.focus(); setError(undefined); setOpen(false); }
+  const why = error === undelivered && <button className="conversation-why" onClick={() => { dismiss(); onRemote(); }}>{t('查看原因')}</button>;
+
   return <>
     <button ref={trigger} className="icon-button" title={t('切换会话')} aria-label={t('切换会话')} aria-haspopup="dialog" aria-expanded={open}
-      disabled={!enabled || busy} onClick={() => { setError(undefined); setRows(undefined); setOpen(true); }}><Icon name="conversations" /></button>
+      disabled={!enabled || busy} onClick={() => show(trigger.current)}><Icon name="conversations" /></button>
     <button className="icon-button" title={t(blocked ? '当前工作区还有未结束的任务，请先处理队列。' : '新建会话')} aria-label={t('新建会话')}
       disabled={!enabled || busy || blocked} onClick={() => void change()}><Icon name="newChat" /></button>
-    {!open && error && <div className="conversation-error" role="alert">{t(error)}</div>}
+    {!open && error && <div className="conversation-error" role="alert"><span>{t(error)} {why}</span>
+      {why && <button className="icon-button" aria-label={t('关闭')} title={t('关闭')} onClick={dismiss}><Icon name="close" size={13} /></button>}
+    </div>}
     {open && <dialog className="conversation-drawer" ref={dialog} aria-labelledby="conversation-title" onCancel={e => { e.preventDefault(); if (!busy) setOpen(false); }}
       onClick={e => { if (!busy && e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left) setOpen(false); }}
       onClose={() => setError(undefined)}>
       <header className="dialog-top"><h2 id="conversation-title">{t('会话列表')}</h2>
         <button className="icon-button" disabled={busy} aria-label={t('关闭')} title={t('关闭')} onClick={() => setOpen(false)}><Icon name="close" size={15}/></button>
       </header>
+      {external && target && areas ? <RestoreChats target={target} areas={areas} busy={busy} setBusy={setBusy}
+        back={() => setExternal(false)} done={state => { changed(state); opener.current = trigger.current; setOpen(false); }} /> : <>
+      {!sample && target && areas && <button className="restore-entry" disabled={busy} onClick={() => setExternal(true)}>{t('从 Claude Code 恢复')}</button>}
       <div className="conversation-list" aria-live="polite" aria-busy={busy}>
-        {error ? <p role="alert">{t(error)}</p> : blocked && <p>{t('当前工作区还有未结束的任务，请先处理队列。')}</p>}
+        {error ? <p role="alert">{t(error)} {why}</p> : blocked && <p>{t('当前工作区还有未结束的任务，请先处理队列。')}</p>}
         {!rows && !error && <p>{t('正在加载会话…')}</p>}
         {rows?.length === 0 && <p>{t('暂无会话')}</p>}
         {rows && grouped(rows, t, language).map(([name, entries]) => <section key={name}>
@@ -118,13 +150,13 @@ export function ConversationControls({ target, runtime, sample, host, changed }:
             return <button key={item.id} className="conversation-item" disabled={busy || blocked || !!item.owner}
               aria-current={current ? 'true' : undefined} title={[label, owner, time.toLocaleString(language)].filter(Boolean).join(' · ')}
               onClick={() => void change(item)}>
-              <span className="conversation-dot"/><span className="truncate">{label}</span>
+              <span className="conversation-dot"/><span className="truncate">{label}{item.restoredContext !== undefined && <small className="restore-mark">Claude Code{!item.restoredContext && ` · ${t('仅历史，未恢复 CLI 上下文。')}`}</small>}</span>
               {owner && <span className="conversation-owner">{current && <Icon name="check" size={12}/>}{owner}</span>}
               <time dateTime={time.toISOString()}>{time.toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}</time>
             </button>;
           })}
         </section>)}
-      </div>
+      </div></>}
     </dialog>}
   </>;
 }

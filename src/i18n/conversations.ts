@@ -1,8 +1,25 @@
 import type { Translations } from './shell.ts';
 
 export const conversations = {
+  '从 Claude Code 恢复': ['Restore from Claude Code','從 Claude Code 還原','Claude Code から復元','Claude Code에서 복원','Restaurer depuis Claude Code','Aus Claude Code wiederherstellen'],
+  '当前项目': ['Current project','目前專案','現在のプロジェクト','현재 프로젝트','Projet actuel','Aktuelles Projekt'],
+  '上级工作区': ['Parent workspace','上層工作區','親ワークスペース','상위 작업 공간','Espace parent','Übergeordneter Arbeitsbereich'],
+  '已恢复': ['Restored','已還原','復元済み','복원됨','Restaurée','Wiederhergestellt'],
+  '你': ['You','你','あなた','사용자','Vous','Sie'],
+  '{count} 条消息': ['{count} messages','{count} 則訊息','{count} 件のメッセージ','메시지 {count}개','{count} messages','{count} Nachrichten'],
+  '来源记录已变化或不可用，请重新加载。': ['The source changed or is unavailable. Reload the list.','來源記錄已變更或無法使用，請重新載入。','元の履歴が変更されたか利用できません。再読み込みしてください。','원본이 변경되었거나 사용할 수 없습니다. 다시 불러오세요.','La source a changé ou est indisponible. Rechargez la liste.','Quelle geändert oder nicht verfügbar. Liste neu laden.'],
+  '正在加载预览…': ['Loading preview…','正在載入預覽…','プレビューを読み込み中…','미리보기 불러오는 중…','Chargement de l’aperçu…','Vorschau wird geladen…'],
+  '已跳过 {count} 份超限记录（单行 4 MiB、文字 16 MiB 或 10000 条消息）。': ['Skipped {count} records over the limit (4 MiB per line, 16 MiB of text or 10,000 messages).','已略過 {count} 筆超限記錄（單行 4 MiB、文字 16 MiB 或 10000 則訊息）。','上限（1 行 4 MiB、テキスト 16 MiB、メッセージ 10,000 件）を超えた記録 {count} 件を除外しました。','한도(한 줄 4 MiB, 텍스트 16 MiB 또는 메시지 10,000개)를 초과한 기록 {count}개를 건너뛰었습니다.','{count} historiques dépassent les limites (4 Mio par ligne, 16 Mio de texte ou 10 000 messages).','{count} Einträge über dem Limit übersprungen (4 MiB pro Zeile, 16 MiB Text oder 10.000 Nachrichten).'],
+  '已跳过 {count} 份目录或会话不匹配的记录。': ['Skipped {count} records with a mismatched folder or session.','已略過 {count} 筆目錄或會話不符的記錄。','ディレクトリまたはセッションが一致しない記録 {count} 件を除外しました。','폴더나 세션이 일치하지 않는 기록 {count}개를 건너뛰었습니다.','{count} historiques ignorés : dossier ou session incompatible.','{count} Einträge mit abweichendem Ordner oder anderer Sitzung übersprungen.'],
+  '已跳过 {count} 份无法读取或没有有效提问的记录。': ['Skipped {count} unreadable records or records with no valid prompt.','已略過 {count} 筆無法讀取或沒有有效提問的記錄。','読み取れないか有効な質問のない記録 {count} 件を除外しました。','읽을 수 없거나 유효한 질문이 없는 기록 {count}개를 건너뛰었습니다.','{count} historiques illisibles ou sans question valide ignorés.','{count} unlesbare Einträge oder Einträge ohne gültige Frage übersprungen.'],
+  '只检查最近 500 份记录，另有 {count} 份未检查。': ['Only the latest 500 records were checked. {count} older records were not scanned.','只檢查最近 500 筆記錄，另有 {count} 筆未檢查。','最新の 500 件のみ確認しました。残り {count} 件は未確認です。','최근 기록 500개만 확인했습니다. 나머지 {count}개는 확인하지 않았습니다.','Seuls les 500 derniers historiques sont vérifiés. {count} autres n’ont pas été examinés.','Nur die letzten 500 Einträge wurden geprüft. {count} ältere wurden nicht geprüft.'],
+  '新建独立会话，只恢复问答文字，不导入工具调用、结果或授权。': ['Creates a separate chat with just the questions and replies. Tool calls, results and permissions are excluded.','建立獨立會話，只還原問答文字，不匯入工具呼叫、結果或授權。','新しい会話に質問と回答のテキストのみ復元します。ツール呼び出し、結果、権限は引き継ぎません。','별도 대화에 질문과 답변의 텍스트만 복원합니다. 도구 호출, 결과 및 권한은 가져오지 않습니다.','Crée une conversation distincte avec les questions et réponses uniquement, sans appels d’outils, résultats ni autorisations.','Erstellt eine separate Unterhaltung nur mit Fragen und Antworten. Werkzeugaufrufe, Ergebnisse und Berechtigungen werden nicht übernommen.'],
+  '已跳过损坏的行。': ['Skipped damaged lines.','已略過損壞的行。','破損した行をスキップしました。','손상된 줄을 건너뛰었습니다.','Lignes endommagées ignorées.','Beschädigte Zeilen übersprungen.'],
+  '继续文字上下文，发送新消息时才会带上历史。': ['Continue with the text history. It is sent only with your next message.','沿用文字上下文，傳送新訊息時才會附帶歷史。','テキスト履歴を引き継ぐ。次のメッセージを送信するまで履歴は送信されません。','텍스트 기록으로 계속합니다. 새 메시지를 보낼 때만 기록도 보냅니다.','Continuer avec le contexte texte. L’historique ne sera envoyé qu’avec votre prochain message.','Textkontext übernehmen. Der Verlauf wird erst mit Ihrer nächsten Nachricht gesendet.'],
+  '仅历史，未恢复 CLI 上下文。': ['History only. CLI context was not restored.','僅歷史記錄，未還原 CLI 上下文。','履歴のみ。CLI のコンテキストは復元されません。','기록만 복원합니다. CLI 컨텍스트는 복원되지 않습니다.','Historique uniquement. Contexte CLI non restauré.','Nur Verlauf. CLI-Kontext nicht wiederhergestellt.'],
   '切换会话': ['Switch conversation','切換會話','会話を切り替え','대화 전환','Changer de conversation','Unterhaltung wechseln'],
   '新建会话': ['New conversation','新建會話','新しい会話','새 대화','Nouvelle conversation','Neue Unterhaltung'],
+  '创建新会话': ['New conversation','建立新會話','新しい会話を作成','새 대화 만들기','Nouvelle conversation','Neue Unterhaltung'],
   '编辑标题': ['Edit title','編輯標題','タイトルを編集','제목 편집','Modifier le titre','Titel bearbeiten'],
   '修改会话标题': ['Edit conversation title','修改會話標題','会話タイトルを編集','대화 제목 편집','Modifier le titre de la conversation','Unterhaltungstitel bearbeiten'],
   '会话标题': ['Conversation title','會話標題','会話タイトル','대화 제목','Titre de la conversation','Unterhaltungstitel'],
@@ -20,5 +37,7 @@ export const conversations = {
   '无法加载会话列表。': ['Could not load conversations.','無法載入會話列表。','会話一覧を読み込めません。','대화 목록을 불러올 수 없습니다.','Impossible de charger les conversations.','Unterhaltungen konnten nicht geladen werden.'],
   '会话已被占用，请选择其他会话。': ['Conversation already in use. Choose another one.','會話已被占用，請選擇其他會話。','使用中です。別の会話を選んでください。','사용 중입니다. 다른 대화를 선택하세요.','Cette conversation est déjà utilisée. Choisissez-en une autre.','Diese Unterhaltung ist belegt. Bitte wählen Sie eine andere.'],
   '当前工作区还有未结束的任务，请先处理队列。': ['Finish the outstanding tasks in this area first.','目前工作區還有未結束的任務，請先處理佇列。','この領域のキューに残っているタスクを先に処理してください。','현재 작업 영역의 대기열을 먼저 처리하세요.','Terminez d’abord les tâches en cours dans cet espace.','Schließen Sie zuerst die Aufgaben in diesem Bereich ab.'],
+  '此会话还有结果未送达手机，暂不能切换。': ['This conversation still has results that have not reached the phone, so you can’t switch yet.','此會話還有結果未送達手機，暫時無法切換。','この会話にはスマートフォンに届いていない結果があるため、まだ切り替えられません。','이 대화에는 휴대폰에 전달되지 않은 결과가 있어 아직 전환할 수 없습니다.','Des résultats de cette conversation n’ont pas encore atteint le téléphone. Impossible de changer pour l’instant.','Ergebnisse dieser Unterhaltung sind noch nicht am Telefon angekommen. Ein Wechsel ist noch nicht möglich.'],
+  '查看原因': ['See why','查看原因','理由を見る','이유 보기','Voir pourquoi','Grund ansehen'],
   '会话切换失败，请重新打开会话列表。': ['Could not switch. Reopen the conversation list.','會話切換失敗，請重新開啟會話列表。','会話を切り替えられません。一覧を開き直してください。','대화를 전환하지 못했습니다. 목록을 다시 여세요.','Changement impossible. Rouvrez la liste des conversations.','Wechsel fehlgeschlagen. Öffnen Sie die Liste erneut.'],
 } as const satisfies Record<string, Translations>;

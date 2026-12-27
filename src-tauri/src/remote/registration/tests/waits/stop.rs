@@ -91,6 +91,62 @@ impl Lab {
     }
 }
 
+/// Positive control for D23: a real local approval releases the marker. A later stop
+/// can cancel the remaining work, but it cannot take that write back.
+#[tokio::test]
+async fn desktop_approval_before_stop_is_not_rolled_back() {
+    let mut lab = Lab::new().await;
+    let folder = lab._root.path().join("project");
+    let marker = folder.join("approved-marker");
+    std::fs::write(folder.join("permission-on-input"), []).unwrap();
+    lab.send(Photos::default());
+    let owner = lab.written_control(WaitKind::Permission).await;
+    let waiting = lab.heartbeat();
+    assert_eq!(waiting["runId"], json!(owner.execution_id));
+    assert_eq!(waiting["waitingApproval"], true);
+    // Negotiating ordinary answers does not turn a permission into a question.
+    assert_eq!(waiting["waitReason"], "desktopApproval");
+    assert!(waiting.get("questions").is_none());
+    assert!(!marker.exists());
+    let version = lab.version();
+    let decision = lab
+        .r
+        .answer_confirmed(owner, "grant", crate::runtime::ControlDecision::Allow);
+    assert!(timeout(LIMIT, decision).await.unwrap().is_some());
+    timeout(LIMIT, async {
+        while !marker.exists() || lab.main_state().waiting_for.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let resumed = lab.heartbeat();
+    assert_eq!(resumed["waitingApproval"], false);
+    assert_eq!(resumed["runId"], waiting["runId"]);
+    // Checkpointing Allow changed the revision. A click made before that write
+    // must report a conflict, not silently acquire the newer permission.
+    let lab = &lab;
+    let stop = |revision| async move {
+        lab.r
+            .shared_stop(
+                &lab.store,
+                &lab.access(),
+                revision,
+                owner.execution_id,
+                lab.reg.stop_session(&lab.office),
+            )
+            .await
+    };
+    assert_eq!(stop(version).await.unwrap_err(), "QUEUE_CONFLICT");
+    lab.still_running(owner);
+    assert_eq!(lab.r.control_counts(lab.target, None), [1, 1, 1]);
+    // An explicit stop with a fresh snapshot can still interrupt the same run.
+    stop(lab.version()).await.unwrap();
+    assert_eq!(lab.main_state().outcome, Some(TurnOutcome::Cancelled));
+    assert_eq!(lab.r.control_counts(lab.target, None), [1, 2, 1]);
+    assert_eq!(std::fs::read(marker).unwrap(), b"fixture");
+}
+
 #[tokio::test]
 async fn rm4_request_deadline_preserves_late_terminal() {
     let mut lab = Lab::new().await;
@@ -149,9 +205,7 @@ async fn rm4_native_deadline_does_not_become_process_timeout() {
 
 #[tokio::test]
 async fn rm4_logout_revoke_and_session_change_fence_escalation() {
-    for case in [
-        "logout", "revoke", "grant", "revision", "expired", "identity",
-    ] {
+    for case in ["logout", "revoke", "grant", "login", "expired", "identity"] {
         let mut lab = Lab::new().await;
         lab.question().await;
         lab.hold();
@@ -172,12 +226,12 @@ async fn rm4_logout_revoke_and_session_change_fence_escalation() {
                     }
                     "revoke" => revoke(office, &lab.store, &lab.listener, lab.target.project_id).await,
                     _ => {
-                        let mut state = office.session.try_lock().expect("stop held login");
+                        let mut state = office.session.try_write().expect("stop held login");
                         match case {
-                            "grant" => { state.grants.remove(&lab.target.project_id); }
+                            "grant" => state.set_grant(lab.target.project_id, Grant::Unauthorized),
                             "expired" => state.user.as_mut().unwrap().expires_at = now(),
                             "identity" => state.machine.as_mut().unwrap().identity_version += 1,
-                            _ => state.revision = Uuid::new_v4(),
+                            _ => state.fence(),
                         }
                     }
                 }
@@ -250,7 +304,7 @@ async fn rm4_close_exit_and_changed_queue_do_not_escalate() {
                     "exit" => { lab.r.begin_exit(&lab.store).unwrap(); }
                     "close" => { lab.r.begin_close(&lab.store, lab.target.project_id, CloseKind::Close).unwrap(); }
                     "version" => lab.pause(),
-                    _ => *access.lease.connection.upgrade().unwrap().lock().unwrap() = Instant::now(),
+                    _ => *access.lease.connection.upgrade().unwrap().lock().unwrap() = Instant::now().into(),
                 }
             }
         );
@@ -327,14 +381,14 @@ async fn rm4_session_lock_and_registration_window_bound_waits() {
         let mut frame = lab.stop_frame(owner.execution_id);
         if stage == "login-wait" {
             // Registration expires while the first session lock is still unavailable.
-            let sent = Instant::now() - (FRESH - Duration::from_millis(200));
-            lab.reg.probes.get_mut(&Area::Main).unwrap().sent = sent;
-            *access.lease.connection.upgrade().unwrap().lock().unwrap() = sent + FRESH;
+            let until = Until::after(Duration::from_millis(200));
+            lab.reg.hold_until(Area::Main, until);
+            *access.lease.connection.upgrade().unwrap().lock().unwrap() = until;
         } else if stage == "final-wait" {
             // The live account can expire before the original command or heartbeat.
             lab.office
                 .session
-                .try_lock()
+                .try_write()
                 .unwrap()
                 .user
                 .as_mut()
@@ -346,7 +400,7 @@ async fn rm4_session_lock_and_registration_window_bound_waits() {
         let raw = serde_json::to_vec(&frame).unwrap();
         if !matches!(stage, "heartbeat" | "account") {
             let before = matches!(stage, "before" | "login-wait");
-            let mut held = before.then(|| lab.office.session.try_lock().unwrap());
+            let mut held = before.then(|| lab.office.session.try_write().unwrap());
             let mut stop =
                 Box::pin(
                     lab.reg
@@ -358,7 +412,7 @@ async fn rm4_session_lock_and_registration_window_bound_waits() {
                     _ = &mut stop => panic!("answered before terminal"),
                     () = written(&lab.r, lab.target) => (),
                 }
-                held = Some(lab.office.session.try_lock().unwrap());
+                held = Some(lab.office.session.try_write().unwrap());
                 release(lab._root.path());
             }
             let response = timeout(Duration::from_secs(1), &mut stop)
@@ -379,7 +433,7 @@ async fn rm4_session_lock_and_registration_window_bound_waits() {
             let mut access = access;
             if stage == "heartbeat" {
                 *access.lease.connection.upgrade().unwrap().lock().unwrap() =
-                    Instant::now() + Duration::from_millis(200);
+                    Until::after(Duration::from_millis(200));
             } else {
                 access.lease.expires = now() + 200;
             }
@@ -401,6 +455,25 @@ async fn rm4_session_lock_and_registration_window_bound_waits() {
             lab.cancelled_once(owner).await;
         }
     }
+}
+
+/// D17. While a stop is on its way, other phones read, results are confirmed and other directories check their grant. All of
+/// them look at the same login, and none of them changes it.
+#[tokio::test]
+async fn others_who_look_at_the_login_do_not_refuse_a_stop() {
+    let mut lab = Lab::new().await;
+    lab.question().await;
+    let owner = lab.owner();
+    let raw = serde_json::to_vec(&lab.stop_frame(owner.execution_id)).unwrap();
+    // Somebody looks from before the first check until after the last one.
+    let look = lab.office.session.read().await;
+    let stop = lab
+        .reg
+        .handle(lab.socket, &lab.office, &lab.store, &lab.r, &raw);
+    let reply = timeout(LIMIT, stop).await.unwrap().unwrap().unwrap();
+    drop(look);
+    assert_eq!(reply["code"], "");
+    lab.cancelled_once(owner).await;
 }
 
 #[tokio::test]

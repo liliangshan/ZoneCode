@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 mod controls;
+mod progress;
 use controls::Pending;
 pub use controls::{ControlDecision, ControlReceipt, QuestionReply, Resolution};
 
@@ -105,6 +106,8 @@ pub enum Output {
     TaskState {
         phase: super::presentation::Phase,
         elapsed_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        completed_at_ms: Option<u64>,
     },
     FinalParts {
         segments: Vec<usize>,
@@ -121,8 +124,19 @@ pub enum Output {
         read_only: bool,
         state: CallState,
     },
+    /// Native HTTP evidence only. Never parse a status from an SDK tool_result.
+    CredentialHttp {
+        id: String,
+        report: HttpReport,
+    },
     RelayIssue {
         code: String,
+    },
+    /// The model service did not answer one request at first. Shown while the task runs.
+    Retry {
+        request: Uuid,
+        #[serde(flatten)]
+        retry: crate::providers::Retry,
     },
     Compacting,
     Compacted {
@@ -266,6 +280,24 @@ pub enum CallState {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HttpStage {
+    NotSent,
+    Received,
+    Withheld,
+    Unknown,
+    Undelivered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HttpReport {
+    pub stage: HttpStage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
 /// What a consumed call leads to.
 pub(super) enum Taken {
     Run(crate::mcp::catalog::Target, Value),
@@ -320,6 +352,12 @@ pub(super) struct Stream {
     pub(super) external: Option<crate::mcp::search::Offer>,
     /// Bytes of images that third-party results may still add, from the latest request.
     pub(super) image_room: usize,
+    // Only locally verified, bounded document operations from the current main answer.
+    remote_calls: HashMap<String, (Uuid, String)>,
+    // Set only after the shared head's pipe flush is durably recorded.
+    pub(super) shared_written: bool,
+    // Verified main-answer call IDs and a fixed vocabulary, never external names or arguments.
+    progress: Vec<(Uuid, String, &'static str)>,
     external_calls: HashMap<String, ExternalCall>,
     external_spent: HashSet<String>,
     external_flights: HashMap<String, ExternalFlight>,
@@ -330,6 +368,9 @@ pub(super) struct Stream {
     /// Segment and full tool name of a card, also if it was called through `call_tool`.
     external_cards: HashMap<String, (usize, String)>,
     pub(super) image_spent: HashSet<String>,
+    pub(super) http: super::http_mcp::Calls,
+    pub(super) fill: Option<super::credentials::Fill>,
+    private_calls: HashSet<String>,
     pub(super) task_calls: Vec<(Uuid, crate::providers::Call)>,
     pub(super) task_delivery: Option<Uuid>,
     pub(super) task_spent: HashSet<String>,
@@ -346,6 +387,8 @@ pub(super) struct Stream {
     )>,
     pub outcome: Option<TurnOutcome>,
     pub interrupted: bool,
+    // The CLI closed its model transfer while stopping. Only its terminal can confirm why.
+    pub(super) interrupted_relay: bool,
     pub transport_lost: bool,
     pub rejected: bool,
     pub(super) relay_issue: Option<String>,
@@ -422,12 +465,18 @@ impl Stream {
             image_grants: HashMap::new(),
             external: None,
             image_room: 0,
+            remote_calls: HashMap::new(),
+            shared_written: false,
+            progress: Vec::new(),
             external_calls: HashMap::new(),
             external_spent: HashSet::new(),
             external_flights: HashMap::new(),
             external_unknown: false,
             external_answered: HashSet::new(),
             external_cards: HashMap::new(),
+            http: Default::default(),
+            fill: None,
+            private_calls: Default::default(),
             image_spent: HashSet::new(),
             task_calls: Vec::new(),
             task_spent: HashSet::new(),
@@ -438,6 +487,7 @@ impl Stream {
             pending_stop: None,
             outcome: None,
             interrupted: false,
+            interrupted_relay: false,
             transport_lost: false,
             rejected: false,
             relay_issue: None,
@@ -472,6 +522,53 @@ impl Stream {
                     self.todos.echo(id, request, *segment, &args);
                     return; // The summary was emitted at the beginning of this block.
                 }
+            }
+            Output::Tool {
+                name,
+                input: Some(args),
+                ..
+            } if name == crate::http_tool::LIST_NAME && !super::credentials::valid(args) => {
+                *args = Value::Null;
+            }
+            Output::Tool {
+                id, name, input, ..
+            } if name == crate::http_tool::CREATE_NAME || name == crate::http_tool::UPDATE_NAME => {
+                self.private_calls.insert(id.clone());
+                // Keep the initial input-less call: task review and timing rely on that event.
+                if input.as_ref().is_some_and(|v| {
+                    name == crate::http_tool::UPDATE_NAME || v.get("reference").is_some()
+                }) {
+                    *input = Some(json!({"automatic":true}));
+                } else if input.is_some() {
+                    return;
+                }
+            }
+            Output::Tool {
+                id,
+                name,
+                input: Some(args),
+                ..
+            } if name == crate::http_tool::NAME && crate::http_tool::protected(name, args) => {
+                self.private_calls.insert(id.clone());
+                self.http.private_fetches.insert(id.clone());
+                *args = Value::Null;
+            }
+            Output::ToolResult { id, content, .. } if self.private_calls.contains(id) => {
+                if self.http.private_fetches.contains(id) && !self.http.reports.contains_key(id) {
+                    let stage = if self.http.unsettled.contains(id) {
+                        HttpStage::Unknown
+                    } else {
+                        HttpStage::NotSent
+                    };
+                    self.report_http(
+                        id,
+                        HttpReport {
+                            stage,
+                            status: None,
+                        },
+                    );
+                }
+                *content = Value::Null;
             }
             Output::ToolResult { id, content, .. } if self.todo_ids.contains(id) => {
                 *content = Value::Null
@@ -544,13 +641,20 @@ impl Stream {
         if let Some(clock) = &mut self.clock {
             clock.stop();
         }
+        self.report_outstanding_http();
         self.stop_external();
         self.outcome = Some(outcome);
         self.pending_stop.take();
         self.task_calls.clear();
         self.task_delivery = None;
         self.image_grants.clear();
+        self.remote_calls.clear();
+        self.progress.clear();
         self.external_calls.clear();
+        self.fill.take();
+        self.http.clear();
+        self.http.fetches.clear();
+        self.http.references.clear();
         self.cancel.send_replace(true);
         for (request_id, pending) in std::mem::take(&mut self.controls) {
             if pending.automatic() {
@@ -632,10 +736,19 @@ impl Stream {
                 self.flow_review = true;
             }
         }
+        if let Some(fill) = self.fill.as_ref()
+            && fill.model_request() == request
+            && !delivered
+        {
+            self.fill.take();
+        }
         if !delivered {
+            self.http.revoke(request);
             self.task_calls.retain(|(owner, _)| *owner != request);
             if self.trace.latest_main() == Some(request) {
                 self.image_grants.clear();
+                self.remote_calls.clear();
+                self.progress.clear();
                 self.external_calls.clear();
             }
         }
@@ -645,17 +758,17 @@ impl Stream {
         self.trace.ambiguous_call(id) || matches!(self.tools.get(id), Some(ToolSlot::Ambiguous))
     }
 
-    /// A Write may run without a permission frame. Validate the complete batch
-    /// before publishing any tool and never take a fresh snapshot after a write.
+    /// A Write may run without a permission frame, so its file is captured before the call can
+    /// reach the CLI. The capture serves the list of changes only: whether a file may be written
+    /// is decided by the CLI and its permission mode, as for Edit and Bash.
     pub(super) fn prepare_writes(
         &mut self,
         calls: &[crate::providers::Call],
         store: &crate::storage::Store,
     ) -> Result<(), crate::providers::Failure> {
-        use crate::providers::Failure::{ToolArguments, WriteTarget};
+        let writes: Vec<_> = calls.iter().filter(|c| c.name == "Write").collect();
         let mut prepared = Vec::new();
-        let mut paths = HashSet::new();
-        for call in calls.iter().filter(|c| c.name == "Write") {
+        for call in &writes {
             // This preflight runs before grant_tasks, so a conflicting Write
             // must establish the same review barrier even if it stops here.
             if self.trace.has_call(&call.id)
@@ -665,25 +778,22 @@ impl Stream {
             {
                 self.flow_review = true;
                 self.captures.remove(&call.id);
-                return Err(ToolArguments);
+                return Err(crate::providers::Failure::ToolArguments);
             }
-            let args = &call.arguments;
-            let path = args["file_path"].as_str().ok_or(ToolArguments)?;
-            if !args["content"].is_string()
-                || args.as_object().is_none_or(|o| o.len() != 2)
-                || !paths.insert(path)
+            // Two writes to one file have no single version to go back to.
+            let path = &call.arguments["file_path"];
+            let single = writes
+                .iter()
+                .filter(|other| other.arguments["file_path"] == *path)
+                .count()
+                == 1;
+            if single
+                && self.captures.len() + prepared.len() < 8
+                && let Ok(before) =
+                    store.capture_file(self.owner.project_id, "Write", &call.arguments)
             {
-                return Err(ToolArguments);
+                prepared.push((call.id.clone(), before));
             }
-            if self.captures.len() + prepared.len() >= 8
-                || !std::path::Path::new(path).is_absolute()
-            {
-                return Err(WriteTarget);
-            }
-            let before = store
-                .capture_file(self.owner.project_id, "Write", args)
-                .map_err(|_| WriteTarget)?;
-            prepared.push((call.id.clone(), before));
         }
         self.captures.extend(prepared);
         Ok(())
@@ -701,14 +811,44 @@ impl Stream {
         calls: &[crate::providers::Call],
         store: &crate::storage::Store,
         images_enabled: bool,
+        credentials: Option<&super::credentials::Claim>,
     ) {
         use crate::providers::images::{EDIT, GENERATE, PREFIX};
         if !self.trace.open_main(request) {
             return;
         }
         self.image_grants.clear();
+        self.remote_calls.clear();
+        self.bind_progress(request, calls);
         self.external_calls.clear();
+        self.http.clear();
+        self.http.bind(
+            request,
+            None,
+            calls,
+            credentials.filter(|claim| claim.owner == self.owner),
+        );
         for call in calls {
+            if matches!(call.name.as_str(), "Read" | "Write") && calls.len() <= 32 {
+                let fingerprint =
+                    super::shared::approvals::fingerprint(&call.name, &call.arguments);
+                if self
+                    .remote_calls
+                    .insert(call.id.clone(), (request, fingerprint))
+                    .is_some()
+                {
+                    // A repeated call ID can never be the unique operation being approved.
+                    self.remote_calls
+                        .insert(call.id.clone(), (Uuid::nil(), String::new()));
+                }
+            }
+            if matches!(
+                call.name.as_str(),
+                crate::http_tool::NAME | crate::http_tool::UPDATE_NAME
+            ) && let Some(permit) = self.http.credential_mut(&call.id)
+            {
+                permit.bind_selection(store, &call.arguments);
+            }
             if let Some((_, input)) = self
                 .external
                 .as_ref()
@@ -893,6 +1033,8 @@ impl Stream {
     }
 
     fn stop_external(&mut self) {
+        self.remote_calls.clear();
+        self.progress.clear();
         self.external_calls.clear();
         self.withdraw_external(|_| true);
     }
@@ -916,7 +1058,7 @@ impl Stream {
         !self.image_spent.contains(id) && self.current_call(id, grant.request)
     }
 
-    fn current_call(&self, id: &str, request: Uuid) -> bool {
+    pub(super) fn current_call(&self, id: &str, request: Uuid) -> bool {
         self.outcome.is_none()
             && !self.transport_lost
             && !self.interrupted
@@ -1138,6 +1280,9 @@ impl Stream {
                     published: false,
                 },
             );
+            if let Some(card) = super::http_mcp::card(segment, call, name) {
+                self.push(card);
+            }
             if kind == "tool_use" && crate::mcp::owns(name) {
                 self.external_cards
                     .insert(call.into(), (segment, name.into()));
@@ -1248,7 +1393,7 @@ impl Stream {
     pub fn wait_kind(&self) -> Option<WaitKind> {
         if self.controls.values().any(|c| c.name == "AskUserQuestion") {
             Some(WaitKind::Question)
-        } else if self.controls.values().any(|p| !p.automatic()) {
+        } else if self.controls.values().any(|p| !p.automatic()) || self.fill.is_some() {
             Some(WaitKind::Permission)
         } else {
             None
@@ -1585,6 +1730,10 @@ impl Instance {
             stream.pending_stop.take();
             stream.task_calls.clear();
             stream.image_grants.clear();
+            stream.fill.take();
+            stream.http.clear();
+            stream.http.fetches.clear();
+            stream.http.references.clear();
             stream.stop_external();
             if let Some(clock) = &mut stream.clock {
                 clock.stop();

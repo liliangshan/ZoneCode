@@ -45,6 +45,8 @@ pub(super) struct Decoder {
     started: bool,
     summary_check: Option<summary::Checks>,
     pub(super) message_id: Option<String>,
+    /// Set only for the CLI's own web search request.
+    pub(super) search: Option<super::web_search::Found>,
 }
 
 /// Require wire fields rather than silently converting a malformed response into empty text.
@@ -76,6 +78,7 @@ impl Decoder {
             started: false,
             summary_check: None,
             message_id: None,
+            search: None,
         }
     }
 
@@ -121,6 +124,16 @@ impl Decoder {
             }
         }
     }
+    /// Newer Anthropic usage splits cache writes by lifetime instead of one total.
+    fn sum_cache_creation(value: &Value) -> Option<u64> {
+        let one = value["ephemeral_1h_input_tokens"].as_u64();
+        let five = value["ephemeral_5m_input_tokens"].as_u64();
+        match (one, five) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            _ => None,
+        }
+    }
+
     /// Merge cumulative counters; absent fields do not erase a previously reported input count.
     fn usage(&mut self, v: &Value) {
         let u = &mut self.answer.usage;
@@ -143,7 +156,11 @@ impl Decoder {
             .or(v["cache_creation_tokens"].as_u64())
             .or(v["prompt_tokens_details"]["cache_write_tokens"].as_u64())
             .or(v["input_tokens_details"]["cache_write_tokens"].as_u64())
-            .or(u.cache_write);
+            .or(Self::sum_cache_creation(&v["cache_creation"]))
+            .or(u.cache_write)
+            // Some gateways omit a zero write; a reported read proves that caching is in use,
+            // and the VS Code extension shows such a response as write 0 as well.
+            .or_else(|| u.cached.map(|_| 0));
     }
     /// Emit only newly arrived text, not a second copy of the final aggregate.
     fn text(&mut self, v: &Value, emit: &mut impl FnMut(&str)) -> Result<()> {
@@ -196,6 +213,16 @@ impl Decoder {
     fn chat(&mut self, v: &Value, stream: bool, emit: &mut impl FnMut(&str)) -> Result<()> {
         self.usage(&v["usage"]);
         let choices = v["choices"].as_array().ok_or(Failure::Invalid)?;
+        if let Some(search) = &mut self.search {
+            let late = search.chat(v);
+            for choice in choices {
+                search.chat(&choice[if stream { "delta" } else { "message" }]);
+            }
+            // Sources can arrive in a chunk of their own, also after the finish reason.
+            if late && choices.is_empty() && stream {
+                return Ok(());
+            }
+        }
         if choices.is_empty() && stream && v["usage"].is_object() {
             return Ok(());
         }
@@ -265,6 +292,9 @@ impl Decoder {
                 && item.get("status").is_some_and(|s| s != "completed")
             {
                 return Err(Failure::Upstream);
+            }
+            if let Some(search) = &mut self.search {
+                search.item(item);
             }
             match string(&item["type"])? {
                 "reasoning" => self.summary(i as u64, item),
@@ -412,6 +442,10 @@ impl Decoder {
                     let d = &v["delta"];
                     match string(&d["type"])? {
                         "text_delta" => self.text(&d["text"], emit)?,
+                        // The words of a search that the provider runs itself.
+                        "input_json_delta"
+                            if self.search.is_some()
+                                && !self.calls.contains_key(&index(&v["index"])?) => {}
                         "input_json_delta" => self
                             .calls
                             .get_mut(&index(&v["index"])?)
@@ -462,6 +496,11 @@ impl Decoder {
                 }
                 "response.output_item.done" if v["item"]["type"] == "reasoning" => {
                     self.summary(v["output_index"].as_u64().unwrap_or(0), &v["item"])
+                }
+                "response.output_item.done" if v["item"]["type"] == "web_search_call" => {
+                    if let Some(search) = &mut self.search {
+                        search.item(&v["item"]);
+                    }
                 }
                 "response.output_text.delta" => self.text(&v["delta"], emit)?,
                 "response.output_item.added" | "response.output_item.done"
@@ -669,7 +708,7 @@ impl Decoder {
         {
             return Err(Failure::ToolArguments);
         }
-        if self.answer.text.is_empty() && self.calls.is_empty() {
+        if self.answer.text.is_empty() && self.calls.is_empty() && self.search.is_none() {
             return Err(Failure::Invalid);
         }
         let mut ids = HashSet::new();

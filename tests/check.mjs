@@ -1,6 +1,7 @@
 // Run the repository checks in release order. Editor diagnostics are a separate prerequisite:
 // a command-line process cannot inspect the user's VS Code Problems panel.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { probeCounts } from './remote-owner/run.mjs';
 import { release } from 'node:os';
 import { join, relative } from 'node:path';
 import { browser, browserReport, capture, clean, frontend, locks, native, nodeCounts, root, rustCounts } from './check-core.mjs';
@@ -28,14 +29,6 @@ function browserCounts() {
   } finally {
     rmSync(browserFile, { force: true });
   }
-}
-
-/** Count only top-level Go suites. The stricter ownership gate can fail even if its fixture passed. */
-function goCounts(output) {
-  const passed = (output.match(/^--- PASS: TestZoneCode/gm) ?? []).length;
-  const failed = (output.match(/^--- FAIL: TestZoneCode/gm) ?? []).length;
-  const skipped = (output.match(/^--- SKIP: TestZoneCode/gm) ?? []).length;
-  return passed + failed + skipped ? { passed, failed, skipped } : null;
 }
 
 /** Treat each standalone driver as one scenario, not one test per click or per screenshot. */
@@ -74,11 +67,12 @@ function check(group, command, counts, option) {
     try { step.tests = counts(output); } catch { step.error = 'missing-or-invalid-test-report'; }
     if (!step.tests && result.status === 0) step.error = 'missing-test-counts';
   }
-  if (command.endsWith('--require-persistent') && output.includes('GAP:')) step.error = 'ownership-not-persistent';
+  if (command.endsWith('--require-persistent') && (step.tests?.gaps || step.tests?.skipped)) step.error = 'ownership-not-persistent';
   if (output.includes('Some chunks are larger')) step.warning = 'vite-chunk-size';
   const ok = step.exitCode === 0 && !step.error && (!counts ||
     (step.tests?.passed > 0 && step.tests.failed === 0 && !step.tests.flaky));
-  step.status = ok ? 'passed' : 'failed';
+  const partial = counts === probeCounts && (step.tests?.skipped || step.tests?.gaps);
+  step.status = !ok ? 'failed' : partial ? 'baseline' : 'passed';
   save();
   if (!ok) {
     process.exitCode = 1;
@@ -101,10 +95,10 @@ check('browser', `${browser} --reporter=list,json`, browserCounts);
 check('cli', 'npm run test:dual-cli', nodeCounts, '--cli');
 check('cli', 'npm run test:demo', scenario(/^PASS: two authorized edits,/m), '--cli');
 check('native-probe', 'npm run test:chat-native', scenario(/^ZC_CHAT .*"passed":true/m), '--native-chat');
-for (const suite of ['office', 'reconnect', 'cross', 'queue-photos', 'queue-reports']) {
-  check('controller', `npm run test:${suite}`, goCounts, '--controller');
+for (const suite of ['office', 'connection', 'reconnect', 'cross', 'queue-task', 'mount-batch', 'queue-waits', 'queue-replies', 'queue-photos', 'queue-reports', 'remote-hub', 'remote-r0']) {
+  check('controller', `npm run test:${suite}`, probeCounts, '--controller');
 }
-check('controller-gate', 'npm run test:remote-owner -- --require-persistent', goCounts, '--controller');
+check('controller-gate', 'npm run test:remote-owner -- --require-persistent', probeCounts, '--controller');
 check('package', 'npm run desktop:build');
 report.locksUnchanged = JSON.stringify(report.locks) === JSON.stringify(locks());
 if (!report.locksUnchanged) process.exitCode = 1;

@@ -56,7 +56,7 @@ export function buildInputs() {
     'index.html', 'tsconfig.json', 'vite.config.ts',
     'rust-toolchain.toml', 'scripts/build-test.mjs', 'scripts/package-policy.mjs', 'scripts/mac-signing.mjs',
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/build.rs', 'src-tauri/tauri.conf.json',
-    'src-tauri/tauri.macos.conf.json', 'src-tauri/tauri.windows.conf.json',
+    'src-tauri/tauri.macos.conf.json', 'src-tauri/tauri.windows.conf.json', 'src-tauri/Info.plist',
     ...Object.keys(resourceFiles()).map(name => name.slice(3))];
   function add(folder) {
     assert(lstatSync(folder).isDirectory(), 'Unexpected source link');

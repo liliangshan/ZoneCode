@@ -259,7 +259,7 @@
 
 [取不到停止截止](../../src-tauri/src/remote/registration/operations.rs#L469-L493)与[外层超时](../../src-tauri/src/remote/registration/operations.rs#L494-L517)分别补一次同步 [can_publish](../../src-tauri/src/remote/registration.rs#L330-L340)，仅原登记账号过期或授权代失效才[清空瞬时证据](../../src-tauri/src/remote/registration.rs#L227-L242)。两处沿用原拒绝回复，不等待登录锁、不从局部失败推出全局失效、不增加成功路径或重试。正常返回仍执行[原登录和目标复核](../../src-tauri/src/remote/registration/operations.rs#L569-L599)。
 
-同一批 [10 个停止测试](../../src-tauri/src/remote/registration/tests/waits/stop/boundaries/registration.rs#L198-L253)覆盖 18 份独立场景，加时钟对照 **11/11**（16.69 s）。逐组核对前后输入和实际出口。沿用 350 ms 短窗口，表中时间从设定窗口至返回取证，含调度，不是进程预算。
+同一批 [10 个停止测试](../../src-tauri/src/remote/registration/tests/waits/stop/boundaries/registration.rs#L194-L249)覆盖 18 份独立场景，加时钟对照 **11/11**（16.69 s）。逐组核对前后输入和实际出口。沿用 350 ms 短窗口，表中时间从设定窗口至返回取证，含调度，不是进程预算。
 
 | 实际分支 | 场景与观测耗时 | 清理登记 / 场景数 | 每份中断写入 / 终态 |
 | --- | --- | --- | --- |

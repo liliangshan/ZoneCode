@@ -7,7 +7,7 @@ fn z20_report_reader_excludes_unconfirmed_success() {
     let (_tmp, store, [p, _], startup) = setup();
     let key = (p.project_id, Area::Main);
     let proof = Arc::new(());
-    let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let r = controlled(fixture, 5);
     r.open(&store, &startup, key.0);
     let t = target(&r, &store, key);
@@ -68,7 +68,7 @@ fn reviews(restart: bool) {
     let (_tmp, store, [p, _], startup) = setup();
     let key = (p.project_id, Area::Main);
     let proof = Arc::new(());
-    let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let r = controlled(fixture, 5);
     r.open(&store, &startup, key.0);
     let mut t = target(&r, &store, key);

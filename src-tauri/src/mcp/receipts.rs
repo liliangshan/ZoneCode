@@ -44,7 +44,18 @@ pub struct Lost {
     pub id: String,
     pub service: String,
     pub tool: String,
-    pub at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<CredentialReview>,
+}
+
+/// Native review metadata only. No target, credential name, response or fabricated timestamp.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct CredentialReview {
+    pub area: crate::storage::Area,
+    pub execution: Uuid,
+    pub stage: &'static str,
 }
 
 const APPLIED: &str =
@@ -125,7 +136,8 @@ pub(crate) fn lost(store: &Store, project: Uuid, active: &HashSet<String>) -> Ve
             id: row.id,
             service: row.service,
             tool: row.tool,
-            at: row.at,
+            at: Some(row.at),
+            credential: None,
         })
         .collect()
 }

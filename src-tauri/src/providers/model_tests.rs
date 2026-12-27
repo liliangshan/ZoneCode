@@ -47,7 +47,7 @@ fn extension_import_keeps_model_settings_not_unrelated_fields() {
         models[0].settings,
         ModelSettings {
             display_name: "Local alias".into(),
-            context_length: 1_000_000,
+            context_length: 512_000,
             max_tokens: 8192,
             temperature: 0.,
             top_p: 0.7,
@@ -67,6 +67,41 @@ fn extension_import_keeps_model_settings_not_unrelated_fields() {
 }
 
 #[test]
+fn global_context_applies_at_handoff_not_to_an_inflight_request() {
+    let (temp, store) = imported("https://fixture.invalid/v1");
+    let project = project(&temp, &store);
+    save(&store, Anthropic, &ModelSettings::default());
+    let prepare =
+        |area, role| BoundRequest::prepare(&store, (project, area), role, "test").unwrap();
+    let inflight = prepare(Area::Main, ModelRole::Normal);
+    let start = store.catalog_view().unwrap();
+    let future = store
+        .set_default_context(start.revision, 128_000, false)
+        .unwrap();
+    assert_eq!(
+        prepare(Area::Parallel, ModelRole::TaskFlow).context_limit(),
+        512_000
+    );
+    store
+        .set_default_context(future.revision, 128_000, true)
+        .unwrap();
+    assert_eq!(inflight.context_limit(), 512_000);
+    assert_eq!(inflight.compact_at(), 393_600);
+    for area in [Area::Main, Area::Parallel] {
+        for role in [
+            ModelRole::Normal,
+            ModelRole::TaskFlow,
+            ModelRole::Compaction,
+        ] {
+            let next = prepare(area, role);
+            assert_eq!(next.context_limit(), 128_000);
+            assert_eq!(next.compact_at(), 95_000);
+        }
+    }
+    assert_eq!(store.normal_context(project).unwrap(), 128_000);
+}
+
+#[test]
 fn settings_persist_and_disable_is_not_delete() {
     let (tmp, store) = imported("https://fixture.invalid/v1");
     let original = store.provider_rows().unwrap().remove(2);
@@ -77,7 +112,7 @@ fn settings_persist_and_disable_is_not_delete() {
             defaults.max_tokens,
             defaults.compact_at()
         ),
-        (1_000_000, 0, 784_000)
+        (512_000, 0, 393_600)
     );
     let settings = ModelSettings {
         display_name: "Daily".into(),
@@ -146,9 +181,16 @@ fn settings_persist_and_disable_is_not_delete() {
     });
     assert_eq!(get().model_details.len(), 1);
     let plan = store.preview_restore(&backup).unwrap();
+    // Restoration applies the current ordinary window, unlike an enable toggle.
+    let restored = ModelSettings {
+        context_length: 512_000,
+        ..settings
+    };
+    let preview = plan.rows.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(preview.model_details[0].settings, restored);
     let token = plan.token;
     store.restore_config(plan, token).unwrap();
-    assert_eq!(get().model_details[0].settings, settings);
+    assert_eq!(get().model_details[0].settings, restored);
     assert_eq!(get().models, ["local/one", "new"]);
     apply(CatalogAction::DeleteProvider);
     assert!(!store.provider_rows().unwrap().iter().any(|p| p.id == id));
@@ -159,6 +201,14 @@ fn settings_persist_and_disable_is_not_delete() {
             .active_model(id, "local/one")
             .is_err()
     );
+}
+
+fn render_main(req: &BoundRequest, source: &Value, tools: &[Tool<'_>]) -> Result<Value> {
+    req.cli_body(
+        source,
+        tools,
+        crate::runtime::instruction_layout(req, source, false),
+    )
 }
 
 fn source() -> Value {
@@ -188,15 +238,15 @@ fn image_links_across_all_provider_protocols() {
                 let mut src = source();
                 let block = json!({"type":"image","source":{"type":"url","url":url}});
                 src["messages"][0]["content"] = json!([{"type":"text","text":"hello"},block]);
-                let body = req.cli_body(&src, &[]).unwrap();
+                let body = render_main(&req, &src, &[]).unwrap();
                 let link = match protocol {
                     Anthropic => &body["messages"][0]["content"][1]["source"]["url"],
                     OpenaiCompatible => &body["messages"][1]["content"][1]["image_url"]["url"],
-                    V1Response => &body["input"][0]["content"][1]["image_url"],
+                    V1Response => &body["input"][1]["content"][1]["image_url"],
                 };
                 assert_eq!(link, &url);
                 src["messages"][0]["content"] = json!([{"type":"tool_result","tool_use_id":"tool","content":[{"type":"text","text":"hello"},block]}]);
-                let nested = req.cli_body(&src, &[]).unwrap().to_string();
+                let nested = render_main(&req, &src, &[]).unwrap().to_string();
                 assert!(nested.contains(&url) && nested.contains("hello"));
             }
         }
@@ -231,14 +281,14 @@ fn sampling_and_breakpoints_follow_the_selected_model() {
             save(&store, protocol, &settings);
             let mut req = BoundRequest::prepare(&store, owner, ModelRole::Normal, "hello").unwrap();
             req.bind_session(id);
-            let body = req.cli_body(&source(), &tools).unwrap();
+            let body = render_main(&req, &source(), &tools).unwrap();
             assert_eq!(
                 body.get("temperature").and_then(Value::as_f64),
-                temperature.then_some(0.)
+                (temperature && protocol != Anthropic).then_some(0.)
             );
             assert_eq!(
                 body.get("top_p").and_then(Value::as_f64),
-                top_p.then_some(0.8)
+                (top_p && protocol != Anthropic).then_some(0.8)
             );
             assert_eq!(
                 body[if protocol == V1Response {
@@ -250,22 +300,22 @@ fn sampling_and_breakpoints_follow_the_selected_model() {
             );
             assert!(body.get("prompt_cache_key").is_none());
             assert_eq!(body.to_string().matches("\"cache_control\"").count(), 3);
-            assert!(body.get("instructions").is_none());
+            assert_eq!(body.get("instructions").is_some(), protocol == V1Response);
             req.target.settings.cache_mode = CacheMode::Off;
-            let off = req.cli_body(&source(), &tools).unwrap();
+            let off = render_main(&req, &source(), &tools).unwrap();
             assert!(!off.to_string().contains("cache_control"));
             req.target.settings.explicit_cache = true;
             let mut missing = source();
             missing["system"] = "  ".into();
             assert!(
-                req.cli_body(&missing, &tools)
+                render_main(&req, &missing, &tools)
                     .unwrap()
                     .get("prompt_cache_key")
                     .is_none()
             );
             if protocol == Anthropic {
                 assert!(
-                    req.cli_body(&source(), &tools)
+                    render_main(&req, &source(), &tools)
                         .unwrap()
                         .get("prompt_cache_key")
                         .is_none()
@@ -304,19 +354,51 @@ async fn gateway_explicit_cache_and_reasoning() {
                         "POST /v1/chat/completions HTTP/1.1\r\n"
                     }
                 );
+                let mut agents = Vec::new();
+                let mut session_ids = Vec::new();
+                let mut app_versions = Vec::new();
                 loop {
                     let mut line = String::new();
                     assert!(input.read_line(&mut line).unwrap() > 0);
                     if line == "\r\n" {
                         break;
                     }
-                    if let Some(size) = line.to_lowercase().strip_prefix("content-length: ") {
-                        length = size.trim().parse().unwrap();
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap();
+                        } else if name.eq_ignore_ascii_case("user-agent") {
+                            agents.push(value.trim().to_owned());
+                        } else if name.eq_ignore_ascii_case("x-session-id") {
+                            session_ids.push(value.trim().to_owned());
+                        } else if name.eq_ignore_ascii_case("x-zcode-app-version") {
+                            app_versions.push(value.trim().to_owned());
+                        }
+                        assert!(!name.to_ascii_lowercase().starts_with("anthropic-"));
                     }
                 }
                 let mut bytes = vec![0; length];
                 input.read_exact(&mut bytes).unwrap();
+                assert_eq!(session_ids, [session.to_string()]);
+                assert_eq!(app_versions, [env!("CARGO_PKG_VERSION")]);
+                if responses {
+                    let product = concat!("zonecode/", env!("CARGO_PKG_VERSION"));
+                    let expected = if n == 0 {
+                        product.to_owned()
+                    } else {
+                        format!("claude-cli/2.1.352 (external, sdk-cli) {product}")
+                    };
+                    assert_eq!(agents, [expected]);
+                    assert!(bytes.starts_with(br#"{"model":"local/one","input":"#));
+                } else {
+                    assert!(agents.is_empty());
+                }
                 let body: Value = serde_json::from_slice(&bytes).unwrap();
+                if !responses {
+                    assert!(body.get("metadata").is_none() && body.get("user").is_none());
+                }
+                assert!(body.get("cliAgent").is_none());
+                assert!(body.get("x-session-id").is_none());
+                assert!(body.get("x-zcode-app-version").is_none());
                 assert_eq!(body["prompt_cache_key"], session.to_string());
                 assert_eq!(
                     body["prompt_cache_options"],
@@ -326,8 +408,14 @@ async fn gateway_explicit_cache_and_reasoning() {
                 assert!(!body.to_string().contains("ephemeral"));
                 assert_eq!(body["model"], "local/one");
                 if responses {
-                    assert_eq!(body["instructions"], "fixed");
-                    assert_eq!(body["input"][0]["role"], "user");
+                    assert_eq!(body["instructions"], "Follow the developer instructions.");
+                    assert_eq!(
+                        body["input"],
+                        json!([
+                            {"role":"developer","content":[{"type":"input_text","text":"fixed"}]},
+                            {"role":"user","content":[{"type":"input_text","text":"hello"}]}
+                        ])
+                    );
                     assert_eq!(
                         body["reasoning"]["summary"].as_str(),
                         (n != 2).then_some("auto")
@@ -387,8 +475,20 @@ async fn gateway_explicit_cache_and_reasoning() {
             )
             .unwrap();
             req.bind_session(session);
+            let mut source = source();
+            source["metadata"]["session_id"] = "foreign".into();
+            source["x-session-id"] = "foreign".into();
+            source["x-zcode-app-version"] = "untrusted".into();
+            if n != 0 {
+                let cli = "claude-cli/2.1.352 (external, sdk-cli)";
+                source["cliAgent"] = if n == 1 {
+                    cli.into()
+                } else {
+                    format!("{cli} zonecode/{}", env!("CARGO_PKG_VERSION")).into()
+                };
+            }
             let mut bytes = Vec::new();
-            req.relay_cli(source(), &mut bytes).await.unwrap();
+            req.relay_cli(source, &mut bytes).await.unwrap();
             let events = String::from_utf8(bytes).unwrap();
             assert_eq!(
                 events.matches("thinking_delta").count(),
@@ -408,3 +508,60 @@ async fn gateway_explicit_cache_and_reasoning() {
 
 #[path = "response_layout_tests.rs"]
 mod layout;
+
+/// `claude-opus-5-6` answers any value with "does not support temperature; omit it".
+#[test]
+fn anthropic_requests_never_carry_sampling() {
+    let (temp, store) = imported("https://fixture.invalid/v1");
+    let owner = (project(&temp, &store), Area::Main);
+    for value in [1., 0.5] {
+        let settings = ModelSettings {
+            sampling_mode: SamplingMode::Both,
+            temperature: value,
+            top_p: value,
+            ..Default::default()
+        };
+        for protocol in PROTOCOLS {
+            save(&store, protocol, &settings);
+            let req = BoundRequest::prepare(&store, owner, ModelRole::Normal, "hello").unwrap();
+            let mut cli = source();
+            cli["temperature"] = 1.into();
+            cli["top_p"] = 1.into();
+            let body = render_main(&req, &cli, &[]).unwrap();
+            for key in ["temperature", "top_p"] {
+                let expected = (protocol != Anthropic).then_some(value);
+                assert_eq!(body.get(key).and_then(Value::as_f64), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn history_from_another_provider_is_valid_for_anthropic() {
+    let (temp, store) = imported("https://fixture.invalid/v1");
+    let owner = (project(&temp, &store), Area::Main);
+    save(&store, Anthropic, &ModelSettings::default());
+    let req = BoundRequest::prepare(&store, owner, ModelRole::Normal, "hello").unwrap();
+    let signed = json!({"type":"thinking","thinking":"","signature":"s".repeat(300)});
+    let call = json!({"type":"tool_use","id":"t1","name":"read","input":{}});
+    let mut body = source();
+    body["messages"] = json!([
+        {"role":"user","content":"one"},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"converted","signature":""}]},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"converted"},{"type":"text","text":""},call]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},
+        {"role":"assistant","content":[signed,{"type":"text","text":"two"}]},
+        {"role":"user","content":"hello"}
+    ]);
+    let sent = render_main(&req, &body, &[]).unwrap();
+    assert_eq!(
+        sent["messages"],
+        json!([
+            {"role":"user","content":"one"},
+            {"role":"assistant","content":[call]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},
+            {"role":"assistant","content":[signed,{"type":"text","text":"two"}]},
+            {"role":"user","content":"hello"}
+        ])
+    );
+}

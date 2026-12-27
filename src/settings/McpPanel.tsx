@@ -52,14 +52,18 @@ export function McpPanel({ projectId, project, guard }: { projectId: string; pro
   }, [view]);
 
   const [status, setStatus] = useState<Status>();
+  const statusRequest = useRef(0);
   const check = useCallback(async () => {
-    // Without an answer nothing is claimed to run. The next round asks again.
+    const request = ++statusRequest.current;
     const next = await invoke<Status | null>('mcp_service_status', { projectId }).catch(() => null);
-    if (!alive.current) return;
-    setStatus(next ?? undefined);
-    if (next) window.dispatchEvent(new CustomEvent('zonecode:mcp-lost', { detail: { projectId, count: next.lost.length } }));
+    if (!alive.current || request !== statusRequest.current) return;
+    setStatus(next ?? { instances: [], lost: [], receiptsUnavailable: true });
+    window.dispatchEvent(new CustomEvent('zonecode:mcp-lost', { detail: {
+      projectId, count: next?.lost.length ?? 0, unavailable: !next || !!next.receiptsUnavailable,
+    } }));
   }, [projectId]);
-  const listed = view.page === 'list' && !!list;
+  // Native HTTP receipts do not depend on a readable third-party service catalog.
+  const listed = view.page === 'list';
   useEffect(() => {
     if (!listed) return;
     void check();
@@ -126,12 +130,18 @@ export function McpPanel({ projectId, project, guard }: { projectId: string; pro
           <div className="settings-actions"><button autoFocus onClick={() => setConfirming(false)}>{t('取消')}</button><button className="catalog-danger" onClick={() => void reset()}>{t('清除并重新添加')}</button></div></div> :
           <div className="settings-actions"><button onClick={() => setConfirming(true)}>{t('清除并重新添加')}</button></div>)}</div>}
       {notice && <output role="status">{notice}</output>}
+      {status?.receiptsUnavailable && <div className="mcp-trouble">
+        <p role="alert">{t('无法读取项目请求回执。原记录已保留。请检查文件和访问权限后重试，不要重复发送请求。')}</p>
+        <div className="settings-actions"><button onClick={() => void check()}>{t('重试')}</button></div>
+      </div>}
       {!!status?.lost.length && <section className="mcp-question mcp-lost" aria-label={t('待核对的调用')}>
-        <strong>{t('{count} 次调用已发出，但没有得到结果。请先核对实际状态，再选择是否已生效。', { count: status.lost.length })}</strong>
-        <ul>{status.lost.map(call => <li key={call.id}><span><b>{call.service} · {call.tool}</b><small>{new Date(call.at * 1000).toLocaleString()}</small></span>
+        <strong>{status.lost.some(call => call.credential) ? t('请先核对以下调用的实际结果。确认不会重新发送请求。') : t('{count} 次调用已发出，但没有得到结果。请先核对实际状态，再选择是否已生效。', { count: status.lost.length })}</strong>
+        <ul>{status.lost.map(call => <li key={call.id}><span><b>{call.service} · {call.tool}</b><small>{call.credential
+          ? `${t(areas[call.credential.area])} · ${call.credential.execution.slice(0,8)} · ${t(call.credential.stage === 'withheld' ? '已收到响应，内容已隐藏' : call.credential.stage === 'undelivered' ? '已收到响应，结果未送达' : '结果未知，先核对')}`
+          : new Date(call.at * 1000).toLocaleString()}</small></span>
           <span className="settings-actions"><button aria-label={`${t('已生效')} ${call.service} · ${call.tool}`} onClick={() => void settle(call.id, true)}>{t('已生效')}</button>
             <button aria-label={`${t('未生效')} ${call.service} · ${call.tool}`} onClick={() => void settle(call.id, false)}>{t('未生效')}</button></span></li>)}</ul>
-        <p>{t('模型会按你的选择继续。选「未生效」时，它可能会重新调用。')}</p>
+        {!status.lost.some(call => call.credential) && <p>{t('模型会按你的选择继续。选「未生效」时，它可能会重新调用。')}</p>}
       </section>}
       {list && (list.rows.length ? <div className="provider-list mcp-list">{list.rows.map(item => <div className="mcp-item" key={item.label}><div className="mcp-row" data-disabled={!item.enabled || undefined}>
         <button className="provider-row" data-launch={item.label} title={item.label} onClick={() => open({ page: 'detail', label: item.label }, item.label)}>

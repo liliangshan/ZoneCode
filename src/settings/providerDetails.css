@@ -48,6 +48,23 @@
 .model-editor .provider-form .model-check-line { display: flex; gap: 8px; align-items: center; width: fit-content; min-height: 24px; }
 .model-editor .model-check-line input { width: 15px; height: 15px; margin: 0; accent-color: var(--toggle); }
 .model-editor .settings-note { margin: 3px 0 0 23px; overflow-wrap: anywhere; }
+.context-default { margin-bottom: 16px; }
+.context-default .preference-row > div:first-child { flex: 1 1 170px; min-width: 0; overflow-wrap: anywhere; }
+.context-default .preference-row p { font-variant-numeric: tabular-nums; }
+.context-default > [role=status] { padding: 0 16px 14px; }
+.panel-dialog.model-editor.context-editor { width: min(440px, calc(100vw - 32px)); overflow-wrap: anywhere; }
+.context-editor fieldset { min-width: 0; margin: 0; padding: 0; border: none; }
+.context-editor legend { padding: 0; color: var(--quiet); font-size: .95em; }
+.context-editor .provider-form .model-check-line { width: 100%; color: var(--text); padding-block: 5px; }
+.context-editor .model-check-line input { flex: none; }
+.context-editor .model-confirm p { margin: 0; line-height: 1.55; }
+.context-editor .model-confirm p + p { margin-top: 6px; color: var(--text); }
+.context-editor .model-confirm details { margin-top: 8px; max-height: 28vh; overflow: auto; }
+.context-editor summary { color: var(--text); cursor: pointer; }
+.context-impact { padding: 8px 0; border-bottom: 1px solid var(--rule); display: grid; gap: 3px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.context-impact:last-child { border: 0; }
+.context-impact small { color: var(--quiet); line-height: 1.5; }
+.context-editor .provider-form > p:not([role=alert]) { margin: 0; line-height: 1.5; color: var(--quiet); }
 .model-editor .settings-actions { margin-top: 4px; justify-content: flex-end; }
 @container (max-width: 450px) {
   .catalog-table, .catalog-table tbody { display: block; }

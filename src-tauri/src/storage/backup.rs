@@ -106,7 +106,7 @@ impl Snapshot {
                         provider_id: p.id,
                         model_id: m.name,
                         disabled: false,
-                        settings: ModelSettings::default(),
+                        settings: ModelSettings::legacy(),
                         enabled: true,
                     }));
                 }
@@ -210,6 +210,8 @@ pub struct RestorePlan {
     #[serde(skip)]
     prior_default: Option<Uuid>,
     #[serde(skip)]
+    roles: String,
+    #[serde(skip)]
     snapshot: Snapshot,
 }
 
@@ -276,10 +278,14 @@ impl Store {
             return Err(Error::InvalidData);
         }
         let (snapshot, source_version) = Snapshot::parse(&bytes)?;
+        let _writer = lock(&self.projects)?;
         let _guard = lock(&self.catalog)?;
         let (revision, data) = self.effective_catalog()?;
         let prior_default = data.default_model_id;
+        let restored = snapshot.models.iter().map(|m| m.id).collect();
         let mut merged = snapshot.merge(data)?;
+        let roles = self.context_roles(&merged, None, true)?;
+        merged.apply_roles(&roles, &restored);
         // A legacy backup without a choice cannot clear the wizard's required normal role.
         if merged.default_model_id.is_none() && self.default_preferences()?.is_some() {
             merged.default_model_id = prior_default;
@@ -291,6 +297,7 @@ impl Store {
             rows: merged.rows(revision),
             revision,
             prior_default,
+            roles: roles.token,
             snapshot: Snapshot::capture(&merged),
         })
     }
@@ -302,29 +309,22 @@ impl Store {
         }
         let _writer = lock(&self.projects)?;
         let _guard = lock(&self.catalog)?;
-        let dir = self.dir("models")?;
         let (revision, data) = self.effective_catalog()?;
         if revision != plan.revision || data.default_model_id != plan.prior_default {
             return Err(Error::StaleRevision);
         }
         let original = Snapshot::capture(&data);
         let merged = plan.snapshot.merge(data)?;
+        if self.context_roles(&merged, None, true)?.token != plan.roles {
+            return Err(Error::StaleRevision);
+        }
         let normal = merged.default_model_id;
         let path = self
             .config_backups()?
             .join(format!("before-{}.zcbackup", Uuid::new_v4()));
         save_new(&path, &original)?;
-        let (_, rollback) = load(&dir)?;
-        publish(&dir, merged)?;
-        if normal != plan.prior_default
-            && let Some(model) = normal
-            && let Err(err) = self.set_workspace_normal(model)
-        {
-            if err != Error::DurabilityUncertain {
-                publish(&dir, rollback).map_err(|_| Error::DurabilityUncertain)?;
-            }
-            return Err(err);
-        }
+        let template = self.restored_template(normal)?;
+        self.publish_context(revision, merged, None, template)?;
         let (revision, saved) = self.effective_catalog()?;
         Ok(saved.rows(revision))
     }

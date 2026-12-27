@@ -88,6 +88,39 @@ fn bind(s: &mut stream::Stream, msg: &str, child: Option<&str>, compact: bool, t
 }
 
 #[test]
+fn request_times_are_cumulative_and_frozen_at_completion() {
+    let mut s = stream::Stream::new((Uuid::new_v4(), Area::Main), 2, Uuid::new_v4());
+    let base = Instant::now();
+    let mut clock = TaskClock::new(s.owner, Uuid::new_v4(), Uuid::new_v4(), &json!({}));
+    at(&mut clock, base, 0, 1000);
+    clock.written();
+    at(&mut clock, base, 2000, 3000);
+    s.clock = Some(clock);
+    bind(&mut s, "first", None, false, true);
+    // A wall clock change must not affect the task's elapsed time.
+    at(s.clock.as_mut().unwrap(), base, 5000, 100);
+    bind(&mut s, "second", None, false, false);
+    at(s.clock.as_mut().unwrap(), base, 8000, 3100);
+    let late = s
+        .trace
+        .sdk_usage(
+            "first",
+            crate::providers::Usage {
+                output: Some(42),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(late.elapsed_ms, Some(2000));
+    let saved = s.trace.saved(&s.events, vec![], "").unwrap();
+    let id = format!("cli-reply-{}", s.owner.execution_id);
+    let restored =
+        crate::runtime::presentation::SavedTrace::restore(json!(saved), &id, "", true).unwrap();
+    assert_eq!(restored.requests[0].elapsed_ms, Some(2000));
+    assert_eq!(restored.requests[1].elapsed_ms, Some(5000));
+}
+
+#[test]
 fn effective_output_only_and_same_second_coalescing() {
     let mut s = stream::Stream::new((Uuid::new_v4(), Area::Main), 2, Uuid::new_v4());
     let base = Instant::now();
@@ -265,6 +298,8 @@ fn runtime_activity_is_read_only_and_controls_stop_the_clock() {
         stream.ingest(&json!({"type":"assistant","message":{"id":"real","content":[{"type":"text","text":"check"}]}}),false).unwrap();
     }
     let view = startup.view(&store, key.0, key.1).unwrap();
+    let submitted = view.queue.items[0].submitted_at_ms.unwrap();
+    assert_eq!(q.items[0]["submittedAtMs"], submitted);
     let a = state().activity.unwrap();
     assert_eq!(a.last_model_response_at_ms, Some(32_887_050));
     assert_eq!(r.queue_activity(key.0, key.1, &view.queue), Some(a));
@@ -291,5 +326,62 @@ fn runtime_activity_is_read_only_and_controls_stop_the_clock() {
     assert!(done.results[0]["elapsedMs"].is_u64());
     assert!(done.results[0]["completedAtMs"].is_u64());
     assert!(state().activity.is_none());
+    // The injected wall time differs from both submission and the queue's own commit.
+    let history = startup.view(&store, key.0, key.1).unwrap().messages;
+    let time = |role| history.iter().find(|m| m.role == role).unwrap().created_at;
+    assert_eq!(time("user"), submitted);
+    assert_eq!(time("assistant"), 32_887_050);
+    assert!(r.observe(run).unwrap().0.iter().any(|p| matches!(
+        p.event,
+        Output::TaskState {
+            completed_at_ms: Some(32_887_050),
+            ..
+        }
+    )));
     r.shutdown();
+}
+
+/// D17. An area stays locked while it writes to the disk. Whoever looks at it waits for that, but nobody else does. A stop
+/// from a phone, for example, is only allowed while the registry is free.
+#[test]
+fn looking_at_a_busy_area_holds_up_nobody_else() {
+    let (_dir, store, [p, _], startup) = setup();
+    let key = (p.project_id, Area::Main);
+    let r = controlled(fixture, 8);
+    r.open(&store, &startup, key.0);
+    let t = target(&r, &store, key);
+    r.submit_text(&store, input(&store, t, "A")).unwrap();
+    saved(&store, t, |q| q.items[0]["phase"] == "written");
+    let view = || startup.view(&store, key.0, key.1).unwrap().queue;
+    let slot = locked(&r.registry).slots[&key].clone();
+    let looks: [&(dyn Fn() + Sync); 3] = [
+        &|| assert!(r.matches_history_view(t)),
+        &|| assert!(r.queue_activity(key.0, key.1, &view()).is_some()),
+        &|| r.overlay_flow_delay(key.0, key.1, &mut view()),
+    ];
+    for look in looks {
+        let busy = locked(&slot);
+        thread::scope(|scope| {
+            let look = scope.spawn(look);
+            thread::sleep(Duration::from_millis(50));
+            let free = (0..20).filter(|_| {
+                thread::sleep(Duration::from_millis(1));
+                r.registry.try_lock().is_ok()
+            });
+            assert!(free.count() > 10 && !look.is_finished());
+            drop(busy);
+            look.join().unwrap();
+        });
+    }
+    // If it is closed meanwhile, it is not what the caller asked about any more.
+    let busy = locked(&slot);
+    thread::scope(|scope| {
+        let look = scope.spawn(|| r.matches_history_view(t));
+        thread::sleep(Duration::from_millis(50));
+        locked(&r.registry).slots.remove(&key);
+        drop(busy);
+        assert!(!look.join().unwrap());
+    });
+    locked(&r.registry).slots.insert(key, slot);
+    assert!(r.matches_history_view(t));
 }

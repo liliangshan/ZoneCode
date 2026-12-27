@@ -18,6 +18,8 @@ mod limit;
 mod lines;
 #[path = "responses.rs"]
 mod responses;
+#[path = "search.rs"]
+mod search;
 
 struct Peer {
     _tmp: tempfile::TempDir,
@@ -214,7 +216,9 @@ async fn run(peer: &Peer, p: Protocol, c: &Case, mode: Mode) -> (Result<()>, Rea
                         }
                     }
                     RequestSignal::SummaryStatus(200) if compact => (),
-                    RequestSignal::Response(_) => (),
+                    RequestSignal::Prepared(_)
+                    | RequestSignal::TimedOut
+                    | RequestSignal::Response(_) => (),
                     _ => panic!("unexpected signal"),
                 }
                 Ok(())
@@ -467,4 +471,248 @@ async fn z63_relay_framing_and_open_body() {
         }
     }
     assert_eq!(failed, 0);
+}
+
+async fn plain_turn(peer: &Peer, sent: &AtomicUsize) -> Result<()> {
+    let key = (peer.project, Area::Main);
+    let bound = BoundRequest::prepare(&peer.store, key, ModelRole::Normal, "sample").unwrap();
+    let source =
+        json!({"stream":true,"max_tokens":256,"messages":[{"role":"user","content":"sample"}]});
+    let mut progress = ResponseProgress::default();
+    let observe = |signal: RequestSignal<'_>| {
+        if matches!(signal, RequestSignal::Sending) {
+            sent.fetch_add(1, SeqCst);
+        }
+        Ok(())
+    };
+    let mut out = tokio::io::sink();
+    bound
+        .relay_checked(source, &mut out, &mut progress, || panic!(), observe)
+        .await
+        .map(|_| ())
+}
+
+/// A long answer used to be cut off after a fixed total time, even while it was still arriving.
+#[tokio::test]
+async fn long_answers_end_only_when_the_provider_goes_silent() {
+    let idle = Duration::from_millis(400);
+    for p in PROTOCOLS {
+        for silent in [false, true] {
+            let peer = Peer::new(p).await;
+            let cases = cases(p, false);
+            let bytes = &cases.iter().find(|c| c.name == "plain").unwrap().bytes;
+            let sent = AtomicUsize::new(0);
+            let start = std::time::Instant::now();
+            let serve = async {
+                let mut socket = peer.post(p).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                socket.write_all(head.as_bytes()).await.unwrap();
+                for (n, part) in bytes.chunks(bytes.len().div_ceil(10)).enumerate() {
+                    if silent && n == 3 {
+                        tokio::time::sleep(idle * 3).await;
+                        break;
+                    }
+                    tokio::time::sleep(idle / 4).await;
+                    // The relay may stop at the protocol terminal, before the last bytes.
+                    let _ = socket.write_all(part).await;
+                }
+            };
+            let (got, ()) = RELAY_IDLE
+                .scope(idle, async {
+                    tokio::join!(plain_turn(&peer, &sent), serve)
+                })
+                .await;
+            let want = if silent {
+                Err(Failure::Network)
+            } else {
+                Ok(())
+            };
+            assert_eq!(got, want, "{p:?} silent={silent}");
+            assert!(silent || start.elapsed() > idle * 2);
+            assert_eq!(sent.load(SeqCst), 1);
+        }
+    }
+}
+
+/// Only a request that never left this computer may be tried again.
+#[tokio::test]
+async fn a_failed_connection_is_retried_but_a_sent_request_is_not() {
+    let p = Anthropic;
+    let cases = cases(p, false);
+    let bytes = &cases.iter().find(|c| c.name == "plain").unwrap().bytes;
+    let mut peer = Peer::new(p).await;
+    let addr = peer.listener.local_addr().unwrap();
+    // Hold another port in the meantime: the original one refuses connections at first.
+    peer.listener = Listener::bind("127.0.0.1:0").await.unwrap();
+    let sent = AtomicUsize::new(0);
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let listener = Listener::bind(addr).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0; 65536];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(bytes).await.unwrap();
+        let _ = socket.read(&mut request).await;
+    };
+    let (got, ()) = tokio::join!(plain_turn(&peer, &sent), late);
+    assert_eq!(got, Ok(()));
+    assert_eq!(sent.load(SeqCst), 1);
+
+    let peer = Peer::new(p).await;
+    let accepted = AtomicUsize::new(0);
+    let dropping = async {
+        loop {
+            drop(peer.post(p).await);
+            accepted.fetch_add(1, SeqCst);
+        }
+    };
+    let got = tokio::select! {
+        got = plain_turn(&peer, &sent) => got,
+        _ = dropping => unreachable!(),
+    };
+    assert_eq!(got, Err(Failure::Network));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(accepted.load(SeqCst), 1);
+}
+
+/// Keep the CLI's display mode and declared betas together on native Messages only.
+#[tokio::test]
+async fn cli_thinking_display_and_betas_reach_only_anthropic() {
+    const BETA: &str = "thinking-display-updates-2026-08-18";
+    for p in PROTOCOLS {
+        for (display, declared) in [
+            ("updates", true),
+            ("updates", false),
+            ("summarized", false),
+            ("omitted", true),
+        ] {
+            let peer = Peer::new(p).await;
+            let key = (peer.project, Area::Main);
+            let bound =
+                BoundRequest::prepare(&peer.store, key, ModelRole::Normal, "sample").unwrap();
+            let mut source = json!({"stream":true,"max_tokens":256,
+                "thinking":{"type":"adaptive","display":display},
+                "messages":[{"role":"user","content":"sample"}]});
+            if declared {
+                source["betas"] = json!(["effort-2025-11-24", BETA]);
+            }
+            let mut progress = ResponseProgress::default();
+            let mut out = tokio::io::sink();
+            let run = bound.relay_checked(source, &mut out, &mut progress, || panic!(), |_| Ok(()));
+            let serve = async {
+                let (mut socket, _) = peer.listener.accept().await.unwrap();
+                let mut data = Vec::new();
+                let (head, body) = loop {
+                    let mut part = [0; 4096];
+                    let n = socket.read(&mut part).await.unwrap();
+                    assert!(n > 0);
+                    data.extend_from_slice(&part[..n]);
+                    let text = String::from_utf8(data.clone()).unwrap();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n")
+                        && let Ok(body) = serde_json::from_str::<Value>(body)
+                    {
+                        break (head.to_ascii_lowercase(), body);
+                    }
+                };
+                socket
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                (head, body)
+            };
+            let (got, (head, body)) = tokio::join!(run, serve);
+            assert_eq!(got.map(|_| ()), Err(Failure::Http(400)));
+            assert!(body.get("betas").is_none());
+            let expected = format!("anthropic-beta: effort-2025-11-24,{BETA}");
+            let native = p == Anthropic;
+            assert_eq!(head.lines().any(|l| l == expected), native && declared);
+            assert_eq!(head.contains("anthropic-beta"), native && declared);
+            if native {
+                assert_eq!(body["thinking"]["type"], "adaptive");
+                assert_eq!(body["thinking"]["display"], display);
+            } else {
+                assert!(body["thinking"].get("display").is_none());
+            }
+        }
+    }
+}
+
+/// Overload is waited out and shown. A refusal, a lost answer and a stopped task end at once.
+#[tokio::test]
+async fn temporary_errors_are_sent_again_and_reported() {
+    let p = Anthropic;
+    let cases = cases(p, false);
+    let good = &cases.iter().find(|c| c.name == "plain").unwrap().bytes;
+    let run = async |answers: &[u16], compact: bool, stop_at: Option<u32>| {
+        let peer = Peer::new(p).await;
+        let key = (peer.project, Area::Main);
+        let role = if compact {
+            ModelRole::Compaction
+        } else {
+            ModelRole::Normal
+        };
+        let text = if compact { "/compact" } else { "sample" };
+        let bound = BoundRequest::prepare(&peer.store, key, role, text).unwrap();
+        let source =
+            json!({"stream":true,"max_tokens":256,"messages":[{"role":"user","content":text}]});
+        let mut seen = Vec::new();
+        let mut progress = ResponseProgress::default();
+        let mut out = tokio::io::sink();
+        let turn = bound.relay_checked(
+            source,
+            &mut out,
+            &mut progress,
+            || panic!(),
+            |signal| {
+                if let RequestSignal::Retry(retry) = signal {
+                    seen.push((format!("{:?}", retry.state), retry.attempt, retry.status));
+                    if stop_at == Some(retry.attempt) {
+                        return Err(Failure::Cancelled);
+                    }
+                }
+                Ok(())
+            },
+        );
+        let served = AtomicUsize::new(0);
+        let serve = async {
+            loop {
+                let mut socket = peer.post(p).await;
+                let n = served.fetch_add(1, SeqCst);
+                let code = answers.get(n).or(answers.last()).copied().unwrap();
+                let body: &[u8] = if code == 200 { good } else { b"busy" };
+                let head = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: text/event-stream\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                let _ = socket.write_all(body).await;
+            }
+        };
+        let got = tokio::select! { got = turn => got.map(|_| ()), () = serve => unreachable!() };
+        (got, seen, served.load(SeqCst))
+    };
+    let row = |state: &str, attempt, status| (state.to_owned(), attempt, Some(status));
+    let (got, seen, sent) = run(&[504, 429, 200], false, None).await;
+    assert_eq!((got, sent), (Ok(()), 3));
+    let expected = [
+        row("Waiting", 1, 504),
+        row("Waiting", 2, 429),
+        row("Recovered", 2, 429),
+    ];
+    assert_eq!(seen, expected);
+    let (got, seen, sent) = run(&[502], false, None).await;
+    assert_eq!((got, sent), (Err(Failure::Http(502)), 11));
+    assert_eq!(seen.len(), 11);
+    assert_eq!(seen.last(), Some(&row("GaveUp", 10, 502)));
+    let (got, seen, sent) = run(&[400], false, None).await;
+    assert_eq!((got, seen.len(), sent), (Err(Failure::Http(400)), 0, 1));
+    let (got, _, sent) = run(&[503], false, Some(2)).await;
+    assert_eq!((got, sent), (Err(Failure::Cancelled), 2));
+    let (got, seen, sent) = run(&[503], true, None).await;
+    assert_eq!((got, seen.len(), sent), (Err(Failure::Http(503)), 0, 1));
 }

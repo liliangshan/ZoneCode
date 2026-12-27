@@ -194,6 +194,47 @@ fn refuse_corrupt_or_newer_files_without_resetting_the_profile() {
     assert_eq!(fs::read(path).unwrap(), b"invalid");
 }
 
+/// The user's choice about each connection survives a restart. A damaged file never turns into a connection by itself.
+#[test]
+fn ended_connections_stay_ended_until_the_user_resumes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_profile(dir.path()).unwrap();
+    let file = store.root.join("remote-office.json");
+    store.pause_office("a", false).unwrap();
+    assert!(!store.office_paused("a").unwrap() && !file.exists());
+    store.pause_office("a", true).unwrap();
+    assert!(store.office_paused("a").unwrap() && !store.office_paused("b").unwrap());
+    failing("remote-office.json", Fault::Replace, || {
+        store.pause_office("a", false)
+    });
+    drop(store);
+    let store = Store::open_profile(dir.path()).unwrap();
+    assert!(store.office_paused("a").unwrap());
+    store.pause_office("a", false).unwrap();
+    assert!(!store.office_paused("a").unwrap());
+    // The file does not grow with every account that was ever used here.
+    for n in 0..70 {
+        store.pause_office(&format!("n{n}"), true).unwrap();
+    }
+    for (n, kept) in [(5, false), (6, true), (69, true)] {
+        assert_eq!(store.office_paused(&format!("n{n}")), Ok(kept), "{n}");
+    }
+    // Looking at a damaged file changes nothing. Either choice of the user replaces it.
+    for pause in [false, true] {
+        fs::write(&file, b"invalid").unwrap();
+        assert_eq!(store.office_paused("a"), Err(Error::InvalidData));
+        assert_eq!(fs::read(&file).unwrap(), b"invalid");
+        store.pause_office("a", pause).unwrap();
+        assert_eq!(store.office_paused("a"), Ok(pause));
+    }
+    fs::write(&file, br#"{"schemaVersion":99}"#).unwrap();
+    for pause in [false, true] {
+        let refused = store.pause_office("a", pause);
+        assert_eq!(refused, Err(Error::UnsupportedVersion));
+    }
+    assert_eq!(fs::read(&file).unwrap(), br#"{"schemaVersion":99}"#);
+}
+
 #[cfg(unix)]
 #[test]
 fn profile_symlink_is_not_followed() {

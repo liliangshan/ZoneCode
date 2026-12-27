@@ -132,6 +132,35 @@ fn z11_close_first_lost_cancel_never_retires_claim() {
 }
 
 #[test]
+fn stop_during_relay_never_erases_an_independent_loss() {
+    for lost in [false, true] {
+        let g = prepare(Task::Plain);
+        let slot = g.slot();
+        {
+            let mut area = locked(&slot);
+            area.interrupt = Some((Uuid::new_v4(), true));
+            let stream = area.stream.as_mut().unwrap();
+            stream.flow_effect = true;
+            stream.interrupted_relay = true;
+            stream.interrupted = true;
+            if lost {
+                area.apply(&json!({"type":"error"})).unwrap();
+            }
+        }
+        g.finish("error_during_execution");
+        let q = g.q();
+        if lost {
+            assert_eq!(q.items[0]["state"], "unknown");
+            assert!(q.paused.is_some() && q.results.is_empty());
+        } else {
+            assert_eq!(q.results[0]["status"], "cancelled");
+            assert!(q.paused.is_none() && q.items.is_empty());
+        }
+        g.r.shutdown();
+    }
+}
+
+#[test]
 fn z11_normal_cancel_does_not_force_review() {
     for task in [Task::Plain, Task::Legacy, Task::Cc] {
         cancel(task, "cancelled", false, true);

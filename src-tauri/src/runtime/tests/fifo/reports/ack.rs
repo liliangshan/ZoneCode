@@ -6,7 +6,7 @@ fn with_reports(test: impl FnOnce(&Store, &Startup, &Runtimes, &Access, Vec<Repo
     let (dir, store, [p, _], startup) = setup();
     let key = (p.project_id, Area::Main);
     let proof = Arc::new(());
-    let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let r = controlled(fixture, 5);
     r.open(&store, &startup, key.0);
     let t = target(&r, &store, key);
@@ -95,6 +95,9 @@ fn z31_ack_only_confirms_exact_same_version_after_image() {
         conflict.paused = Some("manual".into());
         for bytes in [disk, serde_json::to_vec(&conflict).unwrap()] {
             fs::write(path, &bytes).unwrap();
+            // Neither the old queue nor a same-version rewrite proves this ACK.
+            // The delivery reader must not fall back to a plausible-looking baseline.
+            assert!(r.queued_reports(store, t, &a.lease).is_err());
             assert!(ack(&reports[1]).is_err());
             assert!(bytes == fs::read(path).unwrap());
         }
@@ -188,7 +191,7 @@ fn z31_disconnected_ack_can_finish_before_idle_switch() {
     let (_dir, store, [project, _], mut startup) = setup();
     let key = (project.project_id, Area::Main);
     let proof = Arc::new(());
-    let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let r = controlled(fixture, 5);
     r.open(&store, &startup, key.0);
     let t = target(&r, &store, key);

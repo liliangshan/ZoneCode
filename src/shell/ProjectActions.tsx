@@ -10,7 +10,7 @@ const commands = {
   restore: ['恢复并打开', 'retry'], remove: ['从列表移除', 'remove'],
 } as const satisfies Record<string, readonly [Label, IconName]>;
 export type ProjectCommand = keyof typeof commands;
-export type ProjectPrompt = { kind: 'create' } | { kind: 'rename' | 'remove'; project: Project };
+export type ProjectPrompt = { kind: 'rename' | 'remove'; project: Project };
 export type MenuAnchor = { id: string; trigger: HTMLButtonElement; x?: number; y?: number };
 
 /** Use the gear menu's presentation, but bind actions to the row that opened the menu, not the active chat. */
@@ -71,14 +71,14 @@ export function ProjectMenu({ project, anchor, dismiss, run }: {
   </div>;
 }
 
-/** Validate the label locally, retaining the original text when the native picker is cancelled or saving fails. */
+/** Validate the label locally, retaining the original text when saving fails. */
 export function ProjectDialog({ prompt, busy, error, cancel, submit }: {
   prompt: ProjectPrompt; busy: boolean; error?: Label; cancel: () => void; submit: (name: string) => void;
 }) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState(prompt.kind === 'rename' ? prompt.project.name : '');
+  const [value, setValue] = useState(prompt.project.name);
   const [invalid, setInvalid] = useState<Label>();
   const { kind } = prompt;
   useLayoutEffect(() => {
@@ -87,15 +87,12 @@ export function ProjectDialog({ prompt, busy, error, cancel, submit }: {
     input.current?.select();
     return () => node.close();
   }, []);
-  /** File creation permits only one leaf component. Display labels never participate in path resolution. */
+  /** Display labels never participate in path resolution. */
   function confirm() {
     const name = value.trim();
     if (busy) return;
     if (kind !== 'remove' && (!name || [...name].length > 120 || /[\u0000-\u001f\u007f]/.test(name))) {
       setInvalid('名称无效。请输入不超过 120 个字符的单行名称。'); input.current?.focus(); return;
-    }
-    if (kind === 'create' && (/[\\/:]/.test(name) || name.endsWith('.'))) {
-      setInvalid('请输入文件夹名称，不要输入路径。'); input.current?.focus(); return;
     }
     setInvalid(undefined); submit(name);
   }
@@ -103,19 +100,19 @@ export function ProjectDialog({ prompt, busy, error, cancel, submit }: {
   return <dialog className="panel-dialog project-dialog" ref={dialog} aria-labelledby="project-title"
     onCancel={event => { event.preventDefault(); if (!busy) cancel(); }}>
     <form className="dialog-content provider-form" onSubmit={event => { event.preventDefault(); confirm(); }}>
-      <div className="dialog-top"><h2 id="project-title">{t(kind === 'create' ? '新建文件夹' : commands[kind][0])}</h2>
+      <div className="dialog-top"><h2 id="project-title">{t(commands[kind][0])}</h2>
         <button type="button" className="icon-button" aria-label={t('关闭')} disabled={busy} onClick={cancel}><Icon name="close" /></button>
       </div>
-      {prompt.kind !== 'create' && <p className="path">{prompt.project.path}</p>}
-      {kind !== 'remove' && <label>{t(kind === 'create' ? '文件夹名称' : '显示名称')}
+      <p className="path">{prompt.project.path}</p>
+      {kind !== 'remove' && <label>{t('显示名称')}
         <input name="projectName" ref={input} value={value} disabled={busy} autoComplete="off"
           onChange={event => { setValue(event.target.value); setInvalid(undefined); }} />
       </label>}
-      <p>{t(kind === 'create' ? '选择父目录后，将在其中新建并打开此文件夹。' : kind === 'remove' ? '仅从列表移除，保留项目文件和两区记录。' : '只修改项目显示名称，不会重命名文件夹。')}</p>
+      <p>{t(kind === 'remove' ? '仅从列表移除，保留项目文件和两区记录。' : '只修改项目显示名称，不会重命名文件夹。')}</p>
       {problem && <p role="alert">{t(problem)}</p>}
       <div className="settings-actions">
         <button type="button" disabled={busy} onClick={cancel}>{t('取消')}</button>
-        <button type="submit" disabled={busy} className="filled">{t(kind === 'create' ? '选择父目录' : kind === 'remove' ? '从列表移除' : '保存')}</button>
+        <button type="submit" disabled={busy} className="filled">{t(kind === 'remove' ? '从列表移除' : '保存')}</button>
       </div>
     </form>
   </dialog>;

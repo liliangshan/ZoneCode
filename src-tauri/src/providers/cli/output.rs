@@ -10,15 +10,18 @@ use std::{
 /// Owned by the caller of the cancellable relay. Buffering is not a write.
 /// Both streaming and held responses start with exactly HEADER.
 #[derive(Default)]
-pub(crate) struct ResponseProgress(usize);
+pub(crate) struct ResponseProgress {
+    accepted: usize,
+    pub(crate) cli_write_failed: bool,
+}
 
 impl ResponseProgress {
     pub(crate) fn started(&self) -> bool {
-        self.0 != 0
+        self.accepted != 0
     }
 
     pub(crate) fn headers_complete(&self) -> bool {
-        self.0 >= HEADER.len()
+        self.accepted >= HEADER.len()
     }
 }
 
@@ -35,9 +38,15 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for Tracked<'_, W> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let status = Pin::new(&mut *this.wire).poll_write(cx, bytes);
-        if let Poll::Ready(Ok(n)) = status {
-            // Publish each accepted prefix before write_all can suspend again.
-            this.progress.0 = this.progress.0.saturating_add(n).min(HEADER.len());
+        match &status {
+            Poll::Ready(Ok(n)) => {
+                // Publish each accepted prefix before write_all can suspend again.
+                this.progress.accepted =
+                    this.progress.accepted.saturating_add(*n).min(HEADER.len());
+                this.progress.cli_write_failed |= *n == 0 && !bytes.is_empty();
+            }
+            Poll::Ready(Err(_)) => this.progress.cli_write_failed = true,
+            Poll::Pending => {}
         }
         status
     }

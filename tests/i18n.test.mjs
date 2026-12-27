@@ -43,7 +43,7 @@ const codes = Object.keys(languages);
 const desktopEntries = {
   composer: `composerPlaceholder attachFile contextPanelAria clearContext dropFilesHere removeAttachment genericFile
     sendMessage stopResponse pasteImageFailed pasteImageLimit pasteImagePending previewError previewPrefix
-    selectionName attachSelection voiceInput mcpTools remoteOfficeTitle remoteOfficeLabel`,
+    selectionName attachSelection voiceInput mcpTools projectCredentials remoteOfficeTitle remoteOfficeLabel`,
   models: `modelsBarNormal modelsBarTaskFlow openModelPicker noModelConfigured taskFlowNotConfigured taskFlowNotConfiguredToast
     compactionNotConfigured pickerTitle pickerDescription pickerClose pickerNormalSection pickerNormalHint pickerOnSave
     pickerTaskFlowSection pickerTaskFlowHint pickerCompactionSection pickerCompactionHint pickerRestartHint pickerCancel
@@ -63,7 +63,7 @@ const desktopEntries = {
     usageWrite usageHit usageInterrupted usageUnknown toolRunning toolSuccess toolFailed toolPermissionDenied toolPending toolCancelled
     toolFile toolError toolDesc toolTimeout toolMode toolBackground toolReplaceAll toolSize toolLine toolLines toolPreview
     toolNotebook toolCellId toolCellType toolEditMode toolSource toolUrl toolQuery toolPrompt toolAllowed toolBlocked
-    toolAgent toolModel toolIsolation toolInput toolQuestion toolPages toolTodoCount toolQuestionCount toolOnce`,
+    toolAgent toolModel toolIsolation toolInput toolQuestion toolPages toolTodoCount toolQuestionCount toolOnce toolCredentialList toolCredentialWaiting toolCredentialSaved toolCredentialCancelled`,
   sample: 'resendTitle resendAria resendConfirm resendCancel resendEditorAria',
 };
 
@@ -100,7 +100,7 @@ for (const [entry, words] of Object.entries(desktopEntries)) test(`Z34 desktop c
 test('Z34 queue, history, flow, permissions, thinking and image tables have all seven raw rows', () => {
   // Read literal tables, including inline retry/status variants, without running DOM, network or host code.
   for (const [file, names] of Object.entries({
-    main: ['flowLabels','taskLabels','labels'], taskQueue:['labels','reasons','batchLabels','timingLabels','copyLabels','interruption','pendingStatus','names'],
+    main: ['flowLabels','taskLabels','labels'], taskQueue:['labels','reasons','followUp','batchLabels','timingLabels','copyLabels','interruption','pendingStatus','names'],
     taskHistory:['labels','gap','failed'], permissionPicker:['copy'], thinking:['labels'],
   })) {
     const source = ts.createSourceFile(file + '.js', legacy(file), ts.ScriptTarget.ESNext, true);

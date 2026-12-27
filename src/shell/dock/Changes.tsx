@@ -1,21 +1,19 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useText } from '../i18n/context';
-import type { Label } from '../i18n';
-import { Icon } from './Icon';
-import { areaName, type Project } from './projects';
-import './files.css';
+import { useText } from '../../i18n/context';
+import type { Label } from '../../i18n';
+import { Icon } from '../Icon';
+import { areaName } from '../projects';
 
-type Entry = { name: string; directory: boolean };
 const kinds = { added: '新增', modified: '修改', deleted: '删除' } as const;
-type Change = { id: string; path: string; kind: keyof typeof kinds; chatArea: keyof typeof areaName | null; undone: boolean };
+export type Change = { id: string; path: string; kind: keyof typeof kinds; chatArea: keyof typeof areaName | null; undone: boolean };
 type Detail = { id: string; before: string | null; after: string | null; canUndo: boolean; undone: boolean };
 const conflict = '文件已变化或无法核实，不能撤销。';
 
 /** Never render a native error verbatim: it might contain an OS path or part of a file. */
-function issue(reason: unknown): Label {
+export function issue(reason: unknown): Label {
   switch (reason) {
-    case 'text': return '只支持不超过 1 MiB 的 UTF-8 文本。';
+    case 'text': return '只支持不超过 100 MiB 的 UTF-8 文本。';
     case 'limit': return '目录超过 4096 项，无法完整列出。';
     case 'conflict': return conflict;
     case 'recovery': return '撤销结果待核对，请检查文件及同目录的 .zonecode-undo- 临时文件。';
@@ -23,14 +21,16 @@ function issue(reason: unknown): Label {
   }
 }
 
-/** Run only mounted, read-only queries. Retire the old response before showing another path or project. */
-function Read<T>({ command, projectId, path, changeId, version, children }: {
-  command: 'list_files' | 'read_file' | 'file_changes' | 'file_change'; projectId: string; path?: string; changeId?: string;
-  version: string; children: (value: T) => ReactNode;
+/** Run only the read-only query of the tab on screen, again each time it returns there. Keep what is shown until
+ * the answer arrives. Another path or project needs another key. */
+export function Read<T>({ command, projectId, path, changeId, version, active, children }: {
+  command: 'read_file' | 'media_version' | 'file_changes' | 'file_change'; projectId: string; path?: string; changeId?: string;
+  version: string; active: boolean; children: (value: T) => ReactNode;
 }) {
   const t = useText();
   const [result, setResult] = useState<{ data: T } | { error: Label }>();
   useEffect(() => {
+    if (!active) return;
     let live = true;
     queueMicrotask(() => {
       if (!live) return;
@@ -38,7 +38,7 @@ function Read<T>({ command, projectId, path, changeId, version, children }: {
       void invoke<T>(command, args).then(data => { if (live) setResult({ data }); }, reason => { if (live) setResult({ error: issue(reason) }); });
     });
     return () => { live = false; };
-  }, [command, projectId, path, changeId, version]);
+  }, [command, projectId, path, changeId, version, active]);
   if (!result) return <p role="status">{t('正在读取…')}</p>;
   if ('error' in result) return <p role="alert">{t(result.error)}</p>;
   return children(result.data);
@@ -96,58 +96,26 @@ function Versions({ projectId, change, detail, updated }: { projectId: string; c
   </section>;
 }
 
-/** One list and at most one expanded change. Refresh summaries when either area finishes an execution. */
-function Changes({ project, revision }: { project: Project; revision: string }) {
-  const t = useText();
-  const [expanded, setExpanded] = useState<string>();
-  const [undone, setUndone] = useState<ReadonlySet<string>>(new Set());
-  return <Read<Change[]> command="file_changes" projectId={project.id} version={revision}>{rows => <>
-    {!rows.length && <p>{t('暂无修改记录')}</p>}
-    {rows.map(row => <div key={row.id}>
-      <button className="file-row change-row" aria-expanded={expanded === row.id} title={row.path}
-        onClick={() => setExpanded(expanded === row.id ? undefined : row.id)}>
-        <Icon name="chevron" size={13} /><span>{row.path}<small data-kind={row.kind}>{t(kinds[row.kind])} · {t(row.chatArea ? areaName[row.chatArea] : '查看后变化 · 只读')}
-          {(row.undone || undone.has(row.id)) && ` · ${t('已撤销')}`}</small></span>
-      </button>
-      {expanded === row.id && <Read<Detail> key={revision} command="file_change" projectId={project.id} changeId={row.id} version={revision}>
-        {detail => <Versions projectId={project.id} change={row} detail={detail} updated={() => setUndone(previous => new Set(previous).add(row.id))} />}
-      </Read>}
-    </div>)}
-    <p className="change-note">{t('仅显示本次运行中可核实的修改。')}</p>
-  </>}</Read>;
+/** Both versions of one file. The tab outlives the list it was opened from. */
+export function DiffView({ projectId, change, active, version, updated }: {
+  projectId: string; change: Change; active: boolean; version: string; updated: () => void;
+}) {
+  return <Read<Detail> command="file_change" projectId={projectId} changeId={change.id} version={version} active={active}>
+    {detail => <Versions projectId={projectId} change={change} detail={detail} updated={updated} />}
+  </Read>;
 }
 
-/** Mount only on demand. A path is a native-validated relative name, never an absolute host location. */
-export function FileInspector({ project, changes }: { project: Project; changes: boolean }) {
+/** Refresh the summaries when either area finishes an execution, and after an undo. */
+export function Changes({ projectId, version, active, open }: {
+  projectId: string; version: string; active: boolean; open: (change: Change) => void;
+}) {
   const t = useText();
-  const [folder, setFolder] = useState<string[]>([]), [selected, select] = useState<string>();
-  const [refresh, reload] = useState(0);
-  const path = folder.join('/');
-  const revision = `${refresh}:${project.runtimes?.main?.queueVersion}:${project.runtimes?.parallel?.queueVersion}`;
-  return <section className="file-inspector source-preview">
-    <div className="file-controls">
-      {!changes && folder.length > 0 && <button className="icon-button" aria-label={t('上一级')} title={t('上一级')}
-        onClick={() => { setFolder(folder.slice(0,-1)); select(undefined); }}><Icon name="chevron" size={14} /></button>}
-      <span>{changes ? t('本次修改') : path || t('文件目录')}</span>
-      <button className="icon-button" title={t('刷新')} aria-label={t('刷新')} onClick={() => reload(n => n + 1)}><Icon name="retry" size={14} /></button>
-    </div>
-    {changes ? <Changes key={refresh} project={project} revision={revision} /> :
-      <Read<Entry[]> key={`${refresh}:${path}`} command="list_files" projectId={project.id} path={path} version={String(refresh)}>{entries => <>
-        {!entries.length && <p>{t('没有可显示的文件')}</p>}
-        {entries.map(entry => <div key={entry.name}>
-          <button className="file-row" title={entry.name} aria-expanded={entry.directory ? undefined : selected === entry.name}
-            onClick={() => {
-              if (entry.directory) { setFolder([...folder, entry.name]); select(undefined); }
-              else select(selected === entry.name ? undefined : entry.name);
-            }}>
-            <Icon name={entry.directory ? 'folder' : 'file'} size={14} /><span>{entry.name}</span>
-            {entry.directory && <Icon name="chevron" size={12} />}
-          </button>
-          {!entry.directory && selected === entry.name && <Read<string> command="read_file" projectId={project.id}
-            path={[...folder,entry.name].join('/')} version={String(refresh)}>{text => <div className="file-source">
-            <small>{t('只读')}</small>{text ? <pre tabIndex={0}>{text}</pre> : <p>{t('空文件')}</p>}
-          </div>}</Read>}
-        </div>)}
-      </>}</Read>}
-  </section>;
+  return <Read<Change[]> command="file_changes" projectId={projectId} version={version} active={active}>{rows => <>
+    {!rows.length && <p>{t('暂无修改记录')}</p>}
+    {rows.map(row => <button key={row.id} className="file-row change-row" title={row.path} onClick={() => open(row)}>
+      <Icon name="file" size={14} /><span>{row.path}<small data-kind={row.kind}>{t(kinds[row.kind])} · {t(row.chatArea ? areaName[row.chatArea] : '查看后变化 · 只读')}
+        {row.undone && ` · ${t('已撤销')}`}</small></span>
+    </button>)}
+    <p className="change-note">{t('仅显示本次运行中可核实的修改。')}</p>
+  </>}</Read>;
 }

@@ -172,6 +172,13 @@ impl Ticket {
 impl Instance {
     pub(super) fn suspend_flow_for_close(&mut self) {
         self.flow_closing = true;
+        self.cancel_fill();
+        if let Some(stream) = self.stream.as_mut() {
+            stream.http.references.clear();
+            for flight in stream.http.fetches.values_mut() {
+                flight.references.take();
+            }
+        }
         if let Some(ticket) = self.flow_ticket.take() {
             // Save only identity evidence. Dropping the sender revokes the timer.
             self.flow_recovery = Some(Recovery::from_ticket(&ticket));
@@ -635,6 +642,7 @@ impl Instance {
     /// delay ticket are mutually exclusive; the latter can only become a hold.
     pub(super) fn cancel_flow_close(&mut self, store: &Store) {
         self.flow_closing = false;
+        self.resume_credential_replies();
         let deferred = self.advance_on_cancel.take();
         if self.current.is_some()
             || self.unconfirmed.is_some()
@@ -699,9 +707,12 @@ impl Runtimes {
         {
             info.remove("remainingMs");
         }
-        let registry = locked(&self.registry);
-        let Some(instance) = registry
+        // Wait for a busy area without the registry, which everybody else needs meanwhile.
+        let slot = locked(&self.registry)
             .observed_slot((project, area))
+            .cloned();
+        let Some(instance) = slot
+            .as_ref()
             .and_then(|slot| slot.lock().ok())
             .filter(|area| !area.retiring)
         else {

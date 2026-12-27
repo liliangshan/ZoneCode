@@ -1,5 +1,6 @@
 //! Only the login availability wait is allowed to suspend. Change one fact during that wait.
 use super::*;
+use crate::runtime::shared::steady;
 use crate::storage::{
     Error,
     tests::{Fault, failing},
@@ -12,7 +13,8 @@ enum Change {
     Grant,
     Epoch,
     Deadline,
-    SecondReader,
+    NextWriter,
+    NextReader,
     Exit,
     Ack,
     Generation,
@@ -30,10 +32,7 @@ async fn confirm(change: Change) {
     l.question().await;
     l.hold();
     let owner = l.owner();
-    let mut a = l.access();
-    if change == Change::Deadline {
-        a.deadline = Instant::now() + SHORT;
-    }
+    let a = l.access();
     let p = Arc::new(Probe::default());
     ACTIVE
         .scope(p.clone(), async {
@@ -49,7 +48,7 @@ async fn confirm(change: Change) {
             release(l._root.path());
             l.cancelled_once(owner).await;
             saved(&l, owner, "cancelled");
-            let mut login = l.office.session.try_lock().unwrap();
+            let mut login = l.office.session.try_write().unwrap();
             assert!(poll_once(stop.as_mut()).await.is_pending());
             assert_eq!(p.session_denials.load(SeqCst), 1);
             assert_eq!(p.terminal.load(SeqCst), 1);
@@ -66,17 +65,16 @@ async fn confirm(change: Change) {
                 .join(owner.project_id.to_string())
                 .join("main/queue.json");
             let wake = l.store.report_changes();
-            // Keep the old authority alive in the epoch case: a nonzero weak count
-            // alone cannot certify that the current login is still the original.
-            let _prior = login.authority.clone();
+            // Keep the old rights alive in the epoch case: a nonzero weak count
+            // alone cannot certify that the current ones are still the original.
+            let allowed = login.allowed.get_mut(&owner.project_id).unwrap();
+            let _prior = allowed.rights.clone();
             match change {
-                Change::Login => login.revision = Uuid::new_v4(),
-                Change::Grant => {
-                    login.grants.remove(&owner.project_id);
-                }
-                Change::Epoch => login.authority = Arc::new(()),
+                Change::Login => login.user.as_mut().unwrap().token = "changed".into(),
+                Change::Grant => login.set_grant(owner.project_id, Grant::Unauthorized),
+                Change::Epoch => allowed.rights = Arc::new(()),
                 Change::Lease => {
-                    *a.lease.connection.upgrade().unwrap().lock().unwrap() = Instant::now()
+                    *a.lease.connection.upgrade().unwrap().lock().unwrap() = Instant::now().into()
                 }
                 Change::Exit => {
                     l.r.begin_exit(&l.store).unwrap();
@@ -106,7 +104,7 @@ async fn confirm(change: Change) {
                         Error::DurabilityUncertain
                     );
                 }
-                Change::Deadline | Change::SecondReader => (),
+                Change::Deadline | Change::NextWriter | Change::NextReader => (),
             }
             let tampered = original.fingerprint().unwrap() != changed.fingerprint().unwrap();
             if tampered {
@@ -114,21 +112,34 @@ async fn confirm(change: Change) {
             }
             let before = std::fs::read(&path).unwrap();
             let result = if change == Change::Deadline {
-                let result = timeout(LIMIT, stop).await.unwrap();
-                assert!(Instant::now() >= a.deadline);
+                // Nobody gives the login back. With this clock the next thing that happens is the end of the request, however
+                // busy the computer is.
+                tokio::time::pause();
+                let result = timeout(Duration::from_secs(60), stop).await.unwrap();
+                let late = steady().checked_duration_since(a.deadline);
+                assert!(late.is_some_and(|late| late < Duration::from_millis(10)));
                 drop(login);
                 result
             } else {
-                // A waiter already queued behind us must win the next FIFO handoff.
-                // The second try_lock must give up rather than start another wait.
-                let mut next = Box::pin(l.office.session.lock());
-                if change == Change::SecondReader {
+                // Whoever is already queued behind us gets the login next. If that is another
+                // change, the second try must give up rather than start another wait. Somebody
+                // who only looks at it does not get in the way.
+                let session = &l.office.session;
+                let mut next = Box::pin(async {
+                    if change == Change::NextReader {
+                        drop(session.read().await);
+                    } else {
+                        drop(session.write().await);
+                    }
+                });
+                let second = matches!(change, Change::NextWriter | Change::NextReader);
+                if second {
                     assert!(poll_once(next.as_mut()).await.is_pending());
                 }
                 drop(login);
-                assert!(l.office.session.try_lock().is_err());
+                assert!(session.try_write().is_err());
                 let result = timeout(LIMIT, stop).await.unwrap();
-                if change == Change::SecondReader {
+                if second {
                     assert!(poll_once(next.as_mut()).await.is_ready());
                 }
                 result
@@ -136,7 +147,7 @@ async fn confirm(change: Change) {
             assert_eq!(p.attempts.load(SeqCst), 2);
             assert_eq!(
                 p.session_denials.load(SeqCst),
-                1 + usize::from(change == Change::SecondReader)
+                1 + usize::from(change == Change::NextWriter)
             );
             assert_eq!(l.r.control_counts(l.target, None), [1, 2, 0]);
             assert_eq!(counts(&l.r, owner).1, 1);
@@ -148,6 +159,8 @@ async fn confirm(change: Change) {
             if change == Change::Ack {
                 let q = queue(&l);
                 assert!(q.pending_reports.is_empty() && q.results == original.results);
+                assert!(result.is_ok());
+            } else if change == Change::NextReader {
                 assert!(result.is_ok());
             } else {
                 assert_eq!(result.err(), Some("QUEUE_OUTCOME_UNKNOWN"), "{change:?}");
@@ -171,7 +184,8 @@ async fn z52_final_read_rechecks_original_authority_and_exit() {
 }
 #[tokio::test]
 async fn z52_final_read_uses_one_wait_with_original_cutoff() {
-    for change in [Change::Deadline, Change::SecondReader] {
+    // The clock stands still after the last one.
+    for change in [Change::NextWriter, Change::NextReader, Change::Deadline] {
         confirm(change).await;
     }
 }

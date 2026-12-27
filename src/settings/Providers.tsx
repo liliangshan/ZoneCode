@@ -2,6 +2,7 @@ import { useText } from '../i18n/context';
 import { isTauri } from '@tauri-apps/api/core';
 import { storageError } from '../bridge/storage';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { ContextDefault } from './ContextDefault';
 import { details } from './modelSettings';
 import { VaultNotice } from './VaultNotice';
 import { ProviderDetails } from './ProviderDetails';
@@ -74,7 +75,7 @@ function ProviderForm({ original, save, cancel }: {
 type View = 'add' | { detail: string } | { edit: Provider };
 
 /** Resolve details from live rows but keep edit revisions fixed. Escape returns to the originating control. */
-export function Providers({ providers, providerError, addProvider, imported, onEditing }: ProviderProps & { onEditing?: (editing: boolean) => void }) {
+export function Providers({ providers, providerError, addProvider, imported, contextDefault, onEditing }: ProviderProps & { onEditing?: (editing: boolean) => void }) {
   const t = useText();
   const [view, setView] = useState<View | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -124,7 +125,7 @@ export function Providers({ providers, providerError, addProvider, imported, onE
       <h3 className="provider-heading"><button className="icon-button go-back" aria-label={t(editing ? '返回' : '返回供应商列表')} onClick={back}><Icon name="chevron" /></button>
         {view === 'add' ? t('添加供应商') : editing ? t('编辑供应商') : t('供应商详情')}</h3>
       {view === 'add' || editing ? <ProviderForm original={editing} cancel={back} save={save} /> :
-        row && <ProviderDetails key={row.id} row={row} providers={providers} deleted={() => setView(null)} edit={() => setView({ edit: row })}
+        row && <ProviderDetails key={row.id} row={row} providers={providers} contextLength={contextDefault.length} deleted={() => setView(null)} edit={() => setView({ edit: row })}
           toggle={() => addProvider({ ...row, models: details(row).map(m => m.modelId), enabled: row.enabled === false }, undefined, true)} publish={imported} />}
     </> : <>
       <div className="provider-heading"><h3>{t('模型供应商')}</h3>
@@ -132,6 +133,7 @@ export function Providers({ providers, providerError, addProvider, imported, onE
           <button data-launch="add" onClick={() => open('add', 'add')}><Icon name="plus" size={15} />{t('添加供应商')}</button>
         </div>
       </div>
+      <ContextDefault providers={providers} contextDefault={contextDefault} imported={imported} />
       {providers.length === 0 ? <div className="settings-card provider-empty">
         <Icon name="provider" size={23} /><strong>{t('还没有模型供应商')}</strong>
         <p>{t('添加供应商和模型 ID 后，就可以在聊天工具栏选择模型。')}</p>

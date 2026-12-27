@@ -4,9 +4,9 @@ use crate::storage::{Area, AreaPolicy, AreaPreferences, Project, ProjectState, p
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Template {
-    schema_version: u32,
-    preferences: AreaPreferences,
+pub(super) struct Template {
+    pub(super) schema_version: u32,
+    pub(super) preferences: AreaPreferences,
 }
 
 /// The webview uses provider/model pairs. Only stable catalog IDs go to disk.
@@ -57,6 +57,7 @@ impl Catalog {
 impl Store {
     /// Serialized with project edits. Never treat malformed or future data as an empty template.
     pub(in crate::storage) fn default_preferences(&self) -> Result<Option<AreaPreferences>> {
+        context_commit::ready(&self.dir("models")?)?;
         let path = self.dir("models")?.join("workspace.json");
         if !exists(&path, false)? {
             return Ok(None);
@@ -83,21 +84,16 @@ impl Store {
         Ok((revision, data))
     }
 
-    /// Restore the normal model from an explicitly confirmed configuration backup.
-    /// The caller holds both writers; an existing project's choices are never changed here.
-    pub(super) fn set_workspace_normal(&self, model: Uuid) -> Result<bool> {
+    /// Return the adjusted template for the same transaction as the restored catalog.
+    pub(super) fn restored_template(&self, model: Option<Uuid>) -> Result<Option<AreaPreferences>> {
         let Some(mut preferences) = self.default_preferences()? else {
-            return Ok(false);
+            return Ok(None);
         };
-        preferences.normal_model_id = Some(model);
-        write(
-            &self.dir("models")?.join("workspace.json"),
-            &Template {
-                schema_version: SCHEMA,
-                preferences,
-            },
-        )?;
-        Ok(true)
+        if model.is_none() || model == preferences.normal_model_id {
+            return Ok(None);
+        }
+        preferences.normal_model_id = model;
+        Ok(Some(preferences))
     }
 
     pub fn workspace_defaults(&self) -> Result<WorkspaceDefaults> {
@@ -157,8 +153,34 @@ impl Store {
     /// Seed missing fields once on open. Explicit project values (including false and
     /// following the normal model for optional roles) must survive later global edits.
     pub(in crate::storage) fn inherit_workspace(&self, project: &mut Project) -> Result<()> {
-        let Some(defaults) = self.default_preferences()? else {
+        let choices = |area: &AreaPreferences| {
+            (
+                area.normal_model_id,
+                area.task_flow_model_id,
+                area.compaction_model_id,
+                area.image_model_id,
+            )
+        };
+        let before = [choices(&project.main), choices(&project.parallel)];
+        if !self.fill_workspace_roles(project)? {
             return Ok(());
+        }
+        let changed = before != [choices(&project.main), choices(&project.parallel)];
+        if !changed || !self.publish_role_change(project, true)? {
+            write(
+                &self
+                    .dir("projects")?
+                    .join(format!("{}.json", project.project_id)),
+                project,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Reopens must compute their final roles before any window is reduced.
+    pub(in crate::storage) fn fill_workspace_roles(&self, project: &mut Project) -> Result<bool> {
+        let Some(defaults) = self.default_preferences()? else {
+            return Ok(false);
         };
         let before = project.clone();
         for prefs in [&mut project.main, &mut project.parallel] {
@@ -180,15 +202,7 @@ impl Store {
             }
             prefs.auto_compact = prefs.auto_compact.or(defaults.auto_compact);
         }
-        if *project != before {
-            write(
-                &self
-                    .dir("projects")?
-                    .join(format!("{}.json", project.project_id)),
-                project,
-            )?;
-        }
-        Ok(())
+        Ok(*project != before)
     }
 
     /// Hold the project writer throughout. Stage and flush both files before publishing, and

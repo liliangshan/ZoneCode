@@ -43,7 +43,14 @@ fn shared_payloads() {
             if group == "initial" {
                 f["initial"] = json!(9);
             }
-            let result = if group == "requests" {
+            let result = if name == "follow" {
+                Targets {
+                    queue: &DATA["messages"]["heldQueue"]["snapshot"],
+                    execution: None,
+                    question: None,
+                }
+                .authorize(&f, bound)
+            } else if group == "requests" {
                 targets().authorize(&f, bound)
             } else {
                 decode(&f, direction, bound)

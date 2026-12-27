@@ -483,6 +483,7 @@ impl Runtimes {
             .settled = Some(settlement);
         registry.release(startup, id)?;
         self.manager.close_project(id);
+        self.browsers.close_project(id);
         // A confirmed app quit may finish with a missing receipt, but this project must not
         // restart until the user has reviewed it. Leave the durable barrier intact.
         let row = match settlement {
@@ -537,6 +538,7 @@ impl Runtimes {
         }
         registry.release(startup, id)?;
         self.manager.close_project(id);
+        self.browsers.close_project(id);
         let row = store.review_gate(id, token)?;
         registry.closing.remove(&id);
         Ok(row)

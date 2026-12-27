@@ -60,7 +60,9 @@ function taskPart(p: Fields) {
   if (p.kind === 'compaction') return fieldsOnly(p, common);
   if (p.kind === 'usage') {
     const u = p.usage;
-    return fieldsOnly(p, common+' native usage usageRevision origin') && p.native === true && object(u) &&
+    return fieldsOnly(p, common+' native usage usageRevision origin completedAtMs elapsedMs') && p.native === true && object(u) &&
+      (p.elapsedMs === undefined || (id(p.modelRequestId) && uint(p.elapsedMs))) &&
+      (p.completedAtMs === undefined || (id(p.modelRequestId) && uint(p.completedAtMs) && p.completedAtMs > 0 && p.completedAtMs <= 8_640_000_000_000_000)) &&
       fieldsOnly(u,counters.join(' ')) && counters.every(k=>u[k] === null || uint(u[k])) && counters.some(k=>uint(u[k])) &&
       (p.origin === undefined || matches('main|child|compaction',p.origin)) && (!p.final || !p.origin || p.origin === 'main') &&
       (p.modelRequestId ? uint(p.usageRevision) && p.usageRevision > 0 : p.usageRevision === undefined);
@@ -188,7 +190,8 @@ export function validHistory(m: Fields): boolean {
       id(t.queueId) && id(t.batchId) && id(t.itemId) && id(t.executionId));
   if (m.type !== 'taskHistory/result') return false;
   if (m.state === 'page') return fieldsOnly(m,'type queryId state rows nextCursor') && (m.nextCursor == null || id(m.nextCursor)) &&
-    Array.isArray(m.rows) && m.rows.length <= 10 && m.rows.every(r => object(r) && fieldsOnly(r,'entryId chatArea conversation completedAtMs outcome title') &&
+    Array.isArray(m.rows) && m.rows.length <= 10 && m.rows.every(r => object(r) && fieldsOnly(r,'entryId chatArea conversation completedAtMs outcome title endedReason') &&
+    (r.endedReason === undefined || matches('moved|identity|target|revoked|unclear|signedOut|otherAccount|unproven|unknown',r.endedReason)) &&
     id(r.entryId) && id(r.conversation) && matches('main|parallel',r.chatArea) && uint(r.completedAtMs) && r.completedAtMs <= 8640000000000000 &&
     matches('succeeded|failed|cancelled|skipped',r.outcome) && typeof r.title === 'string' && [...r.title].length <= 120);
   if (!fieldsOnly(m,'type queryId state detail')) return false;
@@ -254,6 +257,8 @@ function validBody(m: Fields, project: string): boolean {
     case 'request/usage': return validRequestUsage(m);
     case 'message/patch': return segments(m.segments) && validTask(m, project);
     case 'queue/submit': return id(m.text) || (Array.isArray(m.attachments) && m.attachments.length > 0);
+    case 'queue/continueItem': return fieldsOnly(m, 'type queueId version generation itemId revision executionId') &&
+      m.generation !== 0 && m.revision !== 0 && m.version !== 0;
     case 'queue/edit': return m.action !== 'save' || typeof m.text === 'string';
     case 'taskFlow/status': return validFlow(m.snapshot);
     case 'nativeTodos/snapshot': return fieldsOnly(m,'type snapshot') && validTodos(m.snapshot,project);

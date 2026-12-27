@@ -11,7 +11,8 @@ import { Providers } from './Providers';
 import { names as runtimeNames, order, updateDisclosure } from './RuntimeTools';
 import { useVaultBlocked, VaultNotice } from './VaultNotice';
 import { WorkspaceModels, modelOptions, validModels, type Defaults } from './WorkspaceModels';
-import type { Provider, ProviderProps } from './preferences';
+import { loadCatalog } from './modelSettings';
+import type { ProviderProps } from './preferences';
 import './onboarding.css';
 
 const names = { ...runtimeNames, chromium: 'Chromium' } as const;
@@ -47,7 +48,7 @@ function checked(plan: Review, region: Region): Plan {
 }
 
 /** The first three steps have separate receipts. Only the final save can unlock the workspace. */
-export function Onboarding({ language, changeLanguage, warning, region: savedRegion, onRegion, providers, imported, addProvider, done }: Props) {
+export function Onboarding({ language, changeLanguage, warning, region: savedRegion, onRegion, providers, imported, addProvider, contextDefault, done }: Props) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
   const [step, go] = useState<1 | 2 | 3 | 4>(1);
@@ -136,8 +137,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
     if (!ready || busy) return;
     setBusy(true); setError(undefined); setProgress(undefined);
     try {
-      const list = await invoke<Provider[]>('list_providers');
-      if (!Array.isArray(list)) throw new Error('Invalid provider list');
+      const list = await loadCatalog();
       imported(list); setEditing(false); go(3);
     } catch (reason) { setError(storageError(reason, readError)); }
     finally { setBusy(false); }
@@ -169,7 +169,9 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
       const states = await invoke<RuntimeState[]>('finish_setup', { decision: 'start', token: plan.token, defaults });
       if (!Array.isArray(states)) throw new Error('Invalid setup receipt');
       const normal = defaults.choices.normal!;
-      imported((providers ?? []).map(row => ({ ...row, defaultModel: row.id === normal.providerId ? normal.modelId : null })));
+      // Inheriting the template can reassign compression models and advance the catalog.
+      const fresh = await loadCatalog().catch(() => null);
+      imported(fresh && fresh.revision !== defaults.revision ? fresh : (providers ?? []).map(row => ({ ...row, defaultModel: row.id === normal.providerId ? normal.modelId : null })));
       done(states);
     } catch (reason) {
       if (reason === stale || reason === '请先完成 CLI、Node.js、npx 和 Chromium 的下载与检测。') {
@@ -232,7 +234,7 @@ export function Onboarding({ language, changeLanguage, warning, region: savedReg
         </>}
         {step === 3 && <>
           {!editing && <p className="setup-intro">{t(models.length ? '可继续添加供应商。保存不会发送模型请求。' : noProviders)}</p>}
-          <Providers providers={providers} addProvider={addProvider} imported={imported} onEditing={setEditing}/>
+          <Providers providers={providers} contextDefault={contextDefault} addProvider={addProvider} imported={imported} onEditing={setEditing}/>
         </>}
         {step !== 3 && vaultBlocked && <VaultNotice />}
         {step === 4 && defaults && <WorkspaceModels value={defaults} options={models} change={setDefaults} disabled={busy}/>}

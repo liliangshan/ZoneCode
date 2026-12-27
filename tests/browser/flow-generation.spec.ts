@@ -256,7 +256,7 @@ for(const language of Object.keys(languages))test(`Z43 paused workflow layout ${
     await expect.poll(()=>chat.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(width);
     await row.hover();await trigger.hover();await expect(trigger).toBeInViewport({ratio:1});
     expect(await row.evaluate(el=>{const s=getComputedStyle(el);return [s.fontSize,s.borderTopWidth,s.paddingTop,s.alignItems];}))
-      .toEqual(['12px','1px','5px','center']);
+      .toEqual(['12px','0px','0px','flex-start']);
     const capture=language==='de'&&theme==='light'&&width===320 || language==='zh-cn'&&theme==='dark'&&width===760;
     if(capture)await page.screenshot({path:info.outputPath(`paused-${width}.png`)});
     await trigger.focus();await trigger.press('Enter');await expect(dialog).toBeVisible();

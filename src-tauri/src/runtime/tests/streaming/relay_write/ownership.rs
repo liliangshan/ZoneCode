@@ -511,8 +511,13 @@ async fn desktop_identity_reaches_the_bound_model_without_changing_the_user_turn
     .unwrap();
     r.shutdown();
     assert!(accepted && wire["model"] == "fixture");
-    assert!(wire["input"] == json!([{"role":"user","content":"hold"}]));
-    let text = wire["instructions"].as_str().unwrap();
+    assert_eq!(wire["instructions"], "Follow the developer instructions.");
+    assert_eq!(wire["input"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        wire["input"][1],
+        json!({"role":"user","content":[{"type":"input_text","text":"hold"}]})
+    );
+    let text = developer_text(&wire["input"][0]).as_str().unwrap();
     assert!(text.starts_with("CLI default: claude-opus-4-7[1m]"));
     assert_eq!(text.matches("[ZoneCode identity]").count(), 1);
     assert!(text.contains(concat!("ZoneCode ", env!("CARGO_PKG_VERSION"))));
@@ -567,6 +572,7 @@ async fn z49_responses_ownership_and_no_layout_retry() {
         let child_id = if collision { "parent" } else { "child" };
         let mut posts = 0;
         let server = async {
+            let mut first = None;
             loop {
                 let (socket, peer) = listener.accept().await.unwrap();
                 assert!(peer.ip().is_loopback());
@@ -576,13 +582,39 @@ async fn z49_responses_ownership_and_no_layout_retry() {
                 })
                 .await
                 .unwrap();
-                if matches!(posts, 2 | 3) {
-                    assert!(wire["instructions"] == "base\nmiddle\ntail");
-                } else {
-                    assert_chat_identity(&wire["instructions"], "base\nmiddle\ntail\n");
-                }
                 let input = wire["input"].as_array().unwrap();
-                assert!(input.len() == 2 && input[0]["role"] == "assistant");
+                let turn = if matches!(posts, 2 | 3) {
+                    assert_eq!(wire["instructions"], "base\nmiddle\ntail");
+                    assert_eq!(input.len(), 2);
+                    assert_eq!(input[0], json!({"role":"assistant","content":"prior"}));
+                    &input[1]
+                } else {
+                    assert_eq!(wire["instructions"], "Follow the developer instructions.");
+                    assert_chat_identity(developer_text(&input[0]), "base\n\n");
+                    assert_eq!(
+                        input[1],
+                        json!({"role":"assistant","content":[{"type":"output_text","text":"prior"}]})
+                    );
+                    assert_eq!(developer_text(&input[2]), "middle");
+                    assert_eq!(developer_text(&input[4]), "tail");
+                    if posts == 1 {
+                        assert_eq!(input.len(), 5);
+                        first = Some(wire.clone());
+                        &input[3]
+                    } else {
+                        // The tool round appends to the entire original input, including
+                        // the first request's trailing developer notice.
+                        let previous = first.as_ref().unwrap();
+                        assert_eq!(input.len(), 8);
+                        assert_eq!(&input[..5], previous["input"].as_array().unwrap());
+                        assert_eq!(wire["tools"], previous["tools"]);
+                        assert_eq!(input[5]["type"], "function_call");
+                        assert_eq!(input[5]["call_id"], "parent");
+                        assert_eq!(developer_text(&input[7]), "catalog update");
+                        assert!(!wire.to_string().contains("not-granted"));
+                        &input[6]
+                    }
+                };
                 let tools = wire["tools"].as_array().unwrap();
                 if matches!(posts, 2 | 3) {
                     assert!(tools.len() == 1 && tools[0]["name"] == "Read");
@@ -596,14 +628,17 @@ async fn z49_responses_ownership_and_no_layout_retry() {
                 }
                 match posts {
                     1 => {
-                        assert!(input[1]["role"] == "user" && input[1]["content"] == "hold");
+                        assert!(
+                            turn["role"] == "user"
+                                && turn["content"] == json!([{"type":"input_text","text":"hold"}])
+                        );
                         response(
                             &mut socket,
                             json!([{"type":"function_call","name":"Agent","call_id":"parent","arguments":json!({"prompt":"child-a","description":"local"}).to_string()}]),
                         );
                     }
                     2 => {
-                        assert!(input[1]["role"] == "user" && input[1]["content"] == "child-a");
+                        assert!(turn["role"] == "user" && turn["content"] == "child-a");
                         response(
                             &mut socket,
                             json!([{"type":"function_call","name":"Read","call_id":child_id,"arguments":"{}"}]),
@@ -611,8 +646,7 @@ async fn z49_responses_ownership_and_no_layout_retry() {
                     }
                     3 if !collision => {
                         assert!(
-                            input[1]["type"] == "function_call_output"
-                                && input[1]["call_id"] == child_id
+                            turn["type"] == "function_call_output" && turn["call_id"] == child_id
                         );
                         response(
                             &mut socket,
@@ -621,8 +655,7 @@ async fn z49_responses_ownership_and_no_layout_retry() {
                     }
                     4 if !collision => {
                         assert!(
-                            input[1]["type"] == "function_call_output"
-                                && input[1]["call_id"] == "parent"
+                            turn["type"] == "function_call_output" && turn["call_id"] == "parent"
                         );
                         socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                     }
@@ -645,7 +678,7 @@ async fn z49_responses_ownership_and_no_layout_retry() {
                     .requests
                     .is_empty()
             );
-            assert!(dispatch(&slot, owner, main).await);
+            assert!(dispatch(&slot, owner, main.clone()).await);
             assert!(dispatch(&slot, owner, reminders(body(json!("child-a")))).await);
             let child = reminders(result(child_id));
             let stale = Execution {
@@ -660,7 +693,12 @@ async fn z49_responses_ownership_and_no_layout_retry() {
                 assert!(Arc::ptr_eq(&grant, locked(&slot).request.as_ref().unwrap()));
             } else {
                 assert!(!dispatch(&slot, owner, child).await);
-                let last = reminders(result("parent"));
+                let mut last = main;
+                last["messages"].as_array_mut().unwrap().extend([
+                    json!({"role":"assistant","content":[{"type":"tool_use","name":"Agent","id":"parent","input":{"prompt":"child-a","description":"local"}}]}),
+                    result("parent")["messages"][0].take(),
+                    json!({"role":"system","content":[{"type":"text","text":"catalog update"},{"type":"tool_addition","tool":{"name":"not-granted"}}]}),
+                ]);
                 assert!(dispatch(&slot, owner, last.clone()).await);
                 assert_eq!(
                     locked(&slot)

@@ -11,9 +11,12 @@ export type Service = {
 };
 export type Area = 'main' | 'parallel';
 export const areas: Record<Area, Label> = { main: '主工作区', parallel: '并行任务区' };
-/** A call that was sent and whose result was lost. `at` is in seconds. */
-export type Lost = { id: string; service: string; tool: string; at: number };
-export type Status = { instances: Instance[]; lost: Lost[] };
+/** Only third-party receipts include a timestamp (seconds since epoch). */
+export type Lost = { id: string; service: string; tool: string } & (
+  { at: number; credential?: never } |
+  { credential: { area: Area; execution: string; stage: 'unknown' | 'undelivered' | 'withheld' } }
+);
+export type Status = { instances: Instance[]; lost: Lost[]; receiptsUnavailable: boolean };
 /** A running copy of a service. Each chat area has its own. */
 export type Instance = { label: string; area: Area; phase: 'waiting' | 'starting' | 'busy' | 'idle'; idle: number | null; local: boolean; memory: number | null };
 export const phases: Record<Exclude<Instance['phase'], 'idle'>, Label> = { waiting: '等待可用名额', starting: '正在启动', busy: '正在执行' };

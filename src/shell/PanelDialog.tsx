@@ -1,30 +1,41 @@
 import { useText } from '../i18n/context';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
+import type { Area } from '../../packages/chat-protocol/index.ts';
 import { examples, type Target, type Project } from './projects';
 import { RemoteOffice } from '../settings/RemoteOffice';
+import { CredentialPanel } from '../settings/CredentialPanel';
 import { McpPanel, type Guard } from '../settings/McpPanel';
 import type { Leave } from '../settings/McpEditor';
 import { isTauri } from '@tauri-apps/api/core';
 
-export type Panel = 'samples' | 'remote' | 'feedback' | 'mcp' | 'error';
-const titles = { samples: '打开项目', remote: '远程办公', feedback: '反馈', mcp: 'MCP 工具', error: '无法打开项目' } as const;
+export type Panel = 'samples' | 'device' | 'remote' | 'feedback' | 'mcp' | 'credentials' | 'error';
+const titles = { samples: '打开项目', device: '远程办公', remote: '远程办公', feedback: '反馈', mcp: 'MCP 工具', credentials: '项目凭据', error: '无法打开项目' } as const;
+
+/** What the remote pages show. The entry is part of it: 'device' starts with this computer, 'remote' with the open folder. */
+export type RemoteView = { projects: readonly Project[]; conversationTitle?: (project: Project, area: Area) => string | undefined; navigation?: Promise<void> };
 
 /** Show identical connection information in settings and in the standalone remote or MCP panel. */
-export function ConnectionInfo({ kind, project, target, cancel, guard }: { kind: 'remote' | 'mcp'; project?: Project; target?: Target | null; cancel: () => void; guard?: Guard }) {
+export function ConnectionInfo({ kind, project, projects, conversationTitle, target, guard, navigation }: RemoteView & {
+  kind: 'device' | 'remote' | 'mcp' | 'credentials'; project?: Project; target?: Target | null; guard?: Guard;
+}) {
   const t = useText();
+  if (kind === 'credentials') {
+    if (!isTauri() || !project || project.example || project.id !== target?.projectId || project.archived || project.closed || project.closing || project.pendingRelease || project.pendingConfirmation) return <p>{t('请先打开一个本地项目。')}</p>;
+    return <CredentialPanel key={project.id} projectId={project.id} project={project.name} guard={guard} navigation={navigation} />;
+  }
   if (kind === 'mcp' && isTauri() && !project?.example) {
     if (!project || !target || project.id !== target.projectId || project.archived || project.closed || project.closing) return <p>{t('请先打开项目，再连接 MCP 工具。')}</p>;
     return <McpPanel key={project.id} projectId={project.id} project={project.name} guard={guard} />;
   }
-  return kind === 'remote' ? <RemoteOffice key={project?.id ?? 'none'} project={project} cancel={cancel} /> : <>
+  return kind !== 'mcp' ? <RemoteOffice key={kind} initial={kind === 'remote' ? 'project' : 'device'} project={project} projects={projects} conversationTitle={conversationTitle} /> : <>
     <p className="small-status"><span className="dot" />{t('未连接工具')}</p>
     <p>{t('离线演示不安装或调用工具。关闭后可继续编辑草稿。')}</p>
   </>;
 }
 
 /** Use one native modal for all entry points. Dismissal never changes the selected project. */
-export function PanelDialog({ panel, project, target, error, onClose, onSample }: {
+export function PanelDialog({ panel, project, projects, conversationTitle, target, navigation, error, onClose, onSample }: RemoteView & {
   panel: Panel; project?: Project; target?: Target | null; error: string; onClose: () => void;
   onSample: (sample: typeof examples[number]) => void;
 }) {
@@ -60,7 +71,8 @@ export function PanelDialog({ panel, project, target, error, onClose, onSample }
           <Icon name="folder" /><span>{item.path}</span><Icon name="chevron" size={14} />
         </button>)}
       </>}
-      {(panel === 'remote' || panel === 'mcp') && <ConnectionInfo kind={panel} project={project} target={target} cancel={onClose} guard={next => { leave.current = next; }} />}
+      {(panel === 'device' || panel === 'remote' || panel === 'mcp' || panel === 'credentials') && <ConnectionInfo kind={panel} project={project} projects={projects} conversationTitle={conversationTitle}
+        target={target} navigation={navigation} guard={next => { leave.current = next; }} />}
       {panel === 'feedback' && <>
         <p>{t('写下遇到的问题和复现步骤，复制后可自行提交。请勿包含密钥或个人信息。')}</p>
         <textarea aria-label={t('反馈内容')} ref={feedback} rows={5} onChange={() => setCopied('')} />

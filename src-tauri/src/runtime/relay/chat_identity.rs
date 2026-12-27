@@ -12,10 +12,20 @@ const RULE: &str = concat!(
     " (include this exact desktop app version, not a CLI or model version). ",
     "Report the configured model ID below separately. ",
     "The CLI is the host, not the model. Its default model label, context suffix and previous replies do not identify the current route. ",
-    "Report the ID as configured, not as proof of the provider's underlying model or context limit."
+    "Report the ID as configured, not as proof of the provider's underlying model or context limit.\n",
+    "[ZoneCode project data]\n",
+    "When sensitive data (passwords, keys, tokens, personal or confidential records) has to be saved in the project, ",
+    "save it under `.LLSOAI/` in the project root, unless the user names another place or the project already has one for it. ",
+    "Never put it in source code, documents or other files that may be committed. ",
+    "In a Git repository, first check that `.gitignore` covers `.LLSOAI/`. If it does not, add the line `.LLSOAI/` yourself ",
+    "before saving, without asking. Create `.gitignore` if it is missing, keep its other content, and mention the change briefly. ",
+    "If files in `.LLSOAI/` are already tracked by Git, tell the user, because the rule does not cover those. ",
+    "Never commit or force-add anything from `.LLSOAI/`. ",
+    "`.LLSOAI/zonecode-mcp/` belongs to the app: do not read or change it. ",
+    "`.LLSOAI/zonecode/` has the app's copies of requests and errors: read them only when the user refers to them, and do not save files there."
 );
 
-fn internal(body: &Value) -> bool {
+pub(super) fn internal(body: &Value) -> bool {
     let system = &body["system"];
     body["output_config"]["format"]["type"] == "json_schema"
         || system.as_str().is_some_and(|s| s.contains(TITLE))
@@ -101,6 +111,9 @@ mod tests {
             assert_eq!(prompt.matches(product).count(), 1);
             assert!(prompt.contains("desktop app version"));
             assert!(!prompt.contains("unsafe\nlabel"));
+            // Where sensitive data goes, and that the repository ignores it first.
+            assert!(prompt.contains("save it under `.LLSOAI/`"));
+            assert!(prompt.contains("add the line `.LLSOAI/` yourself"));
         }
     }
 

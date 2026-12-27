@@ -121,6 +121,21 @@ window.startChat = function startChat(host, viewRoot, signal) {
         de: ['Aufgabe oder Pfad zum Markdown-Plan im Projekt eingeben', 'Löschen und neu starten', 'Automatisch komprimieren ab {tokens}', 'Bitte Anhänge entfernen. Aufgabenabläufe unterstützen nur Text.', 'Verfügbare CLI-Unteragenten ab der nächsten Anfrage zulassen.'],
         fr: ['Décrivez le travail ou indiquez le chemin du plan Markdown du projet', 'Effacer et recommencer', 'Seuil de compression : {tokens}', 'Retirez les pièces jointes. Le flux accepte uniquement du texte.', 'Autoriser les sous-agents disponibles dans la CLI dès la prochaine requête.'],
     };
+    /** Project paths dropped from the desktop file panel. Only the names travel, never the contents. */
+    const projectPathLabels = {
+        'zh-cn': ['斜杠命令不能带文件路径', '最多添加 20 个路径'],
+        'zh-tw': ['斜線命令不能帶檔案路徑', '最多新增 20 個路徑'],
+        en: ['Slash commands cannot include file paths', 'You can add up to 20 paths'],
+        ja: ['スラッシュコマンドにファイルパスは付けられません', '追加できるパスは 20 件までです'],
+        ko: ['슬래시 명령에는 파일 경로를 넣을 수 없습니다', '경로는 최대 20개까지 추가할 수 있습니다'],
+        de: ['Slash-Befehle können keine Dateipfade enthalten', 'Höchstens 20 Pfade möglich'],
+        fr: ['Les commandes slash n’acceptent pas de chemins', '20 chemins au maximum'],
+    };
+    for (const [lang, [commandNoPaths, tooManyPaths]] of Object.entries(projectPathLabels)) {
+        Object.assign(chatTranslations[lang], { commandNoPaths, tooManyPaths });
+    }
+    const isProjectPath = item => item.path.startsWith('ref:');
+
     for (const [lang, [flowStart, flowNew, meterThreshold, flowTextOnly, subagentsTitle]] of Object.entries(desktopFlowLabels)) {
         Object.assign(chatTranslations[lang], { flowDraftBusy: flowDraftBusy[lang], flowStart, flowNew, meterThreshold, flowTextOnly, subagentsTitle });
     }
@@ -609,8 +624,9 @@ window.startChat = function startChat(host, viewRoot, signal) {
         fr: ['Outils MCP', 'Contexte utilisé', 'Saisie vocale', 'Joindre la sélection', 'Sélection du chat'],
         de: ['MCP-Werkzeuge', 'Kontextnutzung', 'Spracheingabe', 'Auswahl anhängen', 'Chat-Auswahl'],
     };
+    const credentialLabels = { 'zh-cn': '项目凭据', 'zh-tw': '專案憑證', en: 'Project credentials', ja: 'プロジェクトの認証情報', ko: '프로젝트 자격 증명', fr: 'Identifiants du projet', de: 'Projektzugangsdaten' };
     for (const [language, [mcpTools, contextUsage, voiceInput, attachSelection, selectionName]] of Object.entries(composerLabels)) {
-        Object.assign(chatTranslations[language], { mcpTools, contextUsage, voiceInput, attachSelection, selectionName });
+        Object.assign(chatTranslations[language], { mcpTools, projectCredentials: credentialLabels[language], contextUsage, voiceInput, attachSelection, selectionName });
     }
     /** Use the same Remote Work name in the shell and composer; keep the extension's own terminology. */
     if (host.desktop) {
@@ -650,6 +666,16 @@ window.startChat = function startChat(host, viewRoot, signal) {
             toolQuestionCount: ['问题：{n}','問題：{n}','Questions: {n}','質問：{n}','질문: {n}','Questions : {n}','Fragen: {n}'],
             toolService: ['MCP 服务','MCP 服務','MCP service','MCP サービス','MCP 서비스','Service MCP','MCP-Dienst'],
             toolFind: ['查找 MCP 工具','尋找 MCP 工具','Find MCP tools','MCP ツールを検索','MCP 도구 찾기','Rechercher des outils MCP','MCP-Werkzeuge suchen'],
+            httpNotSent: ['未发送','未傳送','Not sent','未送信','전송 안 됨','Non envoyé','Nicht gesendet'],
+            httpReceived: ['已收到','已收到','Received','受信済み','수신됨','Reçu','Empfangen'],
+            httpHidden: ['内容已隐藏','內容已隱藏','Content hidden','内容非表示','내용 숨김','Contenu masqué','Inhalt ausgeblendet'],
+            httpUnknown: ['结果未知','結果未知','Outcome unknown','結果不明','결과 불명','Résultat inconnu','Ergebnis unbekannt'],
+            httpUndelivered: ['结果未送达','結果未送達','Not delivered','未配信','전달되지 않음','Non transmis','Nicht zugestellt'],
+            toolCredentialUpdate: ['更新项目凭据','更新專案憑證','Update project credential','プロジェクトの認証情報を更新','프로젝트 자격 증명 업데이트','Modifier l’identifiant du projet','Projektzugangsdaten ändern'],
+            toolCredentialWaiting: ['等待填写','等待填寫','Waiting for input','入力待ち','입력 대기 중','En attente de saisie','Eingabe ausstehend'],
+            toolCredentialSaved: ['已保存','已儲存','Saved','保存済み','저장됨','Enregistré','Gespeichert'],
+            toolCredentialCancelled: ['已取消','已取消','Cancelled','キャンセル済み','취소됨','Annulé','Abgebrochen'],
+            toolCredentialList: ['查看项目凭据列表','查看專案憑證清單','List project credentials','プロジェクトの認証情報一覧','프로젝트 자격 증명 목록','Lister les identifiants du projet','Projektzugangsdaten auflisten'],
             toolRemote: ['工具','工具','Tool','ツール','도구','Outil','Werkzeug'],
             toolReadOnly: ['只读','唯讀','Read-only','読み取り専用','읽기 전용','Lecture seule','Schreibgeschützt'],
             toolReadOnlyYes: ['是（由服务声明）','是（由服務宣告）','Yes, declared by the service','はい（サービスの申告）','예(서비스 선언)','Oui, selon le service','Ja, laut Dienst'],
@@ -905,6 +931,8 @@ window.startChat = function startChat(host, viewRoot, signal) {
             subtitle.textContent = count > 1 ? tf('askManyQuestions', { count }) : t('askOneQuestion');
         }
         viewRoot.querySelectorAll('[data-i18n]').forEach(localizeText);
+        [modelPickerNormalSelectEl, modelPickerTaskFlowSelectEl, modelPickerCompactionSelectEl, modelPickerCacheTtlSelectEl]
+            .forEach(syncModelPickerSelect);
         refreshCacheSolutionDialog({ labelsReady: true });
         viewRoot.querySelectorAll('[data-i18n-title]').forEach(function (el) { el.setAttribute('title', t(el.dataset.i18nTitle)); });
         viewRoot.querySelectorAll('[data-i18n-placeholder]').forEach(function (el) { el.setAttribute('placeholder', t(el.dataset.i18nPlaceholder)); });
@@ -1734,6 +1762,37 @@ window.startChat = function startChat(host, viewRoot, signal) {
         renderAttachments();
     }
 
+    /** Add one path from the desktop; false when it was refused. A repeated path points at the pill that is already there. */
+    function addProjectPath(path) {
+        if (typeof path !== 'string' || !path || composerEl.disabled || composerEl.readOnly) return false;
+        const key = 'ref:' + path;
+        const paths = composerState.attachments.filter(isProjectPath);
+        if (!paths.some(item => item.path === key)) {
+            if (paths.length >= 20) { showToast('warn', t('tooManyPaths')); return false; }
+            addAttachments([{ path: key, name: path }], { source: 'manual' });
+        } else {
+            const pill = attachmentsEl?.children[composerState.attachments.findIndex(item => item.path === key)];
+            if (pill) {
+                pill.classList.remove('attachment-pill--repeat');
+                void pill.offsetWidth;
+                pill.classList.add('attachment-pill--repeat');
+                pill.scrollIntoView({ block: 'nearest' });
+            }
+        }
+        foldAttachments(false);
+        composerEl.focus();
+        return true;
+    }
+
+    /** Paths follow the user's text as inline code. `@path` would make the CLI read the file at once. */
+    function withProjectPaths(text, items) {
+        const lines = items.filter(isProjectPath).map(item => {
+            const path = item.path.slice(4);
+            return path.includes('`') ? '`` ' + path + ' ``' : '`' + path + '`';
+        });
+        return [text, lines.join('\n')].filter(Boolean).join('\n\n');
+    }
+
     /**
      * 用扩展宿主传来的当前活动编辑器文件刷新默认上下文附件。
      *
@@ -1821,7 +1880,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
         attachmentsEl.innerHTML = '';
         attachmentsEl.classList.toggle('attachment-bar--empty', composerState.attachments.length === 0);
         contextPanelEl?.classList.toggle('context-panel--empty', composerState.attachments.length === 0);
-        if (contextCountEl) contextCountEl.textContent = composerState.attachments.length ? '(' + composerState.attachments.length + '/5)' : '';
+        if (contextCountEl) {
+            const files = composerState.attachments.filter(item => !isProjectPath(item)).length;
+            const paths = composerState.attachments.length - files;
+            contextCountEl.textContent = (files ? '(' + files + '/5)' : '') + (paths ? '(' + paths + '/20)' : '');
+        }
         for (const item of composerState.attachments) {
             const pill = document.createElement('span');
             pill.className = 'attachment-pill';
@@ -1843,12 +1906,21 @@ window.startChat = function startChat(host, viewRoot, signal) {
 
             const icon = document.createElement('span');
             icon.className = 'attachment-pill__icon';
-            icon.textContent = fileBadge(item.name || item.path);
+            icon.textContent = isProjectPath(item) ? (item.name.endsWith('/') ? 'DIR' : fileBadge(basename(item.name))) : fileBadge(item.name || item.path);
             pill.appendChild(icon);
 
             const label = document.createElement('span');
             label.className = 'attachment-pill__label';
-            label.textContent = item.name + attachmentRangeLabel(item);
+            if (isProjectPath(item)) {
+                // Shorten the folders first: the file name is what tells two paths apart.
+                pill.classList.add('attachment-pill--path');
+                const cut = item.name.replace(/\/$/, '').lastIndexOf('/') + 1;
+                for (const part of [item.name.slice(0, cut), item.name.slice(cut)]) {
+                    const span = document.createElement('span');
+                    span.textContent = part;
+                    label.appendChild(span);
+                }
+            } else label.textContent = item.name + attachmentRangeLabel(item);
             pill.appendChild(label);
 
             if (isDefault) {
@@ -1945,6 +2017,286 @@ window.startChat = function startChat(host, viewRoot, signal) {
         }
     }
 
+    /** Custom dropdowns drawn inside the model dialog. Each native select stays the value source. */
+    const modelPickerDropdowns = new WeakMap();
+    let activeModelPickerDropdown = null;
+    let modelPickerDropdownSeq = 0;
+
+    function modelPickerCheckSvg() {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.classList.add('model-picker__check');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'm5 12 4 4 10-10');
+        svg.appendChild(path);
+        return svg;
+    }
+
+    function closeModelPickerDropdown(restoreFocus) {
+        const state = activeModelPickerDropdown;
+        if (!state) return;
+        activeModelPickerDropdown = null;
+        state.opened = false;
+        state.menu.hidden = true;
+        state.menu.replaceChildren();
+        state.items = [];
+        state.wrap.classList.remove('is-open');
+        state.trigger.setAttribute('aria-expanded', 'false');
+        state.trigger.removeAttribute('aria-activedescendant');
+        viewRoot.ownerDocument.removeEventListener('pointerdown', state.outside, true);
+        window.removeEventListener('resize', state.place);
+        viewRoot.ownerDocument.removeEventListener('scroll', state.place, true);
+        if (restoreFocus && state.trigger.isConnected) state.trigger.focus({ preventScroll: true });
+    }
+
+    function updateModelPickerActive(state) {
+        state.items.forEach((item, index) => { item.dataset.active = String(index === state.active); });
+        const active = state.items[state.active];
+        if (active) {
+            state.trigger.setAttribute('aria-activedescendant', active.id);
+            active.scrollIntoView({ block: 'nearest' });
+        } else {
+            state.trigger.removeAttribute('aria-activedescendant');
+        }
+    }
+
+    function renderModelPickerDropdownItems(state) {
+        state.menu.replaceChildren();
+        state.items = Array.from(state.select.options).map((option, index) => {
+            const item = document.createElement('div');
+            item.className = 'model-picker__option';
+            item.id = `${state.menu.id}-option-${index}`;
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', String(option.selected));
+            item.setAttribute('aria-disabled', String(option.disabled));
+            item.dataset.active = String(index === state.active);
+            item.dataset.value = option.value;
+            const text = document.createElement('span');
+            text.className = 'model-picker__option-label';
+            text.textContent = option.textContent || '';
+            item.appendChild(text);
+            if (option.selected) item.appendChild(modelPickerCheckSvg());
+            if (option.title) item.title = option.title;
+            item.addEventListener('pointermove', (event) => {
+                if (event.pointerType === 'mouse' && !option.disabled && index !== state.active) {
+                    state.active = index;
+                    updateModelPickerActive(state);
+                }
+            });
+            item.addEventListener('click', () => commitModelPickerDropdown(state, index));
+            state.menu.appendChild(item);
+            return item;
+        });
+        if (state.active < 0 || !state.items[state.active]) {
+            state.active = Array.from(state.select.options).findIndex(option => option.selected && !option.disabled);
+            if (state.active < 0) state.active = Array.from(state.select.options).findIndex(option => !option.disabled);
+        }
+        updateModelPickerActive(state);
+    }
+
+    function placeModelPickerDropdown(state) {
+        if (!state.opened) return;
+        const box = state.trigger.getBoundingClientRect();
+        const edge = 10, gap = 6;
+        const width = Math.max(140, Math.min(box.width, window.innerWidth - edge * 2));
+        state.menu.style.width = `${width}px`;
+        state.menu.style.left = `${Math.max(edge, Math.min(box.left, window.innerWidth - width - edge))}px`;
+        const below = window.innerHeight - box.bottom - gap - edge;
+        const above = box.top - gap - edge;
+        const up = below < Math.min(300, state.menu.scrollHeight + 2) && above > below;
+        state.menu.style.maxHeight = `${Math.max(60, Math.min(300, up ? above : below))}px`;
+        const height = state.menu.offsetHeight;
+        state.menu.style.top = `${Math.max(edge, Math.min(up ? box.top - gap - height : box.bottom + gap, window.innerHeight - height - edge))}px`;
+        state.menu.dataset.side = up ? 'above' : 'below';
+    }
+
+    function openModelPickerDropdown(state, direction) {
+        if (state.trigger.disabled) return;
+        if (activeModelPickerDropdown && activeModelPickerDropdown !== state) closeModelPickerDropdown(false);
+        const options = Array.from(state.select.options);
+        let active = options.findIndex(option => option.selected && !option.disabled);
+        if (active < 0) active = options.findIndex(option => !option.disabled);
+        if (direction === 'up') {
+            const enabled = options.map((option, index) => option.disabled ? -1 : index).filter(index => index >= 0);
+            if (enabled.length) active = enabled[enabled.length - 1];
+        }
+        if (active < 0) return;
+        state.active = active;
+        state.opened = true;
+        activeModelPickerDropdown = state;
+        state.menu.hidden = false;
+        state.wrap.classList.add('is-open');
+        state.trigger.setAttribute('aria-expanded', 'true');
+        renderModelPickerDropdownItems(state);
+        viewRoot.ownerDocument.addEventListener('pointerdown', state.outside, true);
+        window.addEventListener('resize', state.place);
+        viewRoot.ownerDocument.addEventListener('scroll', state.place, true);
+        placeModelPickerDropdown(state);
+        state.trigger.focus({ preventScroll: true });
+    }
+
+    function commitModelPickerDropdown(state, index) {
+        const option = state.select.options[index];
+        if (!option || option.disabled) return;
+        const changed = state.select.value !== option.value;
+        state.select.value = option.value;
+        closeModelPickerDropdown(false);
+        state.trigger.focus({ preventScroll: true });
+        if (changed) {
+            state.select.dispatchEvent(new Event('input', { bubbles: true }));
+            state.select.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    }
+
+    function moveModelPickerActive(state, delta) {
+        const options = state.select.options;
+        if (!options.length) return;
+        let index = state.active;
+        for (let step = 0; step < options.length; step++) {
+            index = (index + delta + options.length) % options.length;
+            if (!options[index].disabled) { state.active = index; updateModelPickerActive(state); return; }
+        }
+    }
+
+    function onModelPickerDropdownKeydown(state, event) {
+        if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+        const key = event.key;
+        if (!state.opened) {
+            if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Enter' || key === ' ') {
+                event.preventDefault();
+                event.stopPropagation();
+                openModelPickerDropdown(state, key === 'ArrowUp' ? 'up' : 'down');
+            }
+            return;
+        }
+        if (key === 'Tab') { closeModelPickerDropdown(false); return; }
+        if (key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closeModelPickerDropdown(true);
+            return;
+        }
+        if (key === 'ArrowDown' || key === 'ArrowUp') {
+            event.preventDefault();
+            event.stopPropagation();
+            moveModelPickerActive(state, key === 'ArrowDown' ? 1 : -1);
+            return;
+        }
+        if (key === 'Home' || key === 'End') {
+            event.preventDefault();
+            event.stopPropagation();
+            const options = state.select.options;
+            const order = Array.from(options, (_, index) => index);
+            if (key === 'End') order.reverse();
+            const match = order.find(index => !options[index].disabled);
+            if (match !== undefined) { state.active = match; updateModelPickerActive(state); }
+            return;
+        }
+        if (key === 'Enter' || key === ' ') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat && state.active >= 0) commitModelPickerDropdown(state, state.active);
+            return;
+        }
+        if (key.length === 1) {
+            const now = Date.now();
+            const prefix = (now - (state.search?.time || 0) < 700 ? state.search.text : '') + key.toLocaleLowerCase();
+            state.search = { text: prefix, time: now };
+            const options = state.select.options;
+            const start = state.active < 0 ? 0 : state.active;
+            for (let step = 1; step <= options.length; step++) {
+                const index = (start + step - 1) % options.length;
+                if (!options[index].disabled && (options[index].textContent || '').toLocaleLowerCase().startsWith(prefix)) {
+                    state.active = index;
+                    updateModelPickerActive(state);
+                    break;
+                }
+            }
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    }
+
+    function syncModelPickerSelect(select) {
+        if (!(select instanceof HTMLSelectElement)) return;
+        const state = modelPickerDropdowns.get(select);
+        if (!state) return;
+        const option = select.selectedOptions[0];
+        const text = option ? (option.textContent || '') : '';
+        const key = option && !option.disabled ? select.value : '';
+        const title = key ? text + ' — ' + key : text;
+        state.label.textContent = text;
+        state.trigger.title = title;
+        select.title = title;
+        state.trigger.disabled = select.disabled || !option || !Array.from(select.options).some(item => !item.disabled);
+        if (state.opened) {
+            renderModelPickerDropdownItems(state);
+            placeModelPickerDropdown(state);
+        }
+    }
+
+    function setupModelPickerSelect(select) {
+        if (!(select instanceof HTMLSelectElement) || modelPickerDropdowns.has(select)) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'model-picker__select-wrap';
+        select.parentNode.insertBefore(wrap, select);
+        wrap.appendChild(select);
+        select.classList.remove('model-picker__select');
+        select.classList.add('model-picker__native');
+        select.tabIndex = -1;
+        select.setAttribute('aria-hidden', 'true');
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'model-picker__trigger';
+        const role = select.dataset.role || 'model-picker-select';
+        trigger.dataset.role = role.replace(/-select$/, '-trigger');
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        trigger.setAttribute('aria-expanded', 'false');
+        for (const name of ['aria-labelledby', 'aria-describedby']) {
+            const value = select.getAttribute(name);
+            if (value) trigger.setAttribute(name, value);
+        }
+        const label = document.createElement('span');
+        label.className = 'model-picker__trigger-label';
+        const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        chevron.setAttribute('viewBox', '0 0 24 24');
+        chevron.setAttribute('aria-hidden', 'true');
+        chevron.classList.add('model-picker__chevron');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'm6 9 6 6 6-6');
+        chevron.appendChild(path);
+        trigger.append(label, chevron);
+        const menu = document.createElement('div');
+        menu.className = 'model-picker__menu';
+        menu.id = `model-picker-menu-${++modelPickerDropdownSeq}`;
+        menu.hidden = true;
+        menu.setAttribute('role', 'listbox');
+        const labelledBy = select.getAttribute('aria-labelledby');
+        if (labelledBy) menu.setAttribute('aria-labelledby', labelledBy);
+        (modelPickerDialogEl || wrap).appendChild(menu);
+        wrap.appendChild(trigger);
+        const state = {
+            select, wrap, trigger, label, menu, opened: false, active: -1, items: [], search: null,
+            outside: null, place: null,
+        };
+        state.place = () => placeModelPickerDropdown(state);
+        state.outside = (event) => {
+            if (!(event.target instanceof Node)) return;
+            if (state.wrap.contains(event.target) || state.menu.contains(event.target)) return;
+            closeModelPickerDropdown(false);
+        };
+        trigger.addEventListener('click', () => {
+            if (state.opened) closeModelPickerDropdown(false);
+            else openModelPickerDropdown(state, 'down');
+        });
+        trigger.addEventListener('keydown', (event) => onModelPickerDropdownKeydown(state, event));
+        menu.addEventListener('mousedown', (event) => event.preventDefault());
+        select.addEventListener('change', () => syncModelPickerSelect(select));
+        modelPickerDropdowns.set(select, state);
+        syncModelPickerSelect(select);
+    }
+
     /**
      * Refresh only the selected model's readable identifier and native hover text.
      * Values remain text, never markup; optional/empty selections have no invented identifier.
@@ -1958,11 +2310,12 @@ window.startChat = function startChat(host, viewRoot, signal) {
         const key = option && !option.disabled ? select.value : '';
         const label = option?.textContent || '';
         select.title = key ? label + ' — ' + key : label;
-        const detail = select.parentElement?.querySelector('.model-picker__detail');
+        const detail = select.closest('.model-picker__section')?.querySelector('.model-picker__detail');
         if (detail) {
             detail.textContent = key;
             detail.hidden = !key;
         }
+        syncModelPickerSelect(select);
         if (areaControls) {
             const save = modelPickerFormEl?.querySelector('[data-role="model-picker-save"]');
             if (save) save.disabled = !validAreaSelection();
@@ -2260,6 +2613,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
      * 关闭模型选择弹窗。原生 dialog.close 同时会处理键盘焦点归还。
      */
     function closeModelPicker() {
+        closeModelPickerDropdown(false);
         if (modelPickerDialogEl instanceof HTMLDialogElement && modelPickerDialogEl.open) {
             modelPickerDialogEl.close();
         }
@@ -2405,6 +2759,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
         if (!(modelPickerCacheTtlSelectEl instanceof HTMLSelectElement)) return;
         const ttl = composerState.cacheTtl === '5m' || composerState.cacheTtl === '1h' ? composerState.cacheTtl : 'default';
         modelPickerCacheTtlSelectEl.value = ttl;
+        syncModelPickerSelect(modelPickerCacheTtlSelectEl);
     }
 
     /**
@@ -2583,6 +2938,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
     function setDropActive(active) {
         composerShellEl?.classList.toggle('chat-input--dragging', active);
         dropOverlayEl?.setAttribute('aria-hidden', active ? 'false' : 'true');
+        dropOverlayEl?.setAttribute('data-active', String(active));
     }
 
     /**
@@ -2607,8 +2963,19 @@ window.startChat = function startChat(host, viewRoot, signal) {
             post({ type: 'log', level: 'warn', message: '[drop] 没有 dataTransfer' });
             return;
         }
+        // The desktop registers the path. A page can only name an ID, so it cannot supply a path of its own.
+        const dragged = host.takePath && transfer.getData('application/x-zonecode-path');
+        if (dragged) {
+            addProjectPath(host.takePath(dragged));
+            return;
+        }
         if (host.addFiles) {
-            host.addFiles(Array.from(transfer.files || []));
+            // The list is only readable during the event.
+            const files = Array.from(transfer.files || []);
+            const found = files.length && host.dropPaths ? await host.dropPaths(files) : undefined;
+            if (signal.aborted) return;
+            if (found) found.every(addProjectPath);
+            else host.addFiles(files);
             composerEl.focus();
             return;
         }
@@ -3805,17 +4172,24 @@ window.startChat = function startChat(host, viewRoot, signal) {
         if (usage.model) parts.push(t('usageModel') + String(usage.model));
         parts.push(t('usageInput') + formatUsageNumber(usage.inputTokens));
         parts.push(t('usageOutput') + formatUsageNumber(usage.outputTokens));
-        parts.push(t('usageCacheWrite') + formatUsageNumber(usage.cacheCreationInputTokens));
+        var cacheWrite = usage.cacheCreationInputTokens;
+        // A gateway may leave out a zero write while reporting cache reads, as the CLI does.
+        if ((cacheWrite === null || cacheWrite === undefined)
+                && Number.isSafeInteger(usage.inputTokens) && Number.isSafeInteger(usage.cacheReadInputTokens)
+                && usage.cacheReadInputTokens > 0) cacheWrite = 0;
+        parts.push(t('usageCacheWrite') + formatUsageNumber(cacheWrite));
         parts.push(t('usageCacheRead') + formatUsageNumber(usage.cacheReadInputTokens));
         var hitRate = computeCacheHitRate(usage);
         if (segment.modelRequestId) {
-            var counts = [usage.inputTokens, usage.cacheCreationInputTokens, usage.cacheReadInputTokens];
+            var counts = [usage.inputTokens, cacheWrite, usage.cacheReadInputTokens];
             var total = counts.reduce(function (a, b) { return a + b; }, 0);
             hitRate = counts.every(function (v) { return Number.isSafeInteger(v) && v >= 0; }) && total > 0
                 ? Math.round(10000 * (counts[2] / total)) / 100 : null;
             parts.push(t('usageCacheHit') + (hitRate === null ? t('usageUnknown') : hitRate + '%'));
         } else if (hitRate !== null) parts.push(t('usageCacheHit') + hitRate + '%');
         footer.appendChild(document.createTextNode(parts.join(' · ')));
+        // Final answers have a single task timestamp next to Copy instead.
+        if (segment.modelRequestId && !segment.final) appendMessageTime(footer, segment.completedAtMs, segment.elapsedMs);
         if (window.LlsCacheSolution?.shouldShowCacheSolution(usage)) {
             footer.appendChild(document.createTextNode(' · '));
             const solutionButton = document.createElement('button');
@@ -4104,6 +4478,56 @@ window.startChat = function startChat(host, viewRoot, signal) {
     /** 最近一次宿主同步后的消息缓存，用于语言切换时重绘动态文案。 */
     var renderedMessagesCache = [];
 
+    // Only native restored text forms an immutable prefix. Paging it must never
+    // replace the live queue, task anchors, draft, or subsequent chat messages.
+    const restoredPageSize = 80;
+    let restoredCount = 0, restoredStart = 0;
+    function restoredPrefix(rows) {
+        if (!host.desktop || !host.historyMode || rows.length <= restoredPageSize) return 0;
+        let count = 0;
+        for (const row of rows) {
+            if (!row.id?.startsWith('restored-') || row.taskView || row.pending ||
+                row.segments?.length !== 1 || row.segments[0].kind !== 'text') break;
+            count++;
+        }
+        return count > restoredPageSize ? count : 0;
+    }
+    function showRestoredPage(index, scroll) {
+        if (!restoredCount) return;
+        const end = restoredCount - Math.floor((restoredCount - 1 - index) / restoredPageSize) * restoredPageSize;
+        restoredStart = Math.max(0, end - restoredPageSize);
+        const page = document.createDocumentFragment();
+        function nav(actions) {
+            const bar = document.createElement('nav');
+            bar.className = 'editor-history-nav';
+            bar.dataset.restoredPage = '';
+            for (const [label, destination] of actions) {
+                const button = document.createElement('button');
+                button.type = 'button'; button.dataset.i18n = label; button.textContent = t(label);
+                button.onclick = () => {
+                    showRestoredPage(destination, true);
+                    if (label === 'historyLatest') forceScrollToBottomSettled();
+                };
+                bar.appendChild(button);
+            }
+            page.appendChild(bar);
+        }
+        if (restoredStart) nav([['historyEarlier', restoredStart - 1]]);
+        const replay = historyReplayMode;
+        historyReplayMode = true;
+        try {
+            for (let i = restoredStart; i < end; i++) appendMessage(renderedMessagesCache[i], page, i);
+        } finally { historyReplayMode = replay; }
+        if (end < restoredCount) {
+            const actions = [['historyNewer', end]];
+            if (end + restoredPageSize < restoredCount) actions.push(['historyLatest', restoredCount - 1]);
+            nav(actions);
+        }
+        messagesEl.querySelectorAll(':scope > [data-restored-page]').forEach(el => el.remove());
+        messagesEl.prepend(page);
+        if (scroll) { settleGeneration++; messagesEl.scrollTop = 0; }
+    }
+
     /** 深拷贝消息数组，避免重绘缓存被后续增量修改污染。 */
     function cloneMessagesForCache(messages) {
         try {
@@ -4156,7 +4580,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
         if (!messagesEl) return;
         if (chatClipboard.defer('messages', messagesEl, rerenderMessagesFromDom)) return;
         thinkingUi.language(currentLanguage);
-        var messages = cloneMessagesForCache(renderedMessagesCache);
+        var messages = cloneMessagesForCache(renderedMessagesCache.slice(restoredCount));
         var wasAtBottom = isScrolledNearBottom();
         var previousScrollTop = messagesEl.scrollTop;
         var expandedTools = new Set(Array.from(messagesEl.querySelectorAll('[data-segment-id].root_ZUQaOA:not(.is-collapsed)')).map(function (node) { return node.dataset.segmentId; }));
@@ -4174,6 +4598,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
         renderEmptyState();
         historyReplayMode = true;
         try {
+            showRestoredPage(restoredStart, false);
             messages.forEach(function (message) {
                 if (keep && message.role === 'user' && message.id === keep.dataset.id) {
                     messagesEl.querySelector('.emptyState_07S1Yg')?.remove();
@@ -4197,7 +4622,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 if (rendered) thinkingUi.settle(rendered, !!cached.pending && composerState.backendRunning);
             }
         }
-        lastSessionInitSignature = buildSessionInitSignature(messages);
+        lastSessionInitSignature = buildSessionInitSignature(renderedMessagesCache);
         messagesEl.querySelectorAll('[data-segment-id]').forEach(function (node) {
             if (expandedTools.has(node.dataset.segmentId)) {
                 node.classList.remove('is-collapsed');
@@ -4261,7 +4686,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
      * 同步当前 DOM 消息队列指纹到 session/init 去重缓存。
      */
     function syncSessionInitSignatureFromDom() {
-        lastSessionInitSignature = buildRenderedMessagesSignatureFromDom();
+        lastSessionInitSignature = restoredCount ? buildSessionInitSignature(renderedMessagesCache) : buildRenderedMessagesSignatureFromDom();
     }
 
     /**
@@ -4383,6 +4808,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
 
             var qHeader = document.createElement('div');
             qHeader.className = 'ask-modal__question-header';
+            if (desktopPrompt && request.permission && q.credentialRequest === true) qHeader.dataset.credentialRequest = '';
 
             if (q.header) {
                 var chip = document.createElement('span');
@@ -4682,10 +5108,10 @@ window.startChat = function startChat(host, viewRoot, signal) {
         root.dataset.toolName = name;
 
         // 摘要行：作为按钮，点击切换展开/折叠
-        var summary = document.createElement('button');
-        summary.type = 'button';
+        var fill = credentialFill(tool);
+        var summary = document.createElement(fill ? 'div' : 'button');
+        if (!fill) { summary.type = 'button'; summary.setAttribute('aria-expanded', 'false'); }
         summary.className = 'toolSummary_ZUQaOA';
-        summary.setAttribute('aria-expanded', 'false');
 
         var iconSpan = document.createElement('span');
         iconSpan.className = 'toolStatusIcon_ZUQaOA';
@@ -4693,21 +5119,29 @@ window.startChat = function startChat(host, viewRoot, signal) {
         iconSpan.setAttribute('aria-hidden', 'true');
         summary.appendChild(iconSpan);
 
-        var toolIcon = document.createElement('span');
-        toolIcon.className = 'toolKindIcon_ZUQaOA';
-        toolIcon.appendChild(createChatToolIcon(name));
-        toolIcon.setAttribute('aria-hidden', 'true');
-        summary.appendChild(toolIcon);
+        if (name !== 'Bash') {
+            var toolIcon = document.createElement('span');
+            toolIcon.className = 'toolKindIcon_ZUQaOA';
+            toolIcon.appendChild(createChatToolIcon(name));
+            toolIcon.setAttribute('aria-hidden', 'true');
+            summary.appendChild(toolIcon);
+        }
 
         var nameSpan = document.createElement('span');
         nameSpan.className = 'toolNameText_ZUQaOA';
-        nameSpan.textContent = tool.external ? tool.external.service + ' · ' + tool.external.tool : buildToolSummaryText(name, input) || name;
+        nameSpan.textContent = externalName(tool) || buildToolSummaryText(name, input) || name;
         summary.appendChild(nameSpan);
 
         var badge = document.createElement('span');
         badge.className = 'toolStatusBadge_ZUQaOA toolStatusBadge-' + look;
-        badge.textContent = pickToolStatusLabel(status);
+        badge.textContent = fill ? credentialStatus(status, tool) : pickToolStatusLabel(status);
         summary.appendChild(badge);
+        if (fill) {
+            summary.removeAttribute('aria-expanded');
+            root.appendChild(summary);
+            container.appendChild(root);
+            return;
+        }
 
         // 展开/折叠指示箭头
         var chevron = document.createElement('span');
@@ -5185,6 +5619,43 @@ window.startChat = function startChat(host, viewRoot, signal) {
         if (resultText) appendToolResult(body, resultText, isError);
     }
 
+    // WebKit inside a fixed-height flex scroll container omits auto horizontal scrollbars from CSS Grid
+    // row track heights; toggling overflow-x: scroll only on overflowing cells reserves exact track room.
+    var pendingToolGrids = new Set();
+    var toolGridSyncFrame = 0;
+    function syncToolGridScrollbars(grid) {
+        if (!grid || !grid.isConnected) {
+            if (toolGridResizeObserver && grid) toolGridResizeObserver.unobserve(grid);
+            return;
+        }
+        if (grid.clientWidth <= 0) return;
+        var cells = grid.querySelectorAll('.toolBodyRowContent_ZUQaOA');
+        for (var i = 0; i < cells.length; i++) {
+            var cell = cells[i];
+            var first = cell.firstElementChild;
+            var scroller = first && first.tagName === 'PRE' ? first : cell;
+            var overflows = scroller.clientWidth > 0 && scroller.scrollWidth - scroller.clientWidth > 1;
+            if (overflows) {
+                if (scroller.dataset.scrollX !== 'true') scroller.dataset.scrollX = 'true';
+            } else if (scroller.dataset.scrollX) {
+                delete scroller.dataset.scrollX;
+            }
+        }
+    }
+    function scheduleToolGridSync(grid) {
+        pendingToolGrids.add(grid);
+        if (toolGridSyncFrame) return;
+        toolGridSyncFrame = requestAnimationFrame(function () {
+            toolGridSyncFrame = 0;
+            var batch = Array.from(pendingToolGrids);
+            pendingToolGrids.clear();
+            for (var i = 0; i < batch.length; i++) syncToolGridScrollbars(batch[i]);
+        });
+    }
+    var toolGridResizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(function (entries) {
+        for (var i = 0; i < entries.length; i++) scheduleToolGridSync(entries[i].target);
+    }) : null;
+
     /**
      * 创建一个工具主体的 grid 容器。
      *
@@ -5193,6 +5664,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
     function makeToolGrid() {
         var grid = document.createElement('div');
         grid.className = 'toolBodyGrid_ZUQaOA';
+        if (toolGridResizeObserver) toolGridResizeObserver.observe(grid);
         return grid;
     }
 
@@ -5939,6 +6411,24 @@ window.startChat = function startChat(host, viewRoot, signal) {
         if (text != null) node.textContent = text;
         return node;
     }
+    function taskDuration(elapsedMs) {
+        if (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0) return '';
+        const seconds = Math.floor(elapsedMs / 1000), w = taskWords();
+        return (seconds >= 60 ? Math.floor(seconds / 60)+' '+w[8]+' ' : '')+seconds%60+' '+w[9];
+    }
+    // Display local time without adding searchable text to the message body.
+    function appendMessageTime(container, timestamp, elapsedMs) {
+        if (!Number.isSafeInteger(timestamp) || timestamp <= 0 || timestamp > 8_640_000_000_000_000) return;
+        const date = new Date(timestamp);
+        const pad = n => String(n).padStart(2, '0');
+        const time = taskElement('time', 'message-time');
+        time.dateTime = date.toISOString();
+        time.dataset.local = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+            `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+        const duration = taskDuration(elapsedMs);
+        if (duration) time.dataset.elapsed = duration;
+        container.append(time);
+    }
     function rememberTask(key, value) {
         if (taskChoices.size >= 4096 && !taskChoices.has(key)) taskChoices.delete(taskChoices.keys().next().value);
         taskChoices.set(key, value);
@@ -5962,6 +6452,25 @@ window.startChat = function startChat(host, viewRoot, signal) {
         panel.restoreChoice();
         return {button, panel};
     }
+    // A review decision changes only the caption. Keep the original outcome,
+    // transcript revision and tool evidence, even when the next batch starts.
+    let skippedTasks = new Map();
+    function skippedReview(task, decisions = skippedTasks) {
+        return task?.phase === 'review' && decisions.has(task.itemId) &&
+            decisions.get(task.itemId) === (task.phaseLink?.executionId ?? task.executionAliases.at(-1));
+    }
+    function updateSkippedTasks(snapshot) {
+        if (!Array.isArray(snapshot?.skipped)) return;
+        const previous = skippedTasks;
+        if (!previous.size && !snapshot.skipped.length) return;
+        skippedTasks = new Map(snapshot.skipped.map(d => [d.itemId, d.executionId]));
+        for (const row of renderedMessagesCache) {
+            const task = row.taskView;
+            if (task?.queueId !== snapshot.queueId || task.phase !== 'review' || row.pending ||
+                skippedReview(task, previous) === skippedReview(task)) continue;
+            patchMessage(row.id, row.segments, false, true);
+        }
+    }
     function processTitle(task) {
         if (task.phase === 'cleared') {
             const labels = {'zh-cn':'已清除','zh-tw':'已清除',en:'Cleared',ja:'クリア済み',ko:'삭제됨',fr:'Effacé',de:'Entfernt'};
@@ -5969,27 +6478,29 @@ window.startChat = function startChat(host, viewRoot, signal) {
         }
         const w = taskWords();
         const index = ['running','betweenSteps','paused','review','succeeded','failed','cancelled'].indexOf(task.phase);
-        const title = w[index < 0 ? 3 : index];
-        if (!Number.isSafeInteger(task.elapsedMs) || task.elapsedMs < 0 || task.phase === 'running') return title;
-        const seconds = Math.floor(task.elapsedMs / 1000);
-        const duration = (seconds >= 60 ? Math.floor(seconds / 60)+' '+w[8]+' ' : '')+seconds%60+' '+w[9];
+        const title = skippedReview(task) ? queuePanel.skippedLabel : w[index < 0 ? 3 : index];
+        const duration = taskDuration(task.elapsedMs);
+        if (!duration || task.phase === 'running') return title;
         return title + (currentLanguage.startsWith('zh') ? '，' : ' · ') + w[7]+' '+duration;
     }
     const toolReplies = new Map();
     /** One line per call. Opening it asks the host for the arguments and the result of this call only. */
     function renderToolSummary(part) {
         const tool = part.tool, root = taskElement('div','task-tool');
-        const line = taskElement(tool.call ? 'button' : 'div','task-tool-line');
+        const line = taskElement(tool.call && !credentialFill(tool) ? 'button' : 'div','task-tool-line');
         line.dataset.toolStatus = tool.status;
         line.dataset.toolName = tool.name;
-        const icon = taskElement('span','toolKindIcon_ZUQaOA');
-        icon.append(createChatToolIcon(tool.name));
         const look = { unknown: 'permission_denied', not_run: 'pending', queued: 'pending' }[tool.status] || tool.status;
         const name = externalName(tool) || (tool.name === 'Workflow' ? taskWords()[15] : ['Agent','Task'].includes(tool.name) ? t('subagentsLabel') : tool.name);
         const label = taskElement('span','toolNameText_ZUQaOA',name);
-        line.append(icon,label,taskElement('span','toolStatusBadge_ZUQaOA toolStatusBadge-'+look,pickToolStatusLabel(tool.status)));
+        if (tool.name !== 'Bash') {
+            const icon = taskElement('span','toolKindIcon_ZUQaOA');
+            icon.append(createChatToolIcon(tool.name));
+            line.append(icon);
+        }
+        line.append(label,taskElement('span','toolStatusBadge_ZUQaOA toolStatusBadge-'+look,credentialFill(tool) ? credentialStatus(tool.status, tool) : pickToolStatusLabel(tool.status)));
         root.append(line);
-        if (!tool.call) return root;
+        if (!tool.call || credentialFill(tool)) return root;
         const arrow = taskElement('span','thinking-disclosure__chevron','›');
         arrow.setAttribute('aria-hidden','true');
         line.prepend(arrow);
@@ -6032,7 +6543,31 @@ window.startChat = function startChat(host, viewRoot, signal) {
         reveal(taskChoices.get(key) === true);
         return root;
     }
-    function externalName(tool) { return tool.external ? tool.external.service + ' · ' + tool.external.tool : ''; }
+    function credentialUpdate(tool) {
+        return tool.name === 'mcp__llsccaiHttp__credential_update' ||
+            (tool.external?.service === 'ZoneCode' && tool.external.tool === 'credential_update');
+    }
+    function credentialFill(tool) {
+        return !!tool.httpReport || credentialUpdate(tool) || tool.name === 'mcp__llsccaiHttp__credential_create' ||
+            (tool.external?.service === 'ZoneCode' && tool.external.tool === 'credential_create');
+    }
+    function credentialStatus(status, tool) {
+        if (tool.httpReport) {
+            const {stage, status: code} = tool.httpReport;
+            const key = {notSent:'httpNotSent',received:'httpReceived',withheld:'httpHidden',unknown:'httpUnknown',undelivered:'httpUndelivered'}[stage];
+            return (Number.isInteger(code) ? code + ' · ' : '') + t(key || 'toolUnknown');
+        }
+        if ((credentialUpdate(tool) || tool.automaticCredential) && status !== 'success') return pickToolStatusLabel(status);
+        return t(status === 'success' ? 'toolCredentialSaved' : status === 'running' ? 'toolCredentialWaiting' : 'toolCredentialCancelled');
+    }
+    function externalName(tool) {
+        if (tool.httpReport) return 'ZoneCode · http_fetch';
+        if (credentialUpdate(tool)) return t('toolCredentialUpdate');
+        if (credentialFill(tool)) return t('projectCredentials');
+        if (!tool.external) return '';
+        const { service, tool: name } = tool.external;
+        return service + ' · ' + (service === 'ZoneCode' && name === 'credential_list' ? t('toolCredentialList') : name);
+    }
     // Reuse existing Markdown and image nodes. Selection-safe patches never
     // recreate a preview merely because a later token or receipt arrived.
     function renderTaskView(item, content, message) {
@@ -6041,10 +6576,18 @@ window.startChat = function startChat(host, viewRoot, signal) {
         const all = message.segments || [];
         const delivered = all.filter(p => p.delivery || p.final);
         const answer = delivered.filter(p => p.kind === 'text').map(p => p.text).join('');
-        const notices = all.filter(p => p.notice);
+        const skipped = skippedReview(task);
+        const notices = all.filter(p => p.notice && !p.id.endsWith(':review-hint'));
+        const hint = !skipped && all.find(p => p.notice && p.id.endsWith(':review-hint'));
+        if (hint) {
+            const i = notices.findIndex(p => p.id === hint.executionId + ':relay-unknown');
+            if (i < 0) notices.push(hint);
+            else notices[i] = { ...notices[i], text: notices[i].text + ' ' + hint.text };
+        }
         const process = all.filter(p => !p.final && !p.delivery && !p.notice);
         const success = task.phase === 'succeeded' && (!!answer || delivered.some(p => p.delivery));
-        if (success && !taskChoices.has(key+':settled')) {
+        const foldOnSettlement = success || task.phase === 'cancelled';
+        if (foldOnSettlement && !taskChoices.has(key+':settled')) {
             rememberTask(key+':settled',true);
             rememberTask(key,false);
         } else if (['failed','review'].includes(task.phase) && !taskChoices.has(key+':'+task.viewRevision+':failure')) {
@@ -6056,13 +6599,21 @@ window.startChat = function startChat(host, viewRoot, signal) {
         item.dataset.taskPhase = task.phase;
         item.dataset.taskRevision = String(task.viewRevision);
         const focused = content.contains(item.ownerDocument.activeElement) ? item.ownerDocument.activeElement.dataset.taskKey : null;
-        // Receipt nodes survive later patches. Never carry a copy handler for a previous answer.
-        content.querySelector('.task-final-copy')?.remove();
+        // Reused receipt nodes must not carry a previous answer's actions or timestamp.
+        content.querySelector('.task-reply-meta')?.remove();
         const existing = new Map(Array.from(content.querySelectorAll('[data-task-segment]'), n => [n.dataset.taskSegment,n]));
         function append(target, part) {
             const signature = buildSegmentSignature(part);
             let node = existing.get(part.id);
-            if (!node || node.dataset.segmentSig !== signature) {
+            if (part.kind === 'thinking') {
+                // Each block keeps its place and its own open state. Update it in place while it grows.
+                const visible = {...part, kind:'text'};
+                if (!node) {
+                    node = thinkingUi.render(document.createElement('div'), visible, 'task:' + part.id);
+                    node.querySelector('summary').dataset.taskKey = 'thinking:' + part.id;
+                }
+                thinkingUi.update(node, visible, !!message.pending);
+            } else if (!node || node.dataset.segmentSig !== signature) {
                 if (part.kind === 'tool') {
                     node = renderToolSummary(part);
                     if (part.delivery) {
@@ -6071,6 +6622,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
                         node = box;
                     }
                 } else if (part.kind === 'compaction') node = taskElement('div','task-process-note',w[13]);
+                else if (part.kind === 'retry') node = taskElement('div','task-process-note',part.text);
                 else if (part.notice) node = taskElement('div','task-notice',part.text);
                 else {
                     const holder = document.createElement('div');
@@ -6078,11 +6630,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     node = holder.firstElementChild;
                 }
                 if (!node) return;
-                node.dataset.taskSegment = node.dataset.segmentId = part.id;
-                node.dataset.segmentSig = signature;
-                if (part.modelRequestId) node.dataset.modelRequestId = part.modelRequestId;
-                node.dataset.executionId = part.executionId;
             }
+            node.dataset.taskSegment = node.dataset.segmentId = part.id;
+            node.dataset.segmentSig = signature;
+            if (part.modelRequestId) node.dataset.modelRequestId = part.modelRequestId;
+            node.dataset.executionId = part.executionId;
             if (part.final && part.kind === 'text') node.dataset.finalPart = 'true';
             else delete node.dataset.finalPart;
             target.append(node);
@@ -6090,7 +6642,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
         const fragment = document.createDocumentFragment();
         const phaseLabel = notices.length && ['failed','review'].includes(task.phase) ? processTitle({...task, elapsedMs:undefined}) : processTitle(task);
         if (process.length || task.truncated) {
-            const section = disclosure(key,'task-process',phaseLabel,!success);
+            const section = disclosure(key,'task-process',phaseLabel,!foldOnSettlement);
             section.button.dataset.taskKey = 'process';
             if (task.phase === 'running') {
                 const elapsed = taskElement('span','task-process__elapsed');
@@ -6131,22 +6683,26 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 copy.onclick = () => copyTextWithFallback(answer, () => showToast('success',t('copySuccess')));
                 // Only the last delivered usage line owns this action, never a process receipt.
                 const footers = box.querySelectorAll(':scope > .assistantUsageFooter_07S1Yg');
-                (footers[footers.length - 1] || box).append(copy);
+                const meta = taskElement('span', 'task-reply-meta');
+                meta.append(copy);
+                appendMessageTime(meta, message.createdAt, task.elapsedMs);
+                (footers[footers.length - 1] || box).append(meta);
             }
             fragment.append(box);
         }
         notices.forEach(p => append(fragment,p));
         // The header remains visible while collapsed. A specific relay cause
         // stays outside the disclosure; never repeat a generic failure beneath it.
-        if (!notices.length && !process.length && !task.truncated &&
+        if ((!notices.length || skipped) && !process.length && !task.truncated &&
             (['failed','review','paused','cancelled','cleared'].includes(task.phase) || (!delivered.length && task.phase==='succeeded'))) {
-            fragment.append(taskElement('div', ['failed','review'].includes(task.phase) ? 'task-notice' : 'task-process-note', processTitle(task)));
+            const alert = task.phase === 'failed' || (task.phase === 'review' && !skipped);
+            fragment.append(taskElement('div', alert ? 'task-notice' : 'task-process-note', processTitle(task)));
         }
         content.replaceChildren(fragment);
         if (focused) content.querySelector('[data-task-key="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
     }
 
-    function appendMessage(message) {
+    function appendMessage(message, page, index) {
         if (!messagesEl) return;
         var empty = messagesEl.querySelector('.emptyState_07S1Yg');
         if (empty) empty.remove();
@@ -6173,7 +6729,10 @@ window.startChat = function startChat(host, viewRoot, signal) {
         // 取追加之前的 .message_07S1Yg 兄弟数量（emptyState 已在前面被移除）作为
         // 当前消息的下标。该索引与扩展端 chatMessages 数组的下标一一对应，是
         // `messages/truncate` 协议按位置寻址的依据。
-        item.dataset.index = String(messagesEl.querySelectorAll('.message_07S1Yg').length);
+        if (page) item.dataset.restoredPage = '';
+        item.dataset.index = String(index ?? (restoredCount
+            ? restoredCount + messagesEl.querySelectorAll(':scope > .message_07S1Yg:not([data-restored-page])').length
+            : messagesEl.querySelectorAll('.message_07S1Yg').length));
 
         // 用户消息使用气泡样式
         if (message.role === 'user') {
@@ -6211,10 +6770,13 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     copy.setAttribute('aria-label', t('copy'));
                     copy.dataset.i18nTitle = copy.dataset.i18nAriaLabel = 'copy';
                     copy.onclick = () => copyTextWithFallback(source, () => showToast('success', t('copySuccess')));
-                    (actions || item).append(copy);
+                    const bar = actions || taskElement('div', 'user-message-meta');
+                    appendMessageTime(bar, message.createdAt);
+                    bar.append(copy);
+                    if (!actions) item.append(bar);
                 }
             }
-            messagesEl.appendChild(item);
+            (page || messagesEl).appendChild(item);
             // 若当前发送动作正在等待 pending assistant 占位，则不要在 user 消息阶段
             // 抢先滚动；最终滚动交给 pending 动画渲染后的 assistant 分支处理。
             if (!historyReplayMode && !scrollAfterNextPendingAssistant) {
@@ -6243,7 +6805,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
         item.appendChild(content);
         ensureAssistantMessageContainer(item);
         var _wasAtBottomAsst = historyReplayMode ? false : isScrolledNearBottom();
-        messagesEl.appendChild(item);
+        (page || messagesEl).appendChild(item);
         if (thinkingUi) thinkingUi.settle(content, !!message.pending && !historyReplayMode);
         if (historyReplayMode) return;
         reconcileRequestUsageHeaders();
@@ -6290,6 +6852,8 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     tool.resultText || '',
                     tool.imageTokens || null,
                     !!tool.isError,
+                    !!tool.automaticCredential,
+                    tool.httpReport || null,
                     // A call can run for minutes; its arguments must not wait for the result.
                     tool.external ? [tool.external, tool.input] : null,
                     tool.call || ''
@@ -6298,7 +6862,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
             // File permissions and image tokens can change independently of the visible label.
             // Reclassify them rather than retaining authorization data in a DOM signature.
             if (segment.kind === 'fileRef' || segment.kind === 'image') return '';
-            if (segment.kind === 'usage') return JSON.stringify(['usage', segment.usageRevision, segment.usage]);
+            if (segment.kind === 'usage') return JSON.stringify(['usage', segment.usageRevision, segment.usage, segment.completedAtMs, segment.elapsedMs, !!segment.final]);
             return JSON.stringify([segment.kind || '', segment.text || segment.sourceText || '', segment.thinking || null, !!segment.final]);
         } catch (_sigErr) {
             return '';
@@ -6521,7 +7085,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
             previewLabel: name => t('previewPrefix') + name,
             unavailableLabel: () => t('previewError'),
             renderImage: appendImageSegment
-        }, taskChoices, host.historyMode && taskHistory);
+        }, taskChoices, host.historyMode && taskHistory, () => t('restartCliLabel'));
     let pendingSidebarSend;
     let composerRevision = 0;
     /** Clear only an unchanged draft after the matching main CLI write. Never replay an uncertain send. */
@@ -6545,16 +7109,21 @@ window.startChat = function startChat(host, viewRoot, signal) {
     function sendComposerText() {
         if (host.historyMode && !viewRoot.hasAttribute('data-cli-input')) return;
         if (!(composerEl instanceof HTMLTextAreaElement) || composerState.compacting || pendingSidebarSend || (!desktopQueueView && composerState.chatRunning)) return;
-        const text = composerEl.value.trim();
+        const typed = composerEl.value.trim();
         const activeItems = composerState.attachments.filter((item) => item.source !== 'default');
         if (activeItems.some(item => item.path.startsWith('__pending__/'))) {
             showToast('info', t('pasteImagePending'));
             return;
         }
-        const attachments = activeItems.map(({path,name,startLine,endLine,startColumn,endColumn,selectedText}) =>
+        if (/^\/[a-z0-9_-]+(?::[a-z0-9_-]+)*(?=\s|$)/i.test(typed) && activeItems.some(isProjectPath)) {
+            showToast('warn', t('commandNoPaths'));
+            return;
+        }
+        const text = withProjectPaths(typed, activeItems);
+        const attachments = activeItems.filter(item => !isProjectPath(item)).map(({path,name,startLine,endLine,startColumn,endColumn,selectedText}) =>
             ({path,name,startLine,endLine,startColumn,endColumn,selectedText}));
         if (!text && attachments.length === 0) return;
-        if (areaControls && !text.startsWith('@llsccai-continue ') && /(?:^|\s)@llsccai-task(?=\s|$)/i.test(text)) {
+        if (areaControls && !typed.startsWith('@llsccai-continue ') && /(?:^|\s)@llsccai-task(?=\s|$)/i.test(typed)) {
             const plan = text.replace(/(^|\s)@llsccai-task(?=\s|$)/gi, ' ').trim();
             if (!plan || Object.values(desktopFlowLabels).some(labels => labels[0] === plan)) {
                 showToast('info', t('flowStart')); composerEl.focus(); return;
@@ -6711,7 +7280,8 @@ window.startChat = function startChat(host, viewRoot, signal) {
             const index = segments.findIndex(p => p.kind === 'usage' && owns(p));
             if (index >= 0) {
                 if (segments[index].usageRevision >= part.usageRevision) continue;
-                segments[index] = { ...segments[index], usage:part.usage, usageRevision:part.usageRevision };
+                segments[index] = { ...segments[index], usage:part.usage, usageRevision:part.usageRevision,
+                    completedAtMs:segments[index].completedAtMs ?? part.completedAtMs, elapsedMs:segments[index].elapsedMs ?? part.elapsedMs };
             } else {
                 const last = segments.findLastIndex(owns);
                 if (last < 0) continue;
@@ -6801,6 +7371,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 }
                 if (pendingSidebarSend?.queueId && pendingSidebarSend.queueId !== message.snapshot?.queueId) pendingSidebarSend = undefined;
                 queuePanel?.update(message.snapshot);
+                if (host.desktop && queuePanel?.state === message.snapshot) updateSkippedTasks(message.snapshot);
                 if (host.desktop && queuePanel?.state === message.snapshot && message.snapshot?.keptSteps?.[0]?.turn === 1 && message.snapshot.items?.[0]) {
                     const id = `cli-reply-${message.snapshot.items[0].displayAnchor}`;
                     const row = renderedMessagesCache.find(m => m.id === id && m.role === 'assistant');
@@ -6890,9 +7461,10 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     // 会由独立 postMessage 更新，这里只跳过消息列表重建，避免滚动闪跳。
                     break;
                 }
+                restoredCount = restoredPrefix(initMessages);
                 renderedMessagesCache = cloneMessagesForCache(initMessages);
                 lastSessionInitSignature = initSignature;
-                var incrementalStart = message.replace ? -1 : findIncrementalInitStart(initMessages);
+                var incrementalStart = message.replace || restoredCount ? -1 : findIncrementalInitStart(initMessages);
                 if (incrementalStart >= 0) {
                     // DOM 已是 incoming 的前缀：只追加缺失的尾部消息，避免清空重绘
                     // 导致滚动条先跳顶再回底。
@@ -6915,8 +7487,9 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 // 历史问询不再补弹，回放结束仅复位标志。
                 historyReplayMode = true;
                 try {
+                    showRestoredPage(restoredCount - 1, false);
                     var historyMessages = initMessages;
-                    for (var _mIdx = 0; _mIdx < historyMessages.length; _mIdx++) {
+                    for (var _mIdx = restoredCount; _mIdx < historyMessages.length; _mIdx++) {
                         appendMessage(historyMessages[_mIdx]);
                     }
                 } finally {
@@ -6947,7 +7520,8 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 if (previous && previous.usageRevision >= message.usageRevision) break;
                 var receipt = { kind:'usage', native:true, id:'cli-usage-' + message.modelRequestId,
                     modelRequestId:message.modelRequestId, executionId:message.executionId, usageRevision:message.usageRevision,
-                    origin:context.origin, parentCallId:context.parentCallId, usage:summary };
+                    origin:context.origin, parentCallId:context.parentCallId, usage:summary,
+                    completedAtMs:previous?.completedAtMs, elapsedMs:previous?.elapsedMs };
                 if (bound.taskView) {
                     receipt.id = previous?.id || message.executionId + ':' + receipt.id;
                     receipt.final = list.some(p => p.final && p.kind === 'text' && p.executionId === message.executionId && p.modelRequestId === message.modelRequestId);
@@ -6974,7 +7548,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     if (!target || message.taskView?.format !== 1 || !Array.isArray(message.segments)) break;
                     const merged = mergeTaskSnapshot(target, message);
                     if (merged === target) break;
-                    Object.assign(target, {taskView:merged.taskView, pending:merged.pending, segments:merged.segments});
+                    Object.assign(target, {taskView:merged.taskView, pending:merged.pending, segments:merged.segments, createdAt:merged.createdAt});
                     patchMessage(target.id,target.segments,target.pending,message.historyOnly);
                     break;
                 }
@@ -7012,6 +7586,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
             }
             case 'mcp/lost': {
                 // Calls the user still has to look into. The tool list behind this button names them.
+                if (message.unavailable || (message.add && mcpEl.dataset.lost === '!')) {
+                    mcpEl.dataset.lost = '!';
+                    mcpEl.setAttribute('aria-description', t('toolUnknown'));
+                    break;
+                }
                 const lost = message.add ? Number(mcpEl.dataset.lost || 0) + message.add : message.count;
                 if (lost > 0) { mcpEl.dataset.lost = String(lost); mcpEl.setAttribute('aria-description', t('toolUnknown') + ' ' + lost); }
                 else { delete mcpEl.dataset.lost; mcpEl.removeAttribute('aria-description'); }
@@ -7029,6 +7608,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 break;
             case 'composer/defaultAttachment':
                 setDefaultAttachment(message.attachment || (message.path ? { path: message.path, name: message.name } : undefined));
+                break;
+            // Escape can end a drag of the shell without a last event in this frame.
+            case 'composer/dragEnd': setDropActive(false); break;
+            case 'composer/addPath':
+                addProjectPath(message.path);
                 break;
             case 'composer/addAttachments':
                 addAttachments(message.attachments || [], { source: 'manual' });
@@ -7701,8 +8285,13 @@ window.startChat = function startChat(host, viewRoot, signal) {
     if (modelPickerDialogEl instanceof HTMLDialogElement) {
         modelPickerDialogEl.addEventListener('cancel', (event) => {
             event.preventDefault();
+            if (activeModelPickerDropdown) {
+                closeModelPickerDropdown(true);
+                return;
+            }
             closeModelPicker();
         });
+        modelPickerDialogEl.addEventListener('close', () => closeModelPickerDropdown(false));
     }
     /** 保存思考等级期间禁止重复选择，等待宿主回填，不触发 CLI 重启。 */
     reasoningEffortSelectEl?.addEventListener('change', () => {
@@ -7776,7 +8365,8 @@ window.startChat = function startChat(host, viewRoot, signal) {
     });
     /** Independent-history navigation shares the existing seven-language UI catalogue. */
     const historyLabels = { en: ['Load earlier messages', 'Back to latest'], 'zh-cn': ['加载更早消息', '返回最新消息'], 'zh-tw': ['載入更早訊息', '返回最新訊息'], ja: ['以前のメッセージ', '最新に戻る'], ko: ['이전 메시지', '최신으로 돌아가기'], fr: ['Messages précédents', 'Revenir aux derniers'], de: ['Ältere Nachrichten', 'Zu den neuesten'] };
-    Object.entries(historyLabels).forEach(([language, labels]) => { Object.assign(chatTranslations[language], { historyEarlier: labels[0], historyLatest: labels[1] }); });
+    const newerLabels = { en: 'Newer messages', 'zh-cn': '较新消息', 'zh-tw': '較新訊息', ja: '新しいメッセージ', ko: '이후 메시지', fr: 'Messages suivants', de: 'Neuere Nachrichten' };
+    Object.entries(historyLabels).forEach(([language, labels]) => { Object.assign(chatTranslations[language], { historyEarlier: labels[0], historyLatest: labels[1], historyNewer: newerLabels[language] }); });
     const settingsLabels = { en: 'Settings', 'zh-cn': '扩展设置', 'zh-tw': '擴充設定', ja: '拡張設定', ko: '확장 설정', fr: 'Paramètres', de: 'Einstellungen' };
     Object.entries(settingsLabels).forEach(([language, label]) => { chatTranslations[language].extensionSettings = label; });
     viewRoot.querySelector('[data-role="extension-settings"]')?.addEventListener('click', () => post({ type: 'config/open' }));
@@ -7820,6 +8410,9 @@ window.startChat = function startChat(host, viewRoot, signal) {
     if (host.desktop && (!host.historyMode || areaControls)) {
         mcpEl.hidden = false;
         mcpEl.addEventListener('click', () => post({ type: 'mcp/open' }), { signal });
+        const credentials = viewRoot.querySelector('[data-role="project-credentials"]');
+        credentials.hidden = false;
+        credentials.addEventListener('click', () => post({ type: 'credentials/open' }), { signal });
     }
     if (host.desktop && !host.historyMode) {
         let selection = '';
@@ -7877,12 +8470,20 @@ window.startChat = function startChat(host, viewRoot, signal) {
         activeResendEditor?.controller.abort();
         clearTimeout(taskFlowTodoState.timer);
         queuePanel?.dispose();
+        if (toolGridSyncFrame) {
+            cancelAnimationFrame(toolGridSyncFrame);
+            toolGridSyncFrame = 0;
+        }
+        pendingToolGrids.clear();
+        toolGridResizeObserver?.disconnect();
         clearTimeout(toastTimer);
         clearInterval(taskRestoreCountdownTimer);
         clearInterval(recoveryViewTimer);
         window.llsAccessPicker.close(false);
         remoteOfficeUi?.close();
     }, { once: true });
+    [modelPickerNormalSelectEl, modelPickerTaskFlowSelectEl, modelPickerCompactionSelectEl, modelPickerCacheTtlSelectEl]
+        .forEach(setupModelPickerSelect);
     renderAttachments();
     renderModelOptions();
     renderTaskFlowModelOptions();
@@ -7919,7 +8520,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
         searchReveal = [];
         const needle = query.trim().toLocaleLowerCase();
         const matches = [];
-        if (needle) for (const row of messagesEl.querySelectorAll('[data-id][data-role]')) {
+        // Search the entire restored text, including pages that have no DOM yet.
+        if (needle) for (let i = 0; i < restoredCount; i++) {
+            if (renderedMessagesCache[i].segments[0].text.toLocaleLowerCase().includes(needle)) matches.push({ restored: i });
+        }
+        if (needle) for (const row of messagesEl.querySelectorAll('[data-id][data-role]:not([data-restored-page])')) {
             const target = row.dataset.taskItem ? Array.from(row.querySelectorAll('[data-task-segment]')).find(node =>
                 node.textContent.toLocaleLowerCase().includes(needle)) : null;
             if (target || row.innerText.toLocaleLowerCase().includes(needle)) matches.push({ row, target });
@@ -7927,7 +8532,12 @@ window.startChat = function startChat(host, viewRoot, signal) {
         const count = matches.length;
         if (!count) return { position: 0, count };
         const position = ((index % count) + count) % count;
-        const {row, target} = matches[position];
+        let {row, target, restored} = matches[position];
+        if (restored !== undefined) {
+            const selector = `[data-restored-page][data-index="${restored}"]`;
+            if (!messagesEl.querySelector(selector)) showRestoredPage(restored, false);
+            row = messagesEl.querySelector(selector);
+        }
         for (let panel = target?.parentElement; panel && panel !== row; panel = panel.parentElement) {
             if (panel.reveal && panel.hidden) { panel.reveal(true); searchReveal.push(panel); }
         }

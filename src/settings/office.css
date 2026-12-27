@@ -6,11 +6,16 @@
   padding: 6px 9px; background: var(--surface); color: var(--text); font-size: .94em; line-height: 1.5;
   border: 1px solid var(--rule); border-radius: 7px; box-shadow: 0 4px 14px var(--shadow); z-index: 2;
 }
-.office-account:is(:hover, :focus) .office-email { display: block; }
-.remote-office { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.office-account:is(:hover, :focus-visible) .office-email { display: block; }
+/* The focus comes back here when the panel closes. The address must not keep the last project below it from being clicked. */
+.office-account:not(:hover) .office-email { pointer-events: none; }
+.panel-dialog:has(.remote-office) { width: min(500px, calc(100vw - 32px)); --toggle: #1479ec; overflow: auto; overscroll-behavior: contain; }
+:root[data-theme=dark] .panel-dialog:has(.remote-office) { --toggle: #208aff; }
+.remote-office { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
 .panel-dialog .remote-office { --selected: var(--hover); }
+.remote-office .office-title { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; margin: 0; font-size: 1.05em; font-weight: 550; }
 .office-summary { margin: 0; }
-.office-summary > div { display: grid; grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: 4px 12px; align-items: baseline; padding: 9px 0; }
+.office-summary > div { display: grid; grid-template-columns: fit-content(55%) minmax(0, 1fr); gap: 4px 12px; align-items: baseline; padding: 9px 0; }
 .office-summary > div + div, .office-local { border-top: 1px solid var(--rule); }
 .office-summary dt, .office-path, .remote-office p { color: var(--quiet); }
 .office-summary dd { margin: 0; text-align: end; }
@@ -21,7 +26,51 @@
 .remote-office p { margin: 0; font-size: .94em; line-height: 1.6; }
 .remote-office [role=alert] { color: #b12d28; }
 :root[data-theme=dark] .remote-office [role=alert] { color: #ff9790; }
-.remote-office .provider-form { padding: 0; }
+.remote-office .provider-form { padding: 0; scroll-margin-block: 16px; }
 .remote-office :is(input,select):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .remote-office .settings-actions:empty { display: none; }
 .remote-office .settings-actions button { max-width: 100%; overflow-wrap: anywhere; }
+/* Ownership questions reuse the task rows. The question and its two answers wrap together under the computer they are about. */
+.office-local [role=group] { flex: 1 0 100%; min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; color: var(--quiet); }
+.office-local .office-path { flex: 1 0 100%; min-width: 0; color: var(--quiet); font-size: .93em; }
+.office-holders > div { min-width: 0; padding: 4px 0; }
+.office-holders > div > span:first-child, .office-tasks > div > span:first-child { min-width: 0; }
+.office-holders .settings-actions, .office-row .settings-actions { flex: none; max-width: 100%; color: var(--text); }
+.office-holders .settings-actions button, .office-row .settings-actions button { min-height: 26px; padding-block: 2px; }
+/* A computer and the one thing that can be done about it. The button wraps below a long name. */
+.office-row { display: grid; justify-items: end; gap: 6px; }
+.office-row > span { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; }
+.office-affected { display: grid; gap: 4px; }
+.remote-office .provider-form .office-affected p { margin: 0; }
+.office-affected ul { margin: 0; padding-inline-start: 18px; font-size: .94em; line-height: 1.6; }
+.office-affected small { display: inline-block; max-width: 100%; color: var(--quiet); }
+.remote-office .provider-form .office-accept { display: flex; align-items: flex-start; gap: 8px; line-height: 1.6; }
+.remote-office .provider-form .office-accept input { width: auto; flex: none; margin: 4px 0 0; accent-color: var(--toggle, #1479ec); }
+/* Results that have not reached the phone. The reason explains the state above it, the button follows the reason. */
+.office-results > div { padding: 4px 0; }
+.office-results .settings-actions { margin-inline-start: auto; }
+.office-results .settings-actions button { min-height: 26px; padding-block: 2px; }
+/* The folders of this computer, in the rows of the MCP list. The switch only opens its question, so it stands outside the row. */
+.office-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; padding-top: 12px; border-top: 1px solid var(--rule); }
+.office-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 26px; }
+.office-tools strong { font-weight: 550; }
+.office-tools .office-filter { max-width: 100%; min-height: 26px; padding: 2px 10px; border: 1px solid var(--rule); border-radius: 13px; color: var(--quiet); font-size: .94em; white-space: normal; }
+.office-tools .office-filter[aria-pressed=true] { border-color: var(--toggle); background: var(--active); color: var(--text); }
+.office-tools .search { flex: 1 0 100%; min-width: 0; border: 1px solid var(--rule); color: var(--muted); }
+.office-tools .search input { height: 100%; color: var(--text); }
+.remote-office .office-tools .search input:focus-visible { outline: 0; }
+.office-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--rule); border-radius: 10px; }
+.office-list li { display: flex; align-items: center; }
+.office-list li + li { border-top: 1px solid var(--rule); }
+.office-list:has(.settings-switch) li { padding-inline-end: 14px; }
+.office-list:has(.settings-switch) li:not(:has(.settings-switch)) { padding-inline-end: 50px; }
+.office-list .provider-row { flex: 1; min-width: 0; min-height: 52px; padding: 9px 12px; border-radius: 9px; }
+.office-list .provider-count { max-width: 40%; text-align: end; white-space: normal; }
+.office-item { flex: 1; display: grid; gap: 1px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.office-item small { color: var(--quiet); font-size: .925em; line-height: 1.5; }
+.office-item .office-due { color: var(--text); }
+@container (max-width: 340px) {
+  .office-list .provider-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  .office-list .provider-row > svg { grid-area: 1 / 2 / span 2; }
+  .office-list .provider-count { grid-area: 2 / 1; max-width: none; text-align: start; }
+}

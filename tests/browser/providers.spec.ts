@@ -7,7 +7,7 @@ const projectId = '9ddd09c5-6aad-4c25-9659-44c684fe7464';
 const url = 'https://fixture.invalid/v1';
 const fixture: Provider = { id: 'ae264200-71c9-411d-a186-4ac76741b0e9', name: '本地样例', baseUrl: url,
   protocol: 'anthropic', enabled: true, models: ['local/one', 'local/two'], revision: crypto.randomUUID() };
-type Request = { retry?: boolean; provider?: Provider; apiKey?: string; requestId?: string; revision?: string; providerId?: string;
+type Request = { contextLength?: number; syncExisting?: boolean; retry?: boolean; provider?: Provider; apiKey?: string; requestId?: string; revision?: string; providerId?: string;
   model?: string; action?: CatalogAction; projectId?: string; chatArea?: string; choices?: ModelChoices;
   source?: { protocol: string; baseUrl: string; saved?: {providerId: string; revision: string} } };
 
@@ -16,6 +16,10 @@ async function desktop(page: Page, initial: Provider[] = [], discover?: (args: R
   let retries = 0;
   let editGate: Promise<void> | undefined;
   let rows = initial;
+  let defaultContextLength = 512000, defaultCompactionContextLength = 1000000, contextRevision = rows[0]?.revision ?? crypto.randomUUID();
+  const contextWrites: Request[] = [];
+  const snapshot = () => ({providers:rows,defaultContextLength,defaultCompactionContextLength,revision:contextRevision});
+  const inGroup = (model:string, args:Request) => (model === 'compact-only') === (Reflect.get(args,'group') === 'compaction');
   const calls: string[] = [], errors: string[] = [], selections: Request[] = [];
   let pending: { id: string; reject: (reason: string) => void } | undefined;
   let outcome: 'pending' | 'success' | 'failure' | 'invalid' = 'pending';
@@ -23,18 +27,38 @@ async function desktop(page: Page, initial: Provider[] = [], discover?: (args: R
   /** All rows returned from a write must share a new revision. */
   function publish(next: Provider[]) {
     const revision = crypto.randomUUID();
+    contextRevision = revision;
     rows = next.map(p => ({ ...p, revision }));
     return rows;
   }
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => { if (request.url().includes('fixture.invalid')) errors.push('Renderer contacted provider'); });
-  await page.exposeFunction('providerIPC', async (cmd: string, args: Request) => {
+  await page.exposeFunction('providerIPC', async (cmd: string, args: Request & { path?: string }) => {
+    if (cmd === 'list_files' && args.projectId === projectId && args.path === '') return [];
     calls.push(cmd);
     switch (cmd) {
       case 'credential_vault': if (args.retry) { retries++; if (vault === 'locked') vault = 'ready'; } return vault;
       case 'list_projects': return { vault, setup: { finished: true }, projects: [{ projectId, path: '/workspace/sample', displayName: '隔离项目', state: 'open' }] };
-      case 'load_preferences': return null;
-      case 'list_providers': return rows;
+      case 'load_preferences': case 'save_preferences': case 'check_environment_updates': return null;
+      case 'list_providers': return snapshot();
+      case 'preview_context': return {token:contextRevision, retired:0, rows:rows.flatMap(p => details(p).filter(m => inGroup(m.modelId,args)).map(m => ({
+        provider:p.name, model:m.modelId, length:m.settings.contextLength, maxTokens:m.settings.maxTokens, disabled:!p.enabled || !m.enabled,
+        uses:m.modelId==='compact-only'?[{project:'Sample',area:'parallel',compaction:true}]:[],
+      })))};
+      case 'set_default_context': {
+        contextWrites.push(args);
+        if (editGate) await editGate;
+        if (args.revision !== contextRevision) throw '供应商配置已变化，请重新加载后重试。';
+        if (!args.contextLength || typeof args.syncExisting !== 'boolean') throw new Error('Bad context request');
+        const length=args.contextLength;
+        if (Reflect.get(args,'group') === 'compaction') defaultCompactionContextLength=length;
+        else defaultContextLength=length;
+        if (args.syncExisting && Reflect.get(args,'preview') !== contextRevision) throw Error('stale preview');
+        publish(rows.map(row => previewProvider(row, details(row).map(m => !args.syncExisting || !inGroup(m.modelId,args) ? m : {
+          ...m, settings:{...m.settings,contextLength:length,maxTokens:Math.min(length,m.settings.maxTokens)},
+        }))));
+        return snapshot();
+      }
       case 'load_area': return { ...args, state: 'open', selection: { normal: null, taskFlow: null, compaction: null }, messages: [],
         draft: { text: '原有草稿', attachments: [{ resourceId: '8d70512d-aca7-4540-945b-759c5292c846', name: '设计说明.md' }] },
         queue: { queueId: 'main', version: 1, items: [], paused: null } };
@@ -94,7 +118,7 @@ async function desktop(page: Page, initial: Provider[] = [], discover?: (args: R
   await page.locator('.gear-anchor > button').click();
   await page.locator('[data-menu=settings]').click();
   await page.locator('[data-category=providers]').click();
-  return { retries: () => retries, rows: () => rows, calls, errors, keys, tested, selections, chat, outcome: (next: typeof outcome) => { outcome = next; },
+  return { contextWrites, invalidate: () => publish(rows), retries: () => retries, rows: () => rows, calls, errors, keys, tested, selections, chat, outcome: (next: typeof outcome) => { outcome = next; },
     holdEdit() {
       let release!: () => void;
       editGate = new Promise<void>(resolve => { release = resolve; });
@@ -102,6 +126,75 @@ async function desktop(page: Page, initial: Provider[] = [], discover?: (args: R
     },
     button: (name: string) => page.locator('.providers').getByRole('button', { name, exact: true }) };
 }
+
+test('global context: future only, stale revision, per-model override and all providers', async ({page}, info) => {
+  const old = newModel('local/one',1_000_000), disabled = newModel('custom',140000);
+  disabled.enabled=false; disabled.settings.maxTokens=96000; disabled.settings.temperature=0.4;
+  const {rows,button,contextWrites,errors,holdEdit,invalidate,chat} = await desktop(page,[
+    previewProvider(fixture,[old]),previewProvider({...fixture,id:crypto.randomUUID(),enabled:false,name:'Other'},[disabled]),
+  ]);
+  const card=page.locator('.context-default'), edit=button('修改默认上下文'), dialog=card.locator('dialog');
+  const field=dialog.locator('[name=defaultContextLength]'), save=dialog.locator('[type=submit]');
+  await expect(card).toContainText('512000 tokens'); await edit.hover(); await page.screenshot({path:info.outputPath('context-list.png')});
+  await edit.press('Enter'); await expect(field).toBeFocused(); await expect(dialog.locator('[value=new]')).toBeChecked();
+  for(const bad of ['0','1.5','4294967296','']) {await field.fill(bad);await expect(save).toBeDisabled();await expect(dialog.getByRole('alert')).toBeVisible();}
+  await page.keyboard.press('Escape'); await expect(dialog).toHaveCount(0); await expect(edit).toBeFocused();expect(contextWrites).toEqual([]);
+  await edit.click(); await field.fill('64000'); invalidate(); await save.click(); await expect(dialog.getByRole('alert')).toContainText('已变化');
+  await dialog.getByRole('button',{name:'重新加载'}).click(); await expect(field).toHaveValue('512000');
+  await field.fill('64000'); await save.click();await expect(card).toContainText('已有模型保持不变');
+  expect(rows().flatMap(details).map(m=>m.settings.contextLength)).toEqual([1000000,140000]);
+  await page.locator('.provider-row').first().click();await button('添加模型').click();
+  const model=page.locator('.model-editor'); await expect(model.locator('[name=contextLength]')).toHaveValue('64000');
+  await model.locator('[name=modelId]').fill('extra'); await model.locator('[name=contextLength]').fill('98000');
+  await model.locator('button[type=submit]').click();await expect(model).toHaveCount(0);await button('返回供应商列表').click();
+  await edit.click();await expect(field).toHaveValue('64000');await dialog.locator('[value=all]').check();
+  await expect(dialog).toContainText('3 个'); await expect(dialog).toContainText('1 个模型的最大输出');
+  await expect(save).toBeEnabled();const release=holdEdit();await save.click();await expect(save).toBeDisabled();
+  await page.keyboard.press('Escape');await expect(dialog).toBeVisible();release();await expect(dialog).toHaveCount(0);
+  await expect(card).toContainText('已同步本组全部模型');expect(contextWrites.map(a=>a.syncExisting)).toEqual([false,false,true]);
+  expect(rows().flatMap(details).map(m=>m.settings.contextLength)).toEqual([64000,64000,64000]);
+  expect(rows()[1]).toMatchObject({enabled:false,modelDetails:[{enabled:false,settings:{temperature:0.4,maxTokens:64000}}]});
+  await expect(chat.locator('[data-role=composer]')).toHaveValue('原有草稿'); expect(errors).toEqual([]);
+});
+
+test('global context: compaction sync shows area ownership and preserves ordinary overrides',async({page},info)=>{
+  const compact = newModel('compact-only',700000), normal = newModel('same-provider',180000);
+  compact.enabled = false;
+  const {rows,contextWrites,errors} = await desktop(page,[previewProvider(fixture,[normal,compact])]);
+  const card=page.locator('.context-default'), dialog=card.locator('dialog');
+  await expect(card.locator('.preference-row').first()).toContainText('1000000 tokens');
+  await card.locator('[data-group=compaction] button').press('Enter');
+  await dialog.locator('input[type=number]').fill('2000000');
+  await dialog.locator('[value=all]').check();
+  await dialog.locator('summary').press('Enter');
+  await expect(dialog).toContainText('Sample / 并行任务区'); await expect(dialog).toContainText('已停用 1 个');
+  await expect(dialog).not.toContainText('same-provider');
+  await dialog.screenshot({path:info.outputPath('context-preview.png')});
+  await dialog.locator('[type=submit]').click(); await expect(dialog).toHaveCount(0);
+  await expect(card).toContainText('2000000 tokens'); await expect(card).toContainText('512000 tokens');
+  expect(rows().flatMap(details).map(m=>m.settings.contextLength)).toEqual([180000,2000000]);
+  expect(contextWrites).toMatchObject([{group:'compaction',syncExisting:true,contextLength:2000000}]);
+  expect(errors).toEqual([]);
+});
+
+test('global context: seven locales fit at 320 px, both themes, cancel without saving',async({page},info)=>{
+  const {contextWrites,errors}=await desktop(page,[fixture]);
+  const root=page.locator('.settings-dialog');
+  for(const language of ['zh-cn','zh-tw','en','ja','ko','fr','de']) {
+    await page.setViewportSize({width:1120,height:820});await root.locator('[data-category=general]').click();
+    await root.locator('[data-preference=language]').selectOption(language);
+    await root.locator('.settings-segments').last().locator('button').last().click();
+    await root.locator('[data-category=providers]').click(); await page.setViewportSize({width:320,height:760});
+    await page.emulateMedia({colorScheme:language==='de'?'light':'dark'});
+    const card=root.locator('.context-default'), dialog=card.locator('dialog');
+    await expect(card).toBeVisible();expect(await card.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+    await card.locator('[data-group=normal] button').click();await dialog.locator('[value=all]').check();await dialog.locator('[type=submit]').hover();
+    expect(await dialog.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+    if (language==='de'||language==='zh-cn') await page.screenshot({path:info.outputPath(`context-${language}.png`)});
+    await dialog.locator('[type=button]').click(); await expect(dialog).toHaveCount(0);
+  }
+  expect(contextWrites).toEqual([]);expect(errors).toEqual([]);
+});
 
 test('model list: filter, merge manual IDs, deselect and save only the chosen models', async ({ page }, info) => {
   const long = 'vision/' + 'long-model-'.repeat(12);
@@ -248,7 +341,8 @@ test('save, edit and toggle without changing the workspace model; chat receives 
   await chat.locator('[data-role=model-picker-save]').click();
   await expect(chip).toContainText('local/one');
   const providerId = rows()[0]!.id;
-  expect(selections).toEqual([{ projectId, chatArea: 'main', revision: rows()[0]!.revision, choices: {
+  expect(selections).toEqual([{ projectId, chatArea: 'main', revision: rows()[0]!.revision,
+    prior:{normal:null,taskFlow:null,compaction:null}, preview:undefined, choices: {
     normal: { providerId, modelId: 'local/one' }, taskFlow: { providerId, modelId: 'local/two' }, compaction: null } }]);
   await expect(chat.locator('[data-role=composer]')).toHaveValue('原有草稿');
   await expect(chat.locator('[data-role=attachments]')).toContainText('设计说明.md');
@@ -372,7 +466,7 @@ test('per-model settings: natural order, cache precedence, edit, disable, merge 
   await item('chat-10').getByRole('switch').click(); await expect(item('chat-10').getByRole('switch')).not.toBeChecked();
   await edit.hover(); await page.screenshot({path:info.outputPath('models.png'), animations:'disabled'});
   await edit.click(); await expect(field('modelId')).toBeDisabled(); await expect(field('displayName')).toBeFocused();
-  await expect(field('contextLength')).toHaveValue('1000000'); await expect(field('maxTokens')).toHaveValue('0');
+  await expect(field('contextLength')).toHaveValue('512000'); await expect(field('maxTokens')).toHaveValue('0');
   await expect(field('samplingMode')).toHaveText('仅温度'); await expect(field('enabled')).toBeChecked();
   await expect(modal).not.toContainText(/显示在顶部|视觉|工具调用/);
   await page.screenshot({path:info.outputPath('editor.png'), animations:'disabled'});
@@ -490,5 +584,26 @@ test('connection test model is temporary and handles long choices at 320px', asy
   await page.keyboard.press('Escape'); await expect(row).toBeFocused(); await row.click();
   await expect(testModel).toHaveText('local/two'); expect(rows()[0]?.defaultModel).toBe('local/two');
   expect(calls.filter(c => ['select_default','select_models','test_provider'].includes(c))).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('Anthropic models cannot send sampling settings and keep the saved values', async ({ page }, info) => {
+  const settings = { displayName: '', contextLength: 200000, maxTokens: 0, temperature: 0.4, topP: 0.9, samplingMode: 'both' as const,
+    cacheMode: 'auto' as const, explicitCache: false, reasoningMode: 'passthrough' as const };
+  const provider: Provider = { ...fixture, protocol: 'anthropic', hasKey: true, models: ['claude'], defaultModel: 'claude',
+    modelDetails: [{ modelId: 'claude', enabled: true, settings }] };
+  const { button, rows, errors } = await desktop(page, [provider]);
+  await page.locator('.provider-row').click();
+  await page.locator('[data-model-id=claude]').getByText('编辑', { exact: true }).click();
+  const modal = page.locator('.model-editor'), field = (name: string) => modal.locator(`[name=${name}]`);
+  for (const name of ['temperature', 'topP', 'samplingMode']) await expect(field(name)).toBeDisabled();
+  await expect(field('samplingMode')).toHaveText('不传采样参数');
+  await expect(modal).toContainText('Anthropic 协议不发送温度和 Top P。');
+  await field('samplingMode').scrollIntoViewIfNeeded(); await page.screenshot({ path: info.outputPath('sampling.png') });
+  await page.setViewportSize({ width: 320, height: 740 }); await page.emulateMedia({ colorScheme: 'light' });
+  expect(await modal.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  await field('samplingMode').scrollIntoViewIfNeeded(); await page.screenshot({ path: info.outputPath('sampling-narrow.png') });
+  await field('displayName').fill('Claude'); await button('保存').click(); await expect(modal).toHaveCount(0);
+  expect(rows()[0]!.modelDetails?.[0]?.settings).toEqual({ ...settings, displayName: 'Claude' });
   expect(errors).toEqual([]);
 });

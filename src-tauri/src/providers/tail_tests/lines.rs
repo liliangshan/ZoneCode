@@ -296,7 +296,9 @@ async fn observe_wire(peer: &Peer, case: &Sample, mode: Mode, compact: bool, m: 
                         assert!(a.text == TEXT && a.calls.is_empty());
                         complete.fetch_add(1, SeqCst);
                     }
-                    RequestSignal::Response("m1") | RequestSignal::SummaryStatus(200) => (),
+                    RequestSignal::Prepared(_)
+                    | RequestSignal::Response("m1")
+                    | RequestSignal::SummaryStatus(200) => (),
                     _ => panic!("unexpected signal"),
                 }
                 Ok(())
@@ -442,6 +444,7 @@ async fn tool_round(peer: &Peer, valid: bool) -> bool {
             || panic!(),
             |signal| {
                 match signal {
+                    RequestSignal::Prepared(_) => (),
                     RequestSignal::Sending => sent += 1,
                     RequestSignal::Completed(answer) => {
                         complete += 1;

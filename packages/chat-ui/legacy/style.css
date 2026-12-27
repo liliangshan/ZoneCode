@@ -677,8 +677,8 @@ select:focus-visible {
     white-space: nowrap;
 }
 
-/* Claude 原生 TodoWrite footer 面板：独立于 CC 任务流 Todo 面板，可同时显示 */
-.claudeTodoPanel_07S1Yg {
+/* The queue and native todos share checklist geometry, not data or controls. */
+.claudeTodoPanel_07S1Yg, .task-queue {
     display: flex;
     flex-direction: column;
     max-height: 40cqh;
@@ -711,7 +711,7 @@ select:focus-visible {
     background: var(--lls-bg-hover);
 }
 
-.claudeTodoChevron_07S1Yg {
+.claudeTodoChevron_07S1Yg, .task-queue__chevron {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -722,11 +722,12 @@ select:focus-visible {
     transition: transform var(--lls-transition-fast);
 }
 
-.claudeTodoPanel_07S1Yg[data-collapsed='true'] .claudeTodoChevron_07S1Yg {
+.claudeTodoPanel_07S1Yg[data-collapsed='true'] .claudeTodoChevron_07S1Yg,
+.task-queue[data-collapsed='true'] .task-queue__chevron {
     transform: rotate(0deg);
 }
 
-.claudeTodoTitle_07S1Yg {
+.claudeTodoTitle_07S1Yg, .task-queue__heading {
     font-size: var(--lls-font-sm);
     font-weight: 600;
 }
@@ -741,7 +742,7 @@ select:focus-visible {
     line-height: 1;
 }
 
-.claudeTodoList_07S1Yg {
+.claudeTodoList_07S1Yg, .task-queue ol {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -751,7 +752,7 @@ select:focus-visible {
     padding: 0 10px 8px 32px;
 }
 
-.claudeTodoItem_07S1Yg {
+.claudeTodoItem_07S1Yg, .task-queue li {
     display: flex;
     align-items: flex-start;
     gap: 8px;
@@ -761,7 +762,7 @@ select:focus-visible {
     line-height: 1.45;
 }
 
-.claudeTodoStatusDot_07S1Yg {
+.claudeTodoStatusDot_07S1Yg, .task-queue__dot {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
@@ -777,7 +778,8 @@ select:focus-visible {
     line-height: 1;
 }
 
-.claudeTodoItem_07S1Yg--in_progress .claudeTodoStatusDot_07S1Yg {
+.claudeTodoItem_07S1Yg--in_progress .claudeTodoStatusDot_07S1Yg,
+.task-queue__status:is([data-kind=running],[data-kind=dispatching]) .task-queue__dot {
     border: 1.5px solid transparent;
     border-top-color: var(--vscode-progressBar-background, var(--lls-accent));
     border-right-color: var(--vscode-progressBar-background, var(--lls-accent));
@@ -786,7 +788,8 @@ select:focus-visible {
     animation: taskFlowTodoSpinner_07S1Yg 0.9s linear infinite;
 }
 
-.claudeTodoItem_07S1Yg--completed .claudeTodoStatusDot_07S1Yg {
+.claudeTodoItem_07S1Yg--completed .claudeTodoStatusDot_07S1Yg,
+.task-queue__status[data-kind=succeeded] .task-queue__dot {
     border-color: var(--vscode-testing-iconPassed, #73c991);
     background: var(--vscode-testing-iconPassed, #73c991);
     color: var(--vscode-editor-background, #1e1e1e);
@@ -804,7 +807,8 @@ select:focus-visible {
     white-space: nowrap;
 }
 
-.claudeTodoItem_07S1Yg--completed .claudeTodoItemTitle_07S1Yg {
+.claudeTodoItem_07S1Yg--completed .claudeTodoItemTitle_07S1Yg,
+.task-queue li[data-state=succeeded] .task-queue__text {
     color: var(--lls-fg-muted);
     text-decoration: line-through;
 }
@@ -1587,6 +1591,7 @@ select:focus-visible {
     font-family: var(--lls-mono);
     font-size: var(--lls-font-sm);
     color: var(--lls-fg);
+    align-self: start;
     min-width: 0;
     max-width: 100%;
     overflow-x: auto;
@@ -1594,12 +1599,29 @@ select:focus-visible {
     white-space: pre;
 }
 
+.toolBodyRowContent_ZUQaOA:has(> pre) {
+    overflow: visible;
+}
+
 .toolBodyRowContent_ZUQaOA pre {
-    width: max-content;
-    min-width: 100%;
-    max-width: none;
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
     margin: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
     white-space: pre;
+}
+
+.toolBodyRowContent_ZUQaOA[data-scroll-x="true"],
+.toolBodyRowContent_ZUQaOA > pre[data-scroll-x="true"] {
+    overflow-x: scroll;
+}
+
+.toolBodyRowContent_ZUQaOA::-webkit-scrollbar,
+.toolBodyRowContent_ZUQaOA > pre::-webkit-scrollbar {
+    height: 8px;
 }
 
 /* 工具文件字段链接：点击可在编辑区打开对应文件 */
@@ -1942,6 +1964,8 @@ select:focus-visible {
     align-items: center;
     justify-content: center;
     z-index: 5;
+    /* A hint only. It must not become the drop target above the queue editors. */
+    pointer-events: none;
 }
 
 .drop-overlay[data-active='true'] {
@@ -2111,6 +2135,34 @@ select:focus-visible {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.attachment-pill--path .attachment-pill__label {
+    display: flex;
+    min-width: 0;
+}
+
+.attachment-pill--path .attachment-pill__label > span {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: pre;
+}
+
+.attachment-pill--path .attachment-pill__label > span:first-child {
+    flex-shrink: 1000;
+}
+
+.attachment-pill--repeat {
+    animation: attachment-repeat 900ms ease-out;
+}
+
+@keyframes attachment-repeat {
+    0%, 60% {
+        border-color: var(--lls-accent);
+        background: color-mix(in srgb, var(--lls-accent) 20%, transparent);
+    }
 }
 
 .attachment-pill__remove {
@@ -3807,34 +3859,31 @@ code.inlineCode_-a7MRw:hover .inlineCopyIcon_-a7MRw {
 /* Match the nearby context and task status panels, leaving the composer ring unobstructed. */
 .task-queue[hidden], .task-queue ol[hidden] { display: none; }
 .task-queue {
-    display: flex;
     flex: 0 1 auto;
-    flex-direction: column;
     min-width: 0;
-    min-height: 0;
     max-height: min(30cqh, 240px);
-    margin-bottom: var(--lls-space-2);
-    overflow: hidden;
-    border: 1px solid var(--lls-border);
-    border-radius: var(--lls-radius-md);
-    background: var(--lls-bg-elevated);
     color: var(--lls-fg);
     font-size: var(--lls-font-sm);
 }
-.task-queue__bar, .task-queue li {
+.task-queue__bar {
     display: flex;
+    flex: none;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--lls-space-2);
-    padding: 5px var(--lls-space-3);
+    gap: 2px 8px;
+    padding-inline-end: 10px;
 }
-.task-queue__progress {
-    flex: none; width: 100%; height: 3px; appearance: none; border: 0;
-    background: var(--lls-bg-hover); color: var(--lls-info); accent-color: var(--lls-info);
+/* Keep sequence, progress and ordinary status accessible without repeating
+   them as badges or a second visual progress indicator. */
+.task-queue__progress, .task-queue__sequence,
+.task-queue__status:is([data-kind=waiting],[data-kind=running],[data-kind=dispatching],[data-kind=succeeded]) .task-queue__badge {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
-.task-queue__progress::-webkit-progress-bar { background: var(--lls-bg-hover); }
-.task-queue__progress::-webkit-progress-value { background: var(--lls-info); }
-.task-queue__progress::-moz-progress-bar { background: var(--lls-info); }
 .task-queue__summary, .task-queue__current, .task-queue__files {
     min-width: 0; color: var(--lls-fg-muted); font-size: var(--lls-font-xs); overflow-wrap: anywhere;
 }
@@ -3860,6 +3909,7 @@ code.inlineCode_-a7MRw:hover .inlineCopyIcon_-a7MRw {
 .task-history__title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .task-history__meta, .task-history__page, .task-history__feedback { font-size: var(--lls-font-sm); color: var(--lls-fg-muted); }
 .task-history__meta { grid-column: 1 / -1; font-variant-numeric: tabular-nums; }
+.task-history__delivery { grid-column: 1 / -1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; color: var(--lls-fg-muted); font-size: var(--lls-font-sm); }
 .task-history .task-restore__footer { align-items: center; flex-wrap: wrap; }
 .task-history__detail { padding: 4px 8px 10px; }
 .task-history__notice { color: var(--lls-fg-muted); padding-block: 6px; }
@@ -3871,42 +3921,28 @@ code.inlineCode_-a7MRw:hover .inlineCopyIcon_-a7MRw {
 .task-history__feedback:not(:empty) { display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
 .task-queue__detail:has(.task-history__section) { white-space: normal; }
 .task-queue__detail[hidden], .task-queue__result[hidden] { display: none; }
-.task-queue[data-batch] li[data-state=succeeded] .task-queue__badge { color: var(--lls-success, var(--lls-fg)); }
-.task-queue[data-batch] li[data-state=skipped] .task-queue__badge { white-space: normal; overflow-wrap: anywhere; }
-.task-queue[data-batch] .task-queue__status { max-width: 100%; flex-wrap: wrap; }
-.task-queue[data-batch] .task-queue__toggle { min-width: 0; flex: 1; }
-.task-queue[data-batch] .task-queue__title, .task-queue[data-batch] .task-queue__count { flex: none; }
-.task-queue[data-batch] .task-queue__text { flex-basis: 85px; }
-.task-queue__bar { flex: 0 0 auto; justify-content: space-between; }
-.task-queue__reason { flex: 0 0 auto; padding: 0 var(--lls-space-3) 5px; color: var(--lls-fg-muted); overflow-wrap: anywhere; }
-.task-queue ol {
-    min-height: 0;
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    overflow: auto;
-    overscroll-behavior: contain;
-}
-.task-queue li { min-height: 35px; border-top: 1px solid var(--lls-border); }
+.task-queue__heading { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
+.task-queue__count { font-variant-numeric: tabular-nums; }
+.task-queue__reason { flex: none; padding: 0 10px 5px 32px; color: var(--lls-fg-muted); overflow-wrap: anywhere; }
+.task-queue ol { list-style: none; margin: 0; }
+.task-queue ol:empty { padding: 0; }
+.task-queue li { flex: none; min-width: 0; flex-wrap: wrap; row-gap: 4px; }
 .task-queue__status, .task-queue__actions {
     display: inline-flex;
-    align-items: center;
     gap: var(--lls-space-1);
     min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
 }
-.task-queue__status { flex: 0 0 auto; gap: var(--lls-space-2); }
-.task-queue__actions { flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; }
-.task-queue__title { font-weight: 600; }
-.task-queue__count, .task-queue__paused, .task-queue__badge {
-    padding: 2px 7px;
-    border-radius: var(--lls-radius-pill);
-    background: var(--lls-bg-hover);
-    color: var(--lls-fg-muted);
-    font-size: var(--lls-font-xs);
-    line-height: 1.3;
-    white-space: nowrap;
+.task-queue__status { flex: none; gap: 8px; color: var(--lls-fg-muted); }
+.task-queue__actions { align-items: center; justify-content: flex-end; margin-inline-start: auto; }
+.task-queue__badge, .task-queue__paused { font-size: var(--lls-font-xs); line-height: 1.65; overflow-wrap: anywhere; }
+.task-queue__status:not([data-kind=waiting],[data-kind=running],[data-kind=dispatching],[data-kind=succeeded]) .task-queue__dot {
+    color: inherit; border-color: currentColor;
 }
-.task-queue__sequence { color: var(--lls-fg-muted); font: var(--lls-font-xs) var(--lls-mono); }
+.task-queue__status:is([data-kind=unknown],[data-kind=question],[data-kind=permission],[data-kind=editing]),
+.task-queue__paused { color: var(--lls-warning); }
+.task-queue__status[data-kind=failed] { color: var(--lls-error); }
 .task-queue__time, .task-queue__elapsed {
     font-size: var(--lls-font-xs);
     font-variant-numeric: tabular-nums;
@@ -3915,25 +3951,21 @@ code.inlineCode_-a7MRw:hover .inlineCopyIcon_-a7MRw {
 }
 .task-queue__time { font-family: var(--lls-mono); }
 .task-queue__elapsed { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.task-queue__status:has(.task-queue__time) { max-width: 100%; flex-wrap: wrap; }
-.task-queue__badge::before {
-    display: inline-block;
-    width: 5px;
-    height: 5px;
-    margin-inline-end: 5px;
-    border-radius: 50%;
-    background: currentColor;
-    vertical-align: 0.12em;
-    content: '';
-}
-.task-queue li:is([data-state='running'], [data-state='dispatching']) {
-    background: color-mix(in srgb, var(--lls-info) 8%, var(--lls-bg-elevated));
-    box-shadow: inset 2px 0 var(--lls-info);
-}
-.task-queue li:is([data-state='running'], [data-state='dispatching']) .task-queue__badge { color: var(--lls-info); }
-.task-queue li:is([data-state='unknown'], [data-state='editing']) .task-queue__badge, .task-queue__paused { color: var(--lls-warning); }
-.task-queue li[data-state='failed'] .task-queue__badge { color: var(--lls-error); }
 .task-queue__text { min-width: 0; flex: 1 1 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-queue[data-batch] .task-queue__text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.task-queue li > .task-queue__actions > button { padding-block: 0; line-height: 1.45; }
+/* Secondary controls stay reachable by keyboard and remain visible on touch. */
+@media (hover: hover) and (pointer: fine) {
+    .task-queue li:not(:hover,:focus-within,[data-state=editing],[data-state=failed],:has([aria-expanded=true])) > .task-queue__actions {
+        opacity: 0;
+    }
+}
 .task-queue button {
     min-height: 24px;
     max-width: 100%;
@@ -3948,9 +3980,14 @@ code.inlineCode_-a7MRw:hover .inlineCopyIcon_-a7MRw {
 }
 .task-queue button:hover { background: var(--lls-bg-hover); color: var(--lls-fg); }
 .task-queue button:focus-visible, .task-queue textarea:focus-visible { outline: 1px solid var(--lls-border-strong); outline-offset: -1px; }
-.task-queue button.task-queue__toggle { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--lls-space-1) 6px; color: var(--lls-fg); }
-.task-queue__chevron { color: var(--lls-fg-muted); font-size: var(--lls-font-xl); line-height: 1; transition: transform var(--lls-transition-fast); }
-.task-queue__toggle[aria-expanded='true'] .task-queue__chevron { transform: rotate(90deg); }
+.task-queue button.task-queue__toggle {
+    display: inline-flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center;
+    gap: 2px var(--lls-space-2); padding: 8px 10px; border: 0; text-align: start;
+    color: var(--lls-fg); font: inherit; font-size: var(--vscode-font-size, var(--lls-font-md));
+}
+.task-queue__chevron { flex: none; }
+.task-queue__bar > .task-queue__actions:empty { display: none; }
+.task-queue__bar > .task-queue__actions { padding-block: 2px; }
 .task-queue button.task-queue__stop {
     display: inline-flex;
     align-items: center;
@@ -3963,14 +4000,9 @@ code.inlineCode_-a7MRw:hover .inlineCopyIcon_-a7MRw {
 .task-queue__stop-icon { width: 8px; height: 8px; border-radius: 1px; background: currentColor; }
 @media (forced-colors: active) {
     /* The glyphs are backgrounds; opt out only on the marks, using system colors. */
-    .task-queue__stop-icon, .task-queue__badge::before {
-        forced-color-adjust: none;
-        background: CanvasText;
-    }
-    .task-queue__progress { forced-color-adjust: none; background: Canvas; }
-    .task-queue__progress::-webkit-progress-bar { background: Canvas; }
-    .task-queue__progress::-webkit-progress-value { background: Highlight; }
-    .task-queue__progress::-moz-progress-bar { background: Highlight; }
+    .task-queue__stop-icon { forced-color-adjust: none; background: CanvasText; }
+    .task-queue .task-queue__dot { border-color: CanvasText; color: CanvasText; }
+    .task-queue__status:is([data-kind=running],[data-kind=dispatching]) .task-queue__dot { border-style: dashed; }
 }
 .task-queue textarea {
     flex: 1 1 100%;

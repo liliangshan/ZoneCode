@@ -60,6 +60,8 @@ function auditMac(output, unpack) {
   assert.equal(info.CFBundleExecutable, 'zonecode');
   assert.equal(info.CFBundleShortVersionString, version);
   assert.equal(info.CFBundleVersion, version);
+  // Without these, macOS shows its own menus and dialogs in English.
+  assert.deepEqual(info.CFBundleLocalizations, ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'fr', 'de']);
   assert.equal(info.LSMinimumSystemVersion, config.bundle.macOS.minimumSystemVersion);
   assert.equal(run('/usr/bin/lipo', ['-archs', join(macApp, 'Contents/MacOS/zonecode')]).out,
     process.arch === 'arm64' ? 'arm64' : 'x86_64');

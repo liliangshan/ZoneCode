@@ -1,5 +1,40 @@
 # 供应商模型列表、编辑与显式缓存
 
+## V01 状态更新 · 2026-12-27
+
+0.1.86 的 Responses 和 0.1.87 的 OpenAI Chat Completions 均在普通聊天与工具回传中发送 `x-session-id` 和 `x-zcode-app-version`，无需开启显式缓存。Chat 不增加正文 `user` 或 `metadata`。完全关闭提示缓存且不启用显式缓存时，两项请求头也不发送。详见[会话路由离线验收](responses-cache-comparison.md)。
+
+**0.1.87 用户实测确认可用。** 见 [V01 对照结果](responses-cache-comparison.md)。扩展未发显式缓存键时，历史上游回包仍有缓存读取。0.1.75、0.1.84 的本地工具回传均保留了前轮输入。下方 0.1.83 记录仅证明当时的会话字段与前缀行为，未做线上单变量归因。
+
+## Responses 普通聊天的会话标识 · 0.1.83（2026-12-27）
+
+**比对。** 用户指定的两组本机请求中，近期相同路由别名的普通 Responses 请求都使用短 `instructions` 和首条 `developer`，均有未启用显式缓存的样本。扩展转换器把包含会话 ID 的 `metadata.user_id` 同时放在 `user`；部分入口还有 `metadata.session_id`。旧桌面端缺少这些字段。请求副本不能证明别名背后的实际模型，也不能证明网关使用哪个字段分配缓存。未复制、上传或重放实际请求。
+
+**改动。** [原生转换](../../src-tauri/src/providers/cli.rs)使用已绑定的 CLI 会话生成 `metadata.session_id`，`user` 与 `metadata.user_id` 是只含该 ID 的相同 JSON 字符串。普通 Responses 主请求与本轮工具回传共用标识，不使用执行 ID、设备 ID、账号或传入的任意元数据。不改 `store: false`、采样、输出上限、工具定义或计量。关闭缓存且未启用显式缓存、缺少有效会话、内部请求和其他协议不增加这些字段；显式缓存仍单独控制 `prompt_cache_key` 与 `prompt_cache_options`。
+
+**离线验收。** macOS arm64，Rust 1.99.1、Node 25.8.1，独立副本、临时配置及本机回环。新增断言在旧逻辑得到 `user = Null`，修复后通过。
+
+- `cargo test --offline --locked --lib -- --test-threads=1 providers::tests::model_tests z49_ z66_ streaming::request_trace providers::tests::isolated_provider_matrix`：29/29。[别名与会话隔离](../../src-tauri/src/providers/response_layout_tests.rs)覆盖主区、并行区、自动、透传、关闭、显式优先和无效会话；[实际 HTTP 请求](../../src-tauri/src/runtime/tests/streaming/relay_write/ownership/slots.rs)先核对会话归属再对比不同测试目录的内容。
+- `cargo test --offline --locked --lib -- --ignored --test-threads=1 installed_responses_cache installed_write_markdown installed_stream_and_interrupt installed_relay_failures`：4/4。真实 CLI 2.1.352 在[自动模式工具往返](../../src-tauri/src/runtime/tests/streaming/relay_write.rs)保持原有全部输入前缀、工具定义和会话字段，没有强开显式缓存；[显式模式两轮](../../src-tauri/src/runtime/tests/streaming.rs)的会话字段与缓存键一致。模拟的缓存用量只验证计量，不代表线上命中。
+- `cargo test --offline --locked --lib -- --test-threads=1 providers::cli:: runtime::relay::` 对应 14/14；追加 `providers::tests::tail_tests:: providers::tests::missing_cache_write_with_reported_read_counts_as_zero storage::files::tests::copies::` 40/40。补测初次从工作区父目录启动误选 Rust 1.94，回到项目目录使用固定版本后通过。
+- `npm test` 55/55，`npm run typecheck`、`npm run typecheck:chat`、`npm run version:check`、本批 Rust 文件格式和 `git diff --check` 通过。`playwright test tests/browser/{releases,providers}.spec.ts --workers=2`：Chromium、WebKit 合计 36/36。参照原模型编辑器和「关于」说明，深色下展开缓存选项，原有模式不变；320 px 德语大字号浅色下键盘展开说明，新增段落正常换行。
+
+**待真实网关复测。** 保持同一供应商、模型、会话和工具集，使用自动模式、关闭显式缓存，连续发起足够长的普通对话和工具回传。从第二次起比较上游报告的缓存读取量及请求前缀；若仍为零，应确认网关路由、模型支持及可缓存长度。未测试外部服务，未打包或替换应用。
+
+## 全局默认上下文长度 · 0.1.77（2026-12-27）
+
+入口：引导第 3 步「配置模型」或「设置 → 模型供应商」顶部的「全局默认上下文长度」。初始值 **512000 tokens**，最大输出为 0 时自动压缩阈值为 393600。即使还没有供应商，也能先设置默认值。
+
+- **仅用于以后新增的模型**（默认选中）：新增供应商、编辑供应商时增加的模型、详情页拉取的新 ID、手动新增模型都使用该值。导入文件显式指定的长度优先，缺失或 0 才补默认值。旧版省略整块设置的存量模型仍按 1000000 读取，不会随升级或刷新列表改变。
+- **同时同步全部已有模型**：显示数量，覆盖所有供应商的在册模型，包括已停用项及自定义长度，不恢复已删除项。最大输出超过新窗口时提前显示影响数量和调低后的上限。默认值与模型一次保存，版本不匹配先重读，不会部分同步。即使默认值未改也能执行一次全量同步，之后仍允许逐个模型覆盖。
+- 设置按本机全局模型目录保存，不改每个项目的模型选择。已派发的请求保持原窗口；两区的普通、任务流和压缩请求下次绑定时读取新参数。不会提高服务商实际支持的窗口。
+
+**验收**：独立 macOS arm64 副本，原生定向 91/91（库 88、应用 3），覆盖升级、重启、存量与增量、跨供应商停用项、重叠保存、注入写入失败回滚、导入及请求绑定。前端单元 54/54、聊天类型检查、版本及变更文件格式检查通过。Chromium / WebKit 模拟桌面 IPC，`onboarding`、`providers`、`settings`、`releases`、`credentials` 共 154/154 通过。实看 1040 px 引导及 1150 px 设置，对照供应商列表与单模型编辑器，卡片间距、按钮、数值输入和焦点样式一致。320 px 七语大字下长文案及按钮可换行，无横向溢出；实测悬停、键盘打开、Esc 取消、非法数字、重载、保存中防重复及两种同步范围。未用真实账号或安装包验证。
+
+**整合检查**：应用与本次测试的严格 TypeScript 定向检查 103 个文件无错误。全仓 `npm run typecheck` 报并行测试 `tests/browser/task-history.spec.ts:16,17,25` 的 `TS2345`；`cargo fmt --check` 仍报 `runtime/tests/fifo.rs`、`storage/files/tests/copies.rs`，严格 Clippy 仍报 `remote/protocol.rs`、`runtime/stream/controls.rs` 三处 `large_enum_variant`，未修改这些并行代码。以下保留旧版实测值。
+
+---
+
 2026-12-16 · ZoneCode 0.1.0 · macOS arm64 本地测试构建
 
 ## 页面与操作

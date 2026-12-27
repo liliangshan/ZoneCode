@@ -144,6 +144,8 @@ async function failureView(browser, name, url, receipt) {
       async invoke(command, args) {
         if (command === 'list_projects') return [{ projectId, displayName:'Field Notes', path:'/demo/website', state:'open' }];
         if (command === 'runtime_states' || command === 'list_providers') return [];
+        if (command === 'list_files' && args.projectId === projectId && args.path === '') return [{name:'index.html',directory:false}];
+        if (command === 'read_file' && args.projectId === projectId && args.path === 'index.html') return '<main>Field Notes</main>';
         if (command === 'load_preferences') return null;
         if (command === 'load_area' && args.projectId === projectId && args.chatArea === 'main') return { ...args, state:'open',
           messages: messages.map((text, i) => ({ id:`demo-${i}`, role:i%2 ? 'assistant' : 'user', createdAt: 1797292800000+i,
@@ -160,10 +162,11 @@ async function failureView(browser, name, url, receipt) {
     await page.goto(url); await page.locator('[data-area=main]').click();
     const transcript = page.frameLocator('iframe').locator('[data-role=messages]');
     for (const line of receipt.messages) await expect(transcript).toContainText(line);
-    const toggle = page.getByRole('button', { name:'浏览器预览', exact:true }); await toggle.hover(); await toggle.click();
-    const panel = page.locator('.page-preview'); await panel.getByRole('button',{name:'打开网页'}).click();
+    const entry = page.getByRole('treeitem', { name:'index.html', exact:true }); await entry.hover(); await entry.click();
+    const panel = page.locator('.source-view');
     const alert = panel.getByRole('alert'); await expect(alert).toHaveCount(1);
-    await expect(alert).toContainText('文件已修改，预览未启动，页面未验证。');
+    await expect(alert).toContainText('无法预览此网页，已显示源码。');
+    await expect(panel.locator('.source-text')).toContainText('<main>Field Notes</main>');
     await expect(panel.locator('.preview-slot,.preview-output,img')).toHaveCount(0);
     const text = await alert.innerText();
     await page.screenshot({ path:join(dir,`${name}-unavailable.png`) });
@@ -172,7 +175,7 @@ async function failureView(browser, name, url, receipt) {
   await page.getByRole('button', { name: '项目工具', exact: true }).click(); await expect(alert).toBeVisible();
     assert.ok(await panel.evaluate(el => el.scrollWidth - el.clientWidth <= 1));
     await page.screenshot({path:join(dir,`${name}-narrow.png`)});
-    await page.getByRole('button',{name:'关闭项目工具'}).click(); await expect(transcript).toContainText(receipt.messages[3]);
+    await page.getByRole('button',{name:'收起右栏'}).click(); await expect(transcript).toContainText(receipt.messages[3]);
     assert.deepEqual(await page.evaluate(() => window.demoCalls), ['preview_action']);
     assert.deepEqual(errors, []);
     return { text, attempts: 1, replayedEdits: 0, verified: false };

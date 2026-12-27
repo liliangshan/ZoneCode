@@ -3,15 +3,11 @@ package control
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"strings"
 	"testing"
 	"time"
 
@@ -55,42 +51,11 @@ func TestZoneCodeReconnect(t *testing.T) {
 	if err != nil || endpoint.Hostname() != "127.0.0.1" {
 		t.Fatal("expected IPv4 loopback controller")
 	}
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	if err = listener.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), os.Getenv("ZONECODE_OFFICE_TEST_BINARY"), "--exact", "--ignored", "runtime::tests::fifo::reconnect::desktop_without_phone")
-	cmd.Env = append(os.Environ(), "ZONECODE_OFFICE_TEST_PORT="+endpoint.Port(), fmt.Sprintf("ZONECODE_FRAME_PORT=%d", listener.Addr().(*net.TCPAddr).Port))
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-		if t.Failed() {
-			t.Logf("native client: %s", output.String())
-		}
-	}()
-	pipe, err := listener.AcceptTCP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pipe.Close()
-	if err = pipe.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	pipe, native := zcStartNative(t, endpoint, "runtime::tests::fifo::reconnect::desktop_without_phone")
 	scanner := bufio.NewScanner(pipe)
 	var conn *websocket.Conn
 	var epoch string
-	var opens, closes, statuses int
+	var opens, replaced, closes, attaches, statuses int
 	var running []bool
 	for scanner.Scan() {
 		var frame Frame
@@ -99,28 +64,39 @@ func TestZoneCodeReconnect(t *testing.T) {
 		}
 		var reply []byte
 		switch frame.Type {
-		case "open":
-			if conn != nil {
-				t.Fatal("overlapping host sockets")
+		case "open", "replace":
+			previous := conn
+			if (previous != nil) != (frame.Type == "replace") {
+				t.Fatal("unexpected host socket")
 			}
-			headers := http.Header{}
-			headers.Set("Authorization", "Bearer extension-token")
-			headers.Set("X-Computer-ID", "a")
-			headers.Set("X-Computer-Credential", "computer-secret")
-			headers.Set("X-Computer-Version", "1")
-			conn, _, err = websocket.DefaultDialer.Dial("ws://"+endpoint.Host+"/workspace/ws", headers)
-			if err != nil {
+			conn = zcHostSocket(t, endpoint.Host, scanner.Bytes())
+			reply = zcFrame(t, conn)
+			epoch = zcMounted(t, reply, epoch)
+			if previous == nil {
+				opens++
+				break
+			}
+			// The client left its old socket open, as after a change of network. The controller ends it by itself.
+			if err = previous.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			opened := conn
-			t.Cleanup(func() { _ = opened.Close() })
-			reply = zcFrame(t, conn)
-			var hello Frame
-			if json.Unmarshal(reply, &hello) != nil || hello.Type != "hello" || hello.Epoch == "" || hello.Epoch == epoch {
-				t.Fatal("expected a new hello epoch")
+			var timeout net.Error
+			if _, _, err = previous.ReadMessage(); err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+				t.Fatal("the replaced connection stayed open")
 			}
-			epoch = hello.Epoch
-			opens++
+			app.mu.Lock()
+			hosts, owners := len(app.hosts), len(app.owners)
+			app.mu.Unlock()
+			if hosts != 1 || owners != 0 {
+				t.Fatal("the replaced connection kept a permission", hosts, owners)
+			}
+			replaced++
+		case "workspace.attach":
+			if conn == nil {
+				t.Fatal("missing host socket")
+			}
+			reply = zcMount(t, conn, scanner.Bytes())
+			attaches++
 		case "close":
 			if conn == nil || conn.Close() != nil {
 				t.Fatal("invalid close")
@@ -133,9 +109,7 @@ func TestZoneCodeReconnect(t *testing.T) {
 			if conn == nil || !frame.RemoteQueueV1 || !frame.Ready || frame.RequestID == "" || frame.QueueVersion == nil || frame.SessionID == "" || frame.SessionID == frame.ConversationID {
 				t.Fatal("invalid desktop heartbeat")
 			}
-			if err = conn.WriteMessage(websocket.TextMessage, scanner.Bytes()); err != nil {
-				t.Fatal(err)
-			}
+			zcSend(t, conn, json.RawMessage(scanner.Bytes()))
 			reply = zcFrame(t, conn)
 			var ack Frame
 			if json.Unmarshal(reply, &ack) != nil || ack.Type != "queue.registered" || ack.Epoch != epoch || ack.RequestID != frame.RequestID {
@@ -163,11 +137,10 @@ func TestZoneCodeReconnect(t *testing.T) {
 	if err = scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err = cmd.Wait(); err != nil || !strings.Contains(output.String(), "1 passed") {
-		t.Fatal("native recovery failed", err)
+	main, parallel := native.inputs(t)
+	zcEvidence(t, "passed", map[string]int{"opens": opens, "replaced": replaced, "closes": closes, "attaches": attaches, "statuses": statuses, "inputs": main, "parallelInputs": parallel})
+	if opens != 2 || replaced != 1 || closes != 2 || attaches != 3 || statuses != 8 || fmt.Sprint(running) != "[false false false true false false]" {
+		t.Fatalf("unexpected socket counts: %d/%d/%d/%d/%d main=%v", opens, replaced, closes, attaches, statuses, running)
 	}
-	if opens != 2 || closes != 2 || statuses != 7 || fmt.Sprint(running) != "[false false false true false]" {
-		t.Fatalf("unexpected socket counts: %d/%d/%d main=%v", opens, closes, statuses, running)
-	}
-	t.Log("desktop-only: hello=2 registrations=7 phoneReads=0; previous ACK rejected; pause retained; explicit resume=1; main idle/running/idle; parallel idle")
+	t.Log("desktop-only: hello=3 registrations=8 phoneReads=0; previous ACK rejected; pause retained; explicit resume=1; main idle/running/idle; parallel idle; open connection replaced without a probe")
 }

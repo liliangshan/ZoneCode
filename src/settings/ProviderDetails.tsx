@@ -14,7 +14,8 @@ type Usage = { input: number | null; output: number | null };
 const failure = '连接测试失败。请检查服务地址、协议和模型后重试。';
 
 /** A saved provider is the sole source of the test destination. A test never reads an unsaved form. */
-export function ProviderDetails({ row, providers, deleted, edit, toggle, publish }: {
+export function ProviderDetails({ row, providers, deleted, edit, toggle, publish, contextLength }: {
+  contextLength: number;
   row: Provider; providers: readonly Provider[]; deleted: () => void; edit: () => void; toggle: () => Promise<void>; publish: ProviderProps['imported'];
 }) {
   const t = useText();
@@ -120,7 +121,7 @@ export function ProviderDetails({ row, providers, deleted, edit, toggle, publish
     if (busy && busy !== 'fetch') return;
     setBusy('save'); setError(undefined);
     try {
-      const rows = await changeCatalog(providers, row, action);
+      const rows = await changeCatalog(providers, row, action, contextLength);
       const next = rows.find(p => p.id === row.id);
       publish(rows);
       if (!next) { deleted(); return; }
@@ -192,7 +193,7 @@ export function ProviderDetails({ row, providers, deleted, edit, toggle, publish
         <div className="catalog-footer settings-actions"><button ref={addModel} disabled={!!busy} onClick={e => openEditor({ kind: 'create' }, e.currentTarget)}><Icon name="plus" size={14}/>{t('添加模型')}</button></div>
       </>}
     </section>
-    {editor && <ModelEditor row={row} editor={editor} close={() => openEditor()} busy={!!busy} save={commit} error={error} />}
+    {editor && <ModelEditor row={row} contextLength={contextLength} editor={editor} close={() => openEditor()} busy={!!busy} save={commit} error={error} />}
     <section className="settings-card connection-test">
       <div className="preference-row"><div>{testError ? <strong role="alert">{t(testError)}</strong> :
         <strong role="status">{busy === 'test' ? t('正在测试…') : usage ? t('连接测试通过') : cancelled ? t('已取消测试。') : t('未测试连接')}</strong>}

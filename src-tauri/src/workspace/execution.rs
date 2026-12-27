@@ -10,6 +10,8 @@ use zonecode::runtime::{
 
 const STALE: &str = "STALE_EXECUTION";
 const ATTACHMENT: &str = "附件不可用，原稿已保留。请重新选择附件。";
+const PHONE_OFFLINE: &str = "此任务来自手机，连接手机后才能继续。";
+const PHONE_SILENT: &str = "未及时收到手机连接的确认，队列仍暂停。请重试。";
 
 /// Fetch an image only from this revision of this queue, without exposing a path to the webview.
 #[tauri::command]
@@ -117,6 +119,85 @@ pub async fn list_conversations(
     .map_err(|e| super::storage_message(e, "无法加载会话列表。"))
 }
 
+use zonecode::storage::conversations::external::{Preview, ScanProgress, Source, SourceList};
+
+/// Only the main window can open the drawer. Changing scope supersedes the previous scan.
+#[derive(Default)]
+pub struct ChatScan(std::sync::Arc<std::sync::Mutex<Option<Uuid>>>);
+
+#[tauri::command]
+pub fn cancel_external_scan(
+    webview: Webview,
+    state: State<'_, Owner>,
+    scan: State<'_, ChatScan>,
+    attempt: Uuid,
+) -> Reply<()> {
+    owner(&webview, &state)?;
+    let mut active = scan.0.lock().map_err(|_| STALE)?;
+    if *active == Some(attempt) {
+        *active = None;
+    }
+    Ok(())
+}
+
+/// Local discovery is opt-in. Neither command accepts a path or returns a CLI session ID.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn list_external_chats(
+    webview: Webview,
+    state: State<'_, Owner>,
+    runtimes: State<'_, Runtimes>,
+    scan: State<'_, ChatScan>,
+    project_id: Uuid,
+    parent: bool,
+    attempt: Uuid,
+    progress: Channel<ScanProgress>,
+) -> Reply<SourceList> {
+    let store = owner(&webview, &state)?.clone();
+    let version = runtimes
+        .program()
+        .and_then(|program| program.transcript_version());
+    *scan.0.lock().map_err(|_| STALE)? = Some(attempt);
+    let active = scan.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut last = None;
+        store.scan_external_chats(project_id, parent, version.as_deref(), |update| {
+            if !active.lock().is_ok_and(|id| *id == Some(attempt)) {
+                return false;
+            }
+            // Bound IPC traffic even for very large files. Never coalesce a finished row.
+            if update.row.is_none() && last == Some((update.done, update.percent)) {
+                return true;
+            }
+            last = Some((update.done, update.percent));
+            progress.send(update).is_ok()
+        })
+    })
+    .await
+    .map_err(|_| "无法加载会话列表。")?
+    .map_err(|_| "无法加载会话列表。")
+}
+
+#[tauri::command]
+pub async fn preview_external_chat(
+    webview: Webview,
+    state: State<'_, Owner>,
+    runtimes: State<'_, Runtimes>,
+    project_id: Uuid,
+    source: Source,
+) -> Reply<Preview> {
+    let store = owner(&webview, &state)?.clone();
+    let version = runtimes
+        .program()
+        .and_then(|program| program.transcript_version());
+    tauri::async_runtime::spawn_blocking(move || {
+        store.preview_external(project_id, &source, version.as_deref())
+    })
+    .await
+    .map_err(|_| STALE)?
+    .map_err(|_| "来源记录已变化或不可用，请重新加载。")
+}
+
 #[tauri::command]
 pub async fn rename_conversation(
     webview: Webview,
@@ -136,26 +217,63 @@ pub async fn rename_conversation(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn change_conversation(
     webview: Webview,
     state: State<'_, Owner>,
     recovery: State<'_, super::Recovery>,
     runtimes: State<'_, Runtimes>,
+    office: State<'_, zonecode::remote::Office>,
     target: QueueTarget,
     conversation_id: Option<Uuid>,
+    source: Option<Source>,
+    resume: Option<bool>,
 ) -> Reply<zonecode::runtime::State> {
     use zonecode::storage::Error;
     let store = owner(&webview, &state)?;
-    runtimes
-        .change_area(
-            store,
-            recovery.inner(),
-            target,
-            AreaChange::Conversation(conversation_id),
+    let import = if let Some(source) = source {
+        if conversation_id.is_some() {
+            return Err(STALE);
+        }
+        let worker = store.clone();
+        let version = runtimes
+            .program()
+            .and_then(|program| program.transcript_version());
+        Some(
+            tauri::async_runtime::spawn_blocking(move || {
+                worker.prepare_external(
+                    target.project_id,
+                    &source,
+                    version.as_deref(),
+                    resume == Some(true),
+                )
+            })
+            .await
+            .map_err(|_| STALE)?
+            .map_err(|_| "来源记录已变化或不可用，请重新加载。")?,
         )
+    } else {
+        None
+    };
+    office
+        .with_area_change(target, || {
+            if let Some(import) = &import {
+                return runtimes.restore_conversation(store, recovery.inner(), target, import);
+            }
+            runtimes.change_area(
+                store,
+                recovery.inner(),
+                target,
+                AreaChange::Conversation(conversation_id),
+            )
+        })
+        .flatten()
         .ok_or(STALE)?
         .map_err(|e| match e {
             Error::InUse => "会话已被占用，请选择其他会话。",
+            Error::ProjectBusy if store.waits_for_delivery(target.project_id, target.chat_area) => {
+                "此会话还有结果未送达手机，暂不能切换。"
+            }
             Error::ProjectBusy => "当前工作区还有未结束的任务，请先处理队列。",
             _ => super::storage_message(e, "会话切换失败，请重新打开会话列表。"),
         })
@@ -168,12 +286,16 @@ pub async fn reset_context(
     state: State<'_, Owner>,
     recovery: State<'_, super::Recovery>,
     runtimes: State<'_, Runtimes>,
+    office: State<'_, zonecode::remote::Office>,
     target: QueueTarget,
     version: u64,
 ) -> Reply<zonecode::runtime::State> {
     let store = owner(&webview, &state)?;
-    runtimes
-        .reset_area(store, recovery.inner(), target, version)
+    office
+        .with_area_change(target, || {
+            runtimes.reset_area(store, recovery.inner(), target, version)
+        })
+        .flatten()
         .ok_or(STALE)?
         .map_err(reset_message)
 }
@@ -284,17 +406,33 @@ pub async fn lookup_submission(
         .map_err(|_| STALE)
 }
 
-/// Restrict queue mutation to typed operations on the main window's original generation.
+/// Restrict queue mutation to typed operations on the main window's original generation. If the next task came from a phone,
+/// a continuation needs the connection to the phone, and nothing repeats it if that takes too long.
 #[tauri::command]
 pub async fn change_queue(
     webview: Webview,
     state: State<'_, Owner>,
     runtimes: State<'_, Runtimes>,
+    office: State<'_, zonecode::remote::Office>,
     target: QueueTarget,
     change: QueueAction,
 ) -> Reply<()> {
+    use zonecode::remote::Issue;
+    let store = owner(&webview, &state)?;
+    if let QueueAction::Resume { version } = change
+        && runtimes.waits_for_phone(store, target, version)
+    {
+        return office
+            .go_on(target, version)
+            .await
+            .map_err(|issue| match issue {
+                Issue::Offline => PHONE_OFFLINE,
+                Issue::Unconfirmed => PHONE_SILENT,
+                _ => STALE,
+            });
+    }
     runtimes
-        .change_queue(owner(&webview, &state)?, target, change)
+        .change_queue(store, target, change)
         .map_err(|e| match e {
             zonecode::storage::Error::Attachment => ATTACHMENT,
             zonecode::storage::Error::StaleRevision => STALE,

@@ -41,7 +41,7 @@ pub struct ModelKey {
     pub model_id: String,
 }
 
-/// All three toolbar choices are committed together to one area, never to the provider catalog.
+/// All three toolbar choices are bound to one area. A compression role change can also update model windows.
 #[derive(Deserialize, Serialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelChoices {
@@ -169,9 +169,11 @@ impl Store {
         {
             return Err(Error::InvalidData);
         }
+        let _writer = lock(&self.projects)?;
         let _guard = lock(&self.catalog)?;
         let dir = self.dir("models")?;
         let (revision, mut data) = load(&dir)?;
+        let mut restored = HashSet::new();
         let old = data.providers.iter().position(|p| p.id == edit.id);
         if old.is_some_and(|i| data.providers[i].removed)
             || create != old.is_none()
@@ -214,6 +216,7 @@ impl Store {
         } else {
             data.providers.push(provider);
         }
+        let context = data.default_context_length();
         let selected: HashSet<_> = names.iter().map(String::as_str).collect();
         let mut existing = HashSet::new();
         for model in data.models.iter_mut().filter(|m| m.provider_id == edit.id) {
@@ -222,12 +225,15 @@ impl Store {
                 model.disabled = false;
                 model.enabled = false;
             } else if !model.disabled {
+                if !model.listed() {
+                    restored.insert(model.id);
+                }
                 model.enabled = true;
             }
         }
         for name in names {
             if !existing.contains(&name) {
-                data.models.push(Model::new(edit.id, name));
+                data.models.push(Model::new(edit.id, name, context));
             }
         }
         if data.models.iter().any(|m| {
@@ -237,6 +243,7 @@ impl Store {
         }) {
             data.default_model_id = None;
         }
+        self.restored_contexts(&mut data, &restored)?;
         data.validate()?;
         if let (Some(reference), Some(key)) = (new_key, secret.as_ref()) {
             self.vault_save(reference.bind(scope)?, key.as_bytes())?;
@@ -326,8 +333,8 @@ impl Store {
         Ok((provider.clone(), model.settings.clone()))
     }
 
-    /// Mirror the normal model to the workspace only after checking both revision and prior
-    /// selection under the same locks as local selection. Keep other roles and areas intact.
+    /// A remote viewer owns only this project area. Unlike a local toolbar change,
+    /// it must never update the template inherited by newly opened projects.
     pub(crate) fn choose_remote_normal(
         &self,
         id: Uuid,
@@ -357,7 +364,7 @@ impl Store {
             .ok_or(Error::InvalidReference)?;
         data.active_model(model.provider_id, &model.model_id)?;
         prefs.normal_model_id = Some(selected);
-        self.commit_area(&project, |global| global.normal_model_id = Some(selected))
+        self.commit_area(&project, |_| {})
     }
 
     /// Atomically resolve the public pair to stable IDs and merge it under the project writer.
@@ -368,35 +375,7 @@ impl Store {
         choices: &ModelChoices,
         expected: Uuid,
     ) -> Result<AreaPreferences> {
-        let _writer = lock(&self.projects)?;
-        let mut project = self.project(id)?;
-        if project.state != ProjectState::Open || project.removed || project.closing.is_some() {
-            return Err(Error::InvalidReference);
-        }
-        let _guard = lock(&self.catalog)?;
-        let (revision, data) = load(&self.dir("models")?)?;
-        if revision != expected {
-            return Err(Error::StaleRevision);
-        }
-        let resolve = |key: &ModelKey| {
-            data.active_model(key.provider_id, &key.model_id)
-                .map(|(_, m)| m.id)
-        };
-        let prefs = match area {
-            Area::Main => &mut project.main,
-            Area::Parallel => &mut project.parallel,
-        };
-        prefs.normal_model_id = Some(resolve(
-            choices.normal.as_ref().ok_or(Error::InvalidReference)?,
-        )?);
-        prefs.task_flow_model_id = choices.task_flow.as_ref().map(resolve).transpose()?;
-        prefs.compaction_model_id = choices.compaction.as_ref().map(resolve).transpose()?;
-        let result = prefs.clone();
-        self.commit_area(&project, |global| {
-            global.normal_model_id = result.normal_model_id;
-            global.task_flow_model_id = result.task_flow_model_id;
-            global.compaction_model_id = result.compaction_model_id;
-        })?;
-        Ok(result)
+        self.edit_selection(id, area, choices, expected, None, None, true)
+            .map(|receipt| receipt.0)
     }
 }

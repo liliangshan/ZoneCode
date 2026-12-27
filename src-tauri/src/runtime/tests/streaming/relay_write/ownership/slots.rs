@@ -126,7 +126,11 @@ fn reply(mut socket: TcpStream, p: Protocol, step: usize, reject: bool) {
 fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usize, session: Uuid) {
     let key = if p == V1Response { "input" } else { "messages" };
     let rows = wire[key].as_array().unwrap();
-    assert!(!rows.iter().any(|v| v["role"] == "developer"));
+    let ordered = p == V1Response && matches!(step, 0 | 3 | 4);
+    assert_eq!(rows.iter().any(|v| v["role"] == "developer"), ordered);
+    if ordered {
+        assert_eq!(wire["instructions"], "Follow the developer instructions.");
+    }
     let names: Vec<_> = wire["tools"]
         .as_array()
         .unwrap()
@@ -145,8 +149,17 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
     } else {
         assert!(names.contains(&"Agent"));
     }
-    let last = rows.last().unwrap();
-    if step < 2 {
+    let last = if ordered && step == 3 {
+        &rows[3]
+    } else {
+        rows.last().unwrap()
+    };
+    if ordered && step == 0 {
+        assert_eq!(
+            last,
+            &json!({"role":"user","content":[{"type":"input_text","text":"A"}]})
+        );
+    } else if step < 2 {
         assert!(last["role"] == "user" && last["content"] == if step == 0 { "A" } else { "child" });
     } else {
         let id = match p {
@@ -160,7 +173,7 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
     if matches!(step, 0 | 4) {
         let value = match p {
             Anthropic => &wire["system"],
-            V1Response if !pass => &wire["instructions"],
+            V1Response => developer_text(&rows[0]),
             _ => {
                 assert_eq!(rows[0]["role"], "system");
                 &rows[0]["content"]
@@ -180,7 +193,26 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
         }
     }
     if step == 3 {
-        if p == Anthropic || pass {
+        if p == V1Response {
+            assert_eq!(rows[0]["role"], "developer");
+            let top = rows[0]["content"].as_array().unwrap();
+            if pass {
+                assert_eq!(top.len(), 2);
+                assert_eq!(
+                    top[0],
+                    json!({"type":"input_text","text":"base","cache_control":{"type":"ephemeral"}})
+                );
+                assert_chat_identity(&top[1]["text"], "");
+                assert!(top[1].get("cache_control").is_none());
+            } else {
+                assert_chat_identity(developer_text(&rows[0]), "base\n");
+            }
+            assert_eq!(rows[1]["role"], "assistant");
+            assert_eq!(developer_text(&rows[2]), "middle");
+            assert_eq!(rows[2]["content"][0].get("cache_control").is_some(), pass);
+            assert_eq!(rows[3]["type"], "function_call_output");
+            assert_eq!(developer_text(&rows[4]), "tail");
+        } else if p == Anthropic || pass {
             let blocks = if p == Anthropic {
                 &wire["system"]
             } else {
@@ -189,14 +221,7 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
             assert_eq!(blocks.as_array().unwrap().len(), 4);
             assert_chat_identity(&blocks[3]["text"], "");
             assert!(blocks[3].get("cache_control").is_none());
-            assert_eq!(
-                blocks[3]["type"],
-                if p == V1Response {
-                    "input_text"
-                } else {
-                    "text"
-                }
-            );
+            assert_eq!(blocks[3]["type"], "text");
             for (i, text) in ["base", "middle", "tail"].iter().enumerate() {
                 assert!(blocks[i]["text"] == *text);
                 assert_eq!(
@@ -204,11 +229,19 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
                     i < 2 && mode.0 != Off
                 );
             }
-        } else if p == V1Response {
-            assert_chat_identity(&wire["instructions"], "base\nmiddle\ntail\n");
         } else {
             assert_chat_identity(&rows[0]["content"], "base\nmiddle\ntail\n");
         }
+    }
+    // Independent roots have different sessions. Verify the original values on
+    // the actual socket before normalizing them for the padded-history comparison.
+    let routed = ordered && (mode.1 || mode.0 != Off);
+    assert_eq!(wire.get("metadata").is_some(), routed);
+    assert_eq!(wire.get("user").is_some(), routed);
+    if routed {
+        let user = json!({"session_id":session}).to_string();
+        assert!(wire["user"] == user);
+        assert!(wire["metadata"] == json!({"session_id":session,"user_id":user}));
     }
     // A main turn now has a stable, nonempty prefix even if the CLI supplied none.
     let keyed = p != Anthropic && mode.1 && matches!(step, 0 | 3 | 4);
@@ -222,6 +255,10 @@ fn verify_post(wire: &mut Value, p: Protocol, mode: (CacheMode, bool), step: usi
         }
         // Independent roots have different session IDs. Compare only after proving each binding.
         wire["prompt_cache_key"] = json!("session");
+    }
+    if routed {
+        wire["user"] = json!("user");
+        wire["metadata"] = json!({"session_id":"session","user_id":"user"});
     }
 }
 
@@ -300,12 +337,15 @@ async fn collect(p: Protocol, mode: (CacheMode, bool), padded: bool) -> Vec<Valu
         loop {
             let (socket, peer) = listener.accept().await.unwrap();
             assert!(peer.ip().is_loopback());
-            let (socket, mut wire) =
-                tokio::task::spawn_blocking(move || read_post(socket.into_std().unwrap(), route))
-                    .await
-                    .unwrap();
+            let (socket, mut wire, routed_session) = tokio::task::spawn_blocking(move || {
+                read_post_and_session(socket.into_std().unwrap(), route)
+            })
+            .await
+            .unwrap();
             let step = posts.len();
             assert!(step < 5);
+            let routed = p != Anthropic && matches!(step, 0 | 3 | 4) && (mode.1 || mode.0 != Off);
+            assert_eq!(routed_session, routed.then_some(session));
             verify_post(&mut wire, p, mode, step, session);
             posts.push(wire);
             reply(socket, p, step, reject);
@@ -439,14 +479,15 @@ async fn z66_three_protocol_posts_and_single_owner_with_or_without_slots() {
             let arrays =
                 |posts: &[Value]| posts[..2].iter().filter(|v| v["system"].is_array()).count();
             let pass = mode == (Passthrough, false);
-            let row = usize::from(p == OpenaiCompatible || p == V1Response && pass);
-            assert_eq!(counts(&control), [1 + row, 1, 1 + row, 2 + row, 1 + row]);
+            let expected = match p {
+                V1Response => [2, 1, 1 + usize::from(pass), 5, 2],
+                OpenaiCompatible => [2, 1, 2, 3, 2],
+                Anthropic => [1, 1, 1, 2, 1],
+            };
+            assert_eq!(counts(&control), expected);
             assert_eq!(control[0]["system"].is_string(), p == Anthropic);
             assert_eq!(control[0].get("system").is_some(), p == Anthropic);
-            assert_eq!(
-                control[0].get("instructions").is_some(),
-                p == V1Response && !pass
-            );
+            assert_eq!(control[0].get("instructions").is_some(), p == V1Response);
             assert!(control[1].get("system") == (p == Anthropic).then_some(&Value::Null));
             assert!(
                 control[1..3]

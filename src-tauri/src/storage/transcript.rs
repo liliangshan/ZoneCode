@@ -74,7 +74,7 @@ fn decode(bytes: &[u8], terminated: bool) -> Result<Option<Event>> {
 }
 
 /// Return the verified prefix size and whether its last valid event still needs a line separator.
-fn scan(input: impl Read, mut visit: impl FnMut(Event)) -> Result<(u64, bool)> {
+fn scan(input: impl Read, mut visit: impl FnMut(Event) -> Result<()>) -> Result<(u64, bool)> {
     let mut reader = BufReader::new(input);
     let mut line = Vec::new();
     let mut boundary = 0;
@@ -88,7 +88,7 @@ fn scan(input: impl Read, mut visit: impl FnMut(Event)) -> Result<(u64, bool)> {
         let Some(event) = decode(&line, terminated)? else {
             return Ok((boundary, false));
         };
-        visit(event);
+        visit(event)?;
         boundary += count as u64;
         if !terminated {
             return Ok((boundary, true));
@@ -121,7 +121,18 @@ pub(super) fn summary(snapshot: Take<File>) -> Result<String> {
 }
 
 /// Absence is proof only at a fully decoded boundary, not a torn prefix.
-pub(super) fn strict(snapshot: Take<File>, visit: impl FnMut(Event)) -> Result<()> {
+pub(super) fn strict(snapshot: Take<File>, mut visit: impl FnMut(Event)) -> Result<()> {
+    strict_while(snapshot, |event| {
+        visit(event);
+        Ok(())
+    })
+}
+
+/// Cease reading when a remote viewer loses its lease or the request expires.
+pub(super) fn strict_while(
+    snapshot: Take<File>,
+    visit: impl FnMut(Event) -> Result<()>,
+) -> Result<()> {
     let size = snapshot.limit();
     if scan(snapshot, visit)?.0 != size {
         return Err(Error::InvalidData);
@@ -130,8 +141,12 @@ pub(super) fn strict(snapshot: Take<File>, visit: impl FnMut(Event)) -> Result<(
 }
 
 /// Deliver complete events up to the frozen horizon. Never skip a malformed terminated line.
-pub(super) fn visit(snapshot: Take<File>, visit: impl FnMut(Event)) -> Result<()> {
-    scan(snapshot, visit).map(|_| ())
+pub(super) fn visit(snapshot: Take<File>, mut visit: impl FnMut(Event)) -> Result<()> {
+    scan(snapshot, |event| {
+        visit(event);
+        Ok(())
+    })
+    .map(|_| ())
 }
 
 /// Copy exactly the requested bytes, including non-UTF-8 fragments in a recovery image.
@@ -166,7 +181,7 @@ pub(super) fn append(path: &Path, checkpoint: &mut Checkpoint, batch: &[Event]) 
     let (boundary, separator) = if cached.is_some() && cached == Stamp::from_metadata(&meta) {
         (meta.len(), false)
     } else {
-        scan(&file, |_| {})?
+        scan(&file, |_| Ok(()))?
     };
     if batch.is_empty() {
         return Ok(());

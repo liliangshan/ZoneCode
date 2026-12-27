@@ -20,6 +20,9 @@ pub(super) const DOMAIN: &str = "dev.zonecode.desktop";
 const PREFERENCES: &str = "preferences.json";
 const SETUP: &str = "setup.json";
 const LAST_WORKSPACE: &str = "last-workspace.json";
+const REMOTE_OFFICE: &str = "remote-office.json";
+/// Accounts and computers whose choice is kept. An older one is dropped, which only means that it connects again.
+const CHOICES: usize = 64;
 
 /// UI selection only. No paths, history, queue handles or execution rights.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +37,15 @@ pub struct WorkspaceLocation {
 struct WorkspaceFile {
     schema_version: u32,
     target: WorkspaceLocation,
+}
+
+/// The connections that the user ended by hand, each under an opaque digest of account, service and computer. Losing the
+/// network or closing the application never writes here.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteOffice {
+    schema_version: u32,
+    paused: Vec<String>,
 }
 
 /// Non-sensitive setup state, kept separate so ordinary UI preference writes cannot reset onboarding.
@@ -76,6 +88,15 @@ pub enum Shortcut {
     Settings,
 }
 
+/// Whether the model may give a website files from outside the project without asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Upload {
+    #[default]
+    Ask,
+    Allow,
+}
+
 /// Non-sensitive global settings. Optional language means follow the system until explicitly selected.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -90,6 +111,8 @@ pub struct Preferences {
     pub finished: bool,
     pub question: bool,
     pub authorization: bool,
+    #[serde(default)]
+    pub browser_upload: Upload,
     #[serde(default)]
     pub shortcuts: BTreeMap<Shortcut, String>,
 }
@@ -171,6 +194,46 @@ impl Store {
             },
             previous.is_some(),
         )
+    }
+
+    fn remote_office(&self) -> Result<Option<RemoteOffice>> {
+        let saved = self.profile_value::<RemoteOffice>(REMOTE_OFFICE)?;
+        match &saved {
+            Some(value) if value.schema_version != SCHEMA => Err(Error::UnsupportedVersion),
+            _ => Ok(saved),
+        }
+    }
+
+    /// Whether the user ended this connection and has not resumed it.
+    pub(crate) fn office_paused(&self, owner: &str) -> Result<bool> {
+        let saved = self.remote_office()?;
+        Ok(saved.is_some_and(|value| value.paused.iter().any(|p| p == owner)))
+    }
+
+    /// Remember the choice. An unreadable file is replaced only by an explicit choice, never by looking at it.
+    pub(crate) fn pause_office(&self, owner: &str, pause: bool) -> Result<()> {
+        let _writer = lock(&self.preferences)?;
+        let saved = self.remote_office();
+        let damaged = matches!(saved, Err(Error::InvalidData));
+        let mut paused = match saved {
+            Err(Error::InvalidData) => Vec::new(),
+            other => other?.map_or_else(Vec::new, |value| value.paused),
+        };
+        if !damaged && pause == paused.iter().any(|p| p == owner) {
+            return Ok(());
+        }
+        paused.retain(|p| p != owner);
+        if pause {
+            paused.push(owner.into());
+        }
+        let outdated = paused.len().saturating_sub(CHOICES);
+        paused.drain(..outdated);
+        let value = RemoteOffice {
+            schema_version: SCHEMA,
+            paused,
+        };
+        let existing = exists(&self.root.join(REMOTE_OFFICE), false)?;
+        self.save_value(REMOTE_OFFICE, &value, existing)
     }
 
     pub fn load_preferences(&self) -> Result<Option<Preferences>> {
@@ -341,6 +404,7 @@ mod tests {
             finished: true,
             question: false,
             authorization: true,
+            browser_upload: Upload::Allow,
             shortcuts: BTreeMap::from([(Shortcut::Send, "Enter".into())]),
         };
         let tmp = tempfile::tempdir().unwrap();

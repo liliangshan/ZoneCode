@@ -72,6 +72,25 @@ struct Summary {
     completed_at_ms: u64,
     outcome: &'static str,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_reason: Option<&'static str>,
+}
+
+/// An ended delivery is separate from the task outcome. Never forward a stored
+/// string, account, location or routing proof into the chat document.
+fn ended_reason(result: &Value) -> Option<&'static str> {
+    let marker = result.get("undelivered")?;
+    Some(match marker["reason"].as_str() {
+        Some("moved" | "bindingMoved") => "moved",
+        Some("identity") => "identity",
+        Some("target") => "target",
+        Some("revoked") => "revoked",
+        Some("unclear") => "unclear",
+        Some("signedOut") => "signedOut",
+        Some("otherAccount") => "otherAccount",
+        Some("unproven") => "unproven",
+        _ => "unknown",
+    })
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity {
@@ -205,7 +224,7 @@ pub(super) fn seal(
     let Some(mut collector) = Collector::new(key, q, s) else {
         return;
     };
-    if session.visit_complete(|e| collector.push(e)).is_err() {
+    if session.visit_complete(|e| collector.push(&e)).is_err() {
         return;
     }
     let Some(detail) = collector.finish() else {
@@ -226,6 +245,7 @@ struct Entry {
     loc: Location,
     title: String,
     proof: Option<(u64, String)>,
+    ended_reason: Option<&'static str>,
 }
 struct Cached {
     stamp: Stamp,
@@ -260,6 +280,7 @@ impl Snapshot {
                     completed_at_ms: e.key.completed,
                     outcome: e.key.outcome,
                     title: e.title.clone(),
+                    ended_reason: e.ended_reason,
                 }
             })
             .collect();
@@ -354,17 +375,95 @@ fn entries(
         } else {
             String::new()
         };
+        let ended_reason = if s["displaySource"] == "shared" && r["sharedScope"].is_string() {
+            ended_reason(r)
+        } else {
+            None
+        };
         rows.push(Arc::new(Entry {
             key,
             loc,
             title,
             proof,
+            ended_reason,
         }));
     }
     Ok(rows)
 }
 
+/// The only history fields the queue reader can receive. Never make the local Detail a wire type.
+pub(crate) struct SharedReply {
+    pub text: String,
+    pub truncated: bool,
+}
+
 impl Store {
+    /// Only the caller's checked queue supplies positions. Read a page in one strict scan of
+    /// the selected conversation, not the project-wide history or a location chosen by a viewer.
+    pub(crate) fn read_shared_reply(
+        &self,
+        target: crate::runtime::QueueTarget,
+        q: &Queue,
+        scope: &str,
+        rows: &[(usize, usize)],
+        current: impl Fn() -> bool,
+    ) -> Result<HashMap<Uuid, SharedReply>> {
+        if !current() || scope.is_empty() || rows.len() > PAGE || q.queue_id != target.queue_id {
+            return Err(Error::StaleRevision);
+        }
+        let mut collectors = Vec::new();
+        for &(receipt, result) in rows {
+            let s = q.submissions.get(receipt).ok_or(Error::InvalidReference)?;
+            let r = q.results.get(result).ok_or(Error::InvalidReference)?;
+            let Some(key) = Identity::checked(target.project_id, q, r, s) else {
+                continue;
+            };
+            if key.area != target.chat_area
+                || key.outcome != "succeeded"
+                || r["sharedScope"] != scope
+                || s["displaySource"] != "shared"
+                || r.get("undelivered").is_some()
+            {
+                continue;
+            }
+            let meta = &r["taskDetail"];
+            if let Some(collector) = Collector::new(key, q, s) {
+                collectors.push((key, meta, collector));
+            }
+        }
+        let mut replies = HashMap::new();
+        if collectors.is_empty() {
+            return Ok(replies);
+        }
+        let session = self.session(target.project_id, target.chat_area)?;
+        let (now, input) = session.history_snapshot()?;
+        if now.queue_id != target.queue_id || !current() {
+            return Err(Error::StaleRevision);
+        }
+        transcript::strict_while(input, |event| {
+            if !current() {
+                return Err(Error::StaleRevision);
+            }
+            for (_, _, collector) in &mut collectors {
+                collector.push(&event);
+            }
+            Ok(())
+        })?;
+        if !current() {
+            return Err(Error::StaleRevision);
+        }
+        for (key, meta, collector) in collectors {
+            if let Some(detail) = collector.finish()
+                && meta["format"] == detail.format()
+                && meta["proof"] == key.proof(&detail)
+                && let Some((text, truncated)) = detail.into_reply()
+            {
+                replies.insert(key.item, SharedReply { text, truncated });
+            }
+        }
+        Ok(replies)
+    }
+
     fn history_access(&self, project: Uuid) -> Result<()> {
         let p = self.project(project)?;
         if p.removed
@@ -565,9 +664,9 @@ impl Store {
             } else if let Some(mut collector) = Collector::new(e.key, &q, s)
                 && let Ok(input) = transcript::snapshot(&path)
                 && (if *format == 2 {
-                    transcript::strict(input, |event| collector.push(event))
+                    transcript::strict(input, |event| collector.push(&event))
                 } else {
-                    transcript::visit(input, |event| collector.push(event))
+                    transcript::visit(input, |event| collector.push(&event))
                 })
                 .is_ok()
                 && let Some(mut d) = collector.finish()

@@ -1,6 +1,6 @@
 [package]
 name = "zonecode"
-version = "0.1.18"
+version = "0.1.92"
 edition = "2024"
 rust-version = "1.99"
 description = "ZoneCode desktop application"
@@ -17,12 +17,24 @@ lifecycle-probe = []
 preview-probe = ["tauri/unstable"]
 
 [dependencies]
+aho-corasick = "=1.1.5"
+cookie = "=0.18.4"
+mime = "=0.3.18"
 base64 = "=0.22.1"
 png = "=0.18.1"
 quick-xml = "=0.42.0"
+# Readable text and declared character sets of pages read by the built-in http_fetch.
+html5ever = "=0.40.1"
+encoding_rs = "=0.8.44"
 percent-encoding = "=2.3.2"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
 httparse = "=1.10.1"
+# The one remote connection. It checks certificates against the same built-in roots as the requests above.
+tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "=1.0.12"
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 tokio = { version = "=1.54.2", features = ["macros", "rt", "sync", "time", "net", "io-util"] }
 same-file = "=1.0.6"
 semver = "=1.0.28"
@@ -33,12 +45,18 @@ serde_json = { version = "=1.0.157", features = ["raw_value"] }
 jsonschema = { version = "=0.66.1", default-features = false }
 sha2 = "=0.11.3"
 ring = "=0.17.14"
-time = "=0.3.55"
+time = { version = "=0.3.55", features = ["parsing", "formatting"] }
 tauri = { version = "=2.13.1", features = ["tray-icon", "unstable"] }
 tempfile = "=3.27.0"
 uuid = { version = "=1.29.3", features = ["serde", "v4"] }
 zeroize = "=1.9.2"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "gif", "webp"] }
+
+[dev-dependencies]
+# Exercise the real command decoders against a disposable main webview.
+tauri = { version = "=2.13.1", features = ["test"] }
+# Tests of the remote connection move its clock forward instead of waiting for minutes.
+tokio = { version = "=1.54.2", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.6", features = ["fs"] }
@@ -46,8 +64,9 @@ rustix = { version = "=1.1.6", features = ["fs"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "=0.2.191"
 block2 = "=0.6.2"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSData", "NSDictionary", "NSError", "std"] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "std"] }
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSString", "NSURL", "std"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "NSPasteboard", "std"] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["WKWebView", "WKSnapshotConfiguration", "block2", "objc2-app-kit", "std"] }
 core-foundation = "=0.10.1"
 core-foundation-sys = "=0.8.7"
@@ -59,7 +78,8 @@ windows = { version = "=0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Credentials",
     "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Registry",
-    "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading",
+    "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation",
+    "Win32_System_Threading",
 ] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

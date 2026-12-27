@@ -19,7 +19,8 @@ export function updateRequest(rows: Map<string, RequestView>, execution: string,
     const fields = [next.usage.input, next.usage.output, next.usage.cached, next.usage.cacheWrite];
     if (!next.usageRevision || !fields.some(v => v !== null) || fields.some(v => v !== null && (!Number.isSafeInteger(v) || v < 0))) return false;
   } else if (next.usageRevision !== 0) return false;
-  rows.set(id, old && old.usageRevision === next.usageRevision ? { ...next, usage: old.usage } : next);
+  rows.set(id, { ...next, completedAtMs: old?.completedAtMs ?? next.completedAtMs, elapsedMs: old?.elapsedMs ?? next.elapsedMs,
+    usage: old && old.usageRevision === next.usageRevision ? old.usage : next.usage });
   return true;
 }
 
@@ -48,7 +49,8 @@ export function projectRequests(parts: Part[], requests: RequestView[], fallback
     const index = anchors.get(r.modelRequestId)!;
     const list = buckets.get(index) ?? [];
     list.push({ ...usageSegment(r.usage!), id: `cli-usage-${r.modelRequestId}`, modelRequestId: r.modelRequestId,
-      executionId: r.executionId, origin: r.origin, parentCallId: r.parentCallId, usageRevision: r.usageRevision });
+      executionId: r.executionId, origin: r.origin, parentCallId: r.parentCallId, usageRevision: r.usageRevision,
+      completedAtMs: r.completedAtMs, elapsedMs: r.elapsedMs });
     buckets.set(index, list);
   }
   return [...(buckets.get(-1) ?? []), ...parts.flatMap((p, i) => [p, ...(buckets.get(i) ?? [])])];

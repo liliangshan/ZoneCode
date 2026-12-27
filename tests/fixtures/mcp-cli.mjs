@@ -26,12 +26,13 @@ async function within(promise, description, ms = 20000) {
 }
 
 /** Anthropic-shaped scripted answers. Only streamed requests belong to the conversation. */
-async function openModel(reply) {
+async function openModel(reply, inspect) {
   const requests = [];
   const server = createServer(async (req, res) => {
     let input = '';
     req.setEncoding('utf8');
     for await (const chunk of req) input += chunk;
+    inspect?.('model', JSON.stringify([req.url, req.headers, input]));
     if (req.method !== 'POST' || req.url.split('?')[0] !== '/v1/messages') { res.writeHead(404).end(); return; }
     const body = JSON.parse(input);
     const message = { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: body.model, stop_sequence: null };
@@ -63,17 +64,18 @@ async function openModel(reply) {
  * `resume` takes the `saved` value of a crashed one and continues its conversation.
  * No user settings or credentials are inherited. macOS also denies every non-loopback connection.
  */
-export async function openCli(t, { tools, reply, onCall, fullAccess = true, resume }) {
+export async function openCli(t, { tools, reply, onCall, fullAccess = true, resume,
+  serverName = SERVER, turnTimeout = 20000, onPermission, inspect }) {
   const root = resume?.root ?? await realpath(await mkdtemp(join(tmpdir(), 'zonecode-mcp-cli-')));
   const session = resume?.session ?? randomUUID();
   const [home, cwd] = [join(root, 'home'), join(root, 'project')];
   if (!resume) await Promise.all([mkdir(home), mkdir(cwd)]);
-  const model = await openModel(reply);
+  const model = await openModel(reply, inspect);
   const access = fullAccess ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits'];
   const args = ['--settings', '{"disableAllHooks":true}', '--print', '--verbose', '--include-partial-messages',
     '--permission-prompt-tool', 'stdio', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--setting-sources', '', '--strict-mcp-config', ...access, resume ? '--resume' : '--session-id', session,
-    '--mcp-config', JSON.stringify({ mcpServers: { [SERVER]: { type: 'sdk', name: SERVER } } })];
+    '--mcp-config', JSON.stringify({ mcpServers: { [serverName]: { type: 'sdk', name: serverName } } })];
   const env = {
     HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home, TMPDIR: root, TMP: root, TEMP: root, LANG: 'en_US.UTF-8',
     PATH: process.platform === 'win32' ? process.env.PATH : '/usr/bin:/bin',
@@ -90,6 +92,7 @@ export async function openCli(t, { tools, reply, onCall, fullAccess = true, resu
   const exited = new Promise(resolve => child.once('close', resolve));
   child.stdin.on('error', () => {});
   const crash = () => { child.kill('SIGKILL'); return exited; };
+  const finish = () => { child.stdin.end(); return within(exited, 'CLI exit'); };
   t.after(async () => {
     await crash();
     model.close();
@@ -102,12 +105,16 @@ export async function openCli(t, { tools, reply, onCall, fullAccess = true, resu
   const replies = new Map();
   const watchers = new Set();
   const changed = () => { for (const check of watchers) check(); };
-  const until = (ready, description) => within(new Promise(resolve => {
+  const until = (ready, description, timeout) => within(new Promise(resolve => {
     const check = () => { if (ready()) { watchers.delete(check); resolve(); } };
     watchers.add(check);
     check();
-  }), description);
-  const send = frame => child.stdin.write(`${JSON.stringify(frame)}\n`);
+  }), description, timeout);
+  const send = frame => {
+    const line = JSON.stringify(frame);
+    inspect?.('stdin', line);
+    return child.stdin.write(`${line}\n`);
+  };
   const respond = (id, response) => send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
 
   async function receive(frame) {
@@ -116,15 +123,17 @@ export async function openCli(t, { tools, reply, onCall, fullAccess = true, resu
     if (frame.type !== 'control_request') return;
     const { request, request_id: id } = frame;
     if (request.subtype === 'can_use_tool') {
-      log.push({ kind: 'permission', name: request.tool_name, toolUseId: request.tool_use_id, input: request.input });
-      respond(id, { behavior: 'allow', updatedInput: request.input });
+      const entry = { kind: 'permission', name: request.tool_name, toolUseId: request.tool_use_id, input: request.input };
+      log.push(entry);
+      const allow = !onPermission || await onPermission(entry);
+      respond(id, allow ? { behavior: 'allow', updatedInput: request.input } : { behavior: 'deny', message: 'Declined' });
       return;
     }
     if (request.subtype !== 'mcp_message') return;
     const message = request.message;
     const answer = result => respond(id, { mcp_response: { jsonrpc: '2.0', id: message.id, result } });
     if (message.method === 'initialize') {
-      answer({ protocolVersion: message.params.protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: SERVER, version: '1' } });
+      answer({ protocolVersion: message.params.protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: serverName, version: '1' } });
     } else if (message.method === 'tools/list') {
       log.push({ kind: 'list' });
       answer({ tools: state.tools });
@@ -141,6 +150,7 @@ export async function openCli(t, { tools, reply, onCall, fullAccess = true, resu
     }
   }
   createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => {
+    inspect?.('stdout', line);
     let frame;
     try { frame = JSON.parse(line); } catch { return; }
     void receive(frame);
@@ -157,10 +167,10 @@ export async function openCli(t, { tools, reply, onCall, fullAccess = true, resu
   async function turn(value) {
     const count = finished.length;
     send({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: [{ type: 'text', text: value }] } });
-    await until(() => finished.length > count, `turn ${value}`);
+    await until(() => finished.length > count, `turn ${value}`, turnTimeout);
     return finished[count];
   }
-  const notify = method => control({ subtype: 'mcp_message', server_name: SERVER, message: { jsonrpc: '2.0', method } });
-  await control({ subtype: 'initialize', sdkMcpServers: [SERVER] });
-  return { state, log, requests: model.requests, control, turn, notify, until, crash, saved: { root, session } };
+  const notify = method => control({ subtype: 'mcp_message', server_name: serverName, message: { jsonrpc: '2.0', method } });
+  await control({ subtype: 'initialize', sdkMcpServers: [serverName] });
+  return { state, log, requests: model.requests, control, turn, notify, until, crash, finish, saved: { root, session } };
 }

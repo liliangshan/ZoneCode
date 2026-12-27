@@ -23,6 +23,15 @@ mod workspace;
 
 /// Start the desktop event loop with one data owner; isolated probes never initialize user storage.
 fn main() {
+    #[cfg(all(
+        target_os = "macos",
+        not(any(
+            feature = "chat-probe",
+            feature = "preview-probe",
+            feature = "lifecycle-probe"
+        ))
+    ))]
+    workspace::system_language::apply();
     let builder = tauri::Builder::default();
     #[cfg(not(any(feature = "chat-probe", feature = "preview-probe")))]
     let commands: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(tauri::generate_handler![
@@ -31,6 +40,15 @@ fn main() {
         workspace::onboarding::workspace_defaults,
         workspace::providers::select_image_model,
         workspace::credential_vault,
+        workspace::credentials::credential_list,
+        workspace::credentials::credential_save,
+        workspace::credentials::credential_switch,
+        workspace::credentials::credential_remove,
+        workspace::credentials::credential_clear,
+        workspace::credentials::credential_restore,
+        workspace::credentials::credential_pending,
+        workspace::credentials::credential_resolve,
+        workspace::credentials::watch_credentials,
         workspace::cloud::cloud_settings,
         workspace::images::image_config,
         workspace::images::image_configure,
@@ -49,7 +67,12 @@ fn main() {
         workspace::resolve_close,
         workspace::list_projects,
         workspace::remember_workspace,
+        workspace::browser::browser_action,
+        workspace::browser::browser_choose_files,
+        workspace::browser::browser_show_download,
+        workspace::browser::watch_browser,
         workspace::office_action,
+        workspace::watch_office,
         workspace::runtime_states,
         workspace::notifications::watch_system,
         workspace::notifications::diagnostics,
@@ -60,6 +83,10 @@ fn main() {
         workspace::releases::restore_config,
         workspace::files::list_files,
         workspace::files::read_file,
+        workspace::files::media_version,
+        workspace::files::reveal_file,
+        workspace::files::ignore_private,
+        workspace::files::dropped_files,
         workspace::files::file_changes,
         workspace::files::file_change,
         workspace::files::undo_change,
@@ -82,6 +109,9 @@ fn main() {
         workspace::mcp_services::mcp_service_copy,
         workspace::execution::preview_attachment,
         workspace::execution::list_conversations,
+        workspace::execution::list_external_chats,
+        workspace::execution::cancel_external_scan,
+        workspace::execution::preview_external_chat,
         workspace::execution::rename_conversation,
         workspace::execution::list_task_history,
         workspace::execution::read_task_detail,
@@ -96,6 +126,7 @@ fn main() {
         workspace::execution::stop_execution,
         workspace::execution::answer_execution,
         workspace::retry_runtime,
+        workspace::restart_runtime,
         workspace::load_area,
         workspace::tool_detail,
         workspace::load_preferences,
@@ -104,6 +135,9 @@ fn main() {
         workspace::providers::add_provider,
         workspace::providers::edit_provider,
         workspace::providers::change_catalog,
+        workspace::providers::preview_context,
+        workspace::providers::preview_selection,
+        workspace::providers::set_default_context,
         workspace::providers::select_models,
         workspace::providers::select_area_policy,
         workspace::providers::fetch_provider_models,
@@ -111,7 +145,7 @@ fn main() {
         workspace::providers::cancel_provider_test,
     ]);
     #[cfg(not(any(feature = "chat-probe", feature = "preview-probe")))]
-    let builder = workspace::preview::configure(builder)
+    let builder = workspace::files::configure(workspace::preview::configure(builder))
         .setup(workspace::setup)
         .invoke_handler(move |call| {
             // Reject all application commands from every child before decoding even one argument.

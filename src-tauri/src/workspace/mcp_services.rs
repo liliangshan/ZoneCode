@@ -15,9 +15,11 @@ use zonecode::{
 type Reply<T> = Result<T, Failure>;
 
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     instances: Vec<Instance>,
     lost: Vec<Lost>,
+    receipts_unavailable: bool,
 }
 
 fn store<'a>(webview: &Webview, state: &'a Owner) -> Reply<&'a Store> {
@@ -250,9 +252,11 @@ pub async fn mcp_service_status(
     project_id: Uuid,
 ) -> Reply<Status> {
     let store = store(&webview, &state)?;
+    let (lost, receipts_unavailable) = runtimes.lost_calls(store, project_id);
     Ok(Status {
         instances: runtimes.tool_instances(project_id),
-        lost: runtimes.lost_calls(store, project_id),
+        lost,
+        receipts_unavailable,
     })
 }
 

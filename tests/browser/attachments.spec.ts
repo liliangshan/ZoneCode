@@ -42,13 +42,7 @@ async function desktop(page: Page) {
           if (command === 'export_history') return args.chatArea === 'main' && args.projectId === projectId && args.labels.length === 6;
           const target = args.input ?? args.target;
           if (target.projectId !== projectId || target.chatArea !== 'main' || target.queueId !== main.queueId || target.generation !== states[0]!.generation) throw 'STALE';
-          if (command === 'reset_context') {
-            if (items.length) throw '当前区域仍有未结束的任务，上下文未重置。';
-            if (main.version !== args.version) throw 'STALE';
-            states[0]!.generation += 2;
-            states[0]!.contextGeneration++;
-            return structuredClone(states[0]);
-          }
+          if (command === 'change_conversation' && items.length) throw '当前工作区还有未结束的任务，请先处理队列。';
           if (command === 'submit_execution') {
             const { text, attachments, submissionId, draftRevision } = args.input;
             if (attachments.some((a: any) => a.name === 'bad.png')) throw '附件不可用，原稿已保留。请重新选择附件。';
@@ -126,7 +120,7 @@ test('attachments: two images, delayed receipt, file chooser, preview and failed
   await action('preview').first().click();
   await expect(queue.locator('.task-queue__preview img')).toHaveJSProperty('naturalWidth', 1);
   await action('preview').first().click();
-  await menu('重置上下文'); await expect(page.locator('.layout-notice')).toContainText('上下文未重置');
+  await menu('创建新会话'); await expect(page.locator('.conversation-error')).toContainText('请先处理队列'); await expect(action('preview')).toHaveCount(2);
   await page.evaluate(() => Reflect.get(window, 'mediaTest').corrupt());
   await expect(queue.locator('[data-attachment-error]')).toContainText('附件缺失或损坏');
   await expect(action('pause')).toHaveCount(0);
@@ -159,7 +153,7 @@ test('attachments: two images, delayed receipt, file chooser, preview and failed
   expect(errors).toEqual([]);
 });
 
-test('history: search and locate, native export and area reset preserve both drafts and original transcript', async ({ page }, info) => {
+test('history: search and locate, and native export preserve both drafts and original transcript', async ({ page }, info) => {
   const { chat, draft, calls, errors, menu, role } = await desktop(page);
   await page.locator('[data-area=parallel]').click();
   // The empty iframe exists before its native port is bound. A drop is meaningful only after admission.
@@ -171,9 +165,6 @@ test('history: search and locate, native export and area reset preserve both dra
   await expect(role('chat-toast')).toContainText('原稿已保留'); await expect(draft).toHaveValue('主区草稿');
   await expect(role('attachments')).toContainText('bad.png'); await role('context-clear').click();
   const trigger = page.getByRole('button', { name: '聊天菜单' });
-  await trigger.press('Enter'); await page.getByRole('button',{name:'重置上下文'}).press('Space');
-  await expect(page.locator('.layout-notice')).toContainText('已重置当前区域'); await expect(trigger).toBeFocused();
-  await expect(role('messages')).toContainText('第一次布局检查'); await expect(draft).toHaveValue('主区草稿');
   await menu('搜索记录');
   const field = page.getByRole('textbox', { name: '搜索记录' });
   await field.fill('并行草稿'); await expect(page.locator('.history-search output')).toHaveText('0/0');
@@ -189,7 +180,6 @@ test('history: search and locate, native export and area reset preserve both dra
   await page.locator('[data-area=parallel]').click(); await expect(draft).toHaveValue('并行草稿'); await expect(role('attachments')).toContainText('drop.png');
   await page.locator('[data-area=main]').click(); await expect(draft).toHaveValue('主区草稿'); await expect(role('attachments')).toBeHidden();
   const actions = await calls();
-  expect(actions.filter(c => c.command === 'reset_context').map(c => c.target.chatArea)).toEqual(['main']);
   const exported = actions.find(c => c.command === 'export_history');
   expect(exported.chatArea).toBe('main'); expect(Object.keys(exported).sort()).toEqual(['chatArea','command','labels','projectId']);
   expect(errors).toEqual([]);

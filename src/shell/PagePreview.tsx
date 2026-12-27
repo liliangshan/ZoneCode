@@ -1,28 +1,15 @@
-import { invoke } from '@tauri-apps/api/core';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { Label } from '../i18n';
 import { useText } from '../i18n/context';
 import { Icon } from './Icon';
 import { CodePreview } from './ShortcutDialog';
+import { follow, send, type Action, type Scope } from './surface';
 import './preview.css';
 
-type Scope = { projectId: string; sessionId: string };
-type Bounds = { x: number; y: number; width: number; height: number };
-type Action = { kind: 'open'; bounds: Bounds; path: string } | { kind: 'layout'; bounds: Bounds }
-  | { kind: 'hide' | 'close' | 'read' | 'capture' | 'reload' | 'back' | 'forward' }
-  | { kind: 'navigate'; path: string } | { kind: 'click'; page: string; target: string };
 type Report = { page: string; width: number; path: string; title: string; text: string; errors: string[];
   controls: { name: string; target: string }[] };
 const unavailable = '预览不可用，页面未验证。请检查入口文件和系统 WebView。文件修改不受影响。';
 const notReady = '页面不可见、未就绪或已变化，请重新读取。';
-let pending: Promise<unknown> = Promise.resolve();
-
-/** Serialize the single native surface across React unmounts, including close during a slow open. */
-function send(scope: Scope, action: Action) {
-  const result = pending.then(() => invoke<unknown>('preview_action', { scope, action }));
-  pending = result.catch(() => undefined);
-  return result;
-}
 
 /** The site's return value is untrusted. Only bounded text and opaque identifiers may reach React. */
 function report(value: unknown): Report {
@@ -31,16 +18,6 @@ function report(value: unknown): Report {
     || ![v.title, v.path, v.text].every(s => typeof s === 'string') || !Array.isArray(v.errors) || !v.errors.every(s => typeof s === 'string')
     || !Array.isArray(v.controls) || v.controls.length > 40 || !v.controls.every(c => typeof c?.name === 'string' && typeof c.target === 'string' && /^[a-f0-9]{24}$/.test(c.target))) throw 'loading';
   return v;
-}
-
-/** Extra native surfaces cannot sit above a shell modal or a collapsed panel. Measure in logical pixels. */
-function measure(slot: HTMLElement): Bounds | undefined {
-  if (document.querySelector('dialog[open]') || document.visibilityState !== 'visible') return;
-  const rect = slot.getBoundingClientRect();
-  const x = Math.ceil(rect.left), y = Math.ceil(rect.top);
-  const width = Math.floor(rect.right) - x, height = Math.floor(rect.bottom) - y;
-  if (x < 0 || y < 48 || width < 100 || height < 64 || x + width > innerWidth || y + height > innerHeight) return;
-  return { x, y, width, height };
 }
 
 /** Keep one live child for this open project. Collapsing only hides it; changing project destroys it. */
@@ -63,18 +40,12 @@ export function PagePreview({ projectId, active }: { projectId: string; active: 
   useLayoutEffect(() => {
     const node = slot.current;
     if (!node || !opened) return;
-    const scope = session.current ?? { projectId, sessionId: crypto.randomUUID() };
-    let live = true, frame = 0, last = '';
-    /** Only emit changed geometry. A hidden document cannot initiate navigation. */
-    function sync() {
-      if (!node || !live) return;
-      const bounds = active ? measure(node) : undefined;
-      const key = JSON.stringify(bounds ?? null);
-      if (last === key) return;
-      last = key;
+    let live = true;
+    /** A hidden document cannot initiate navigation. */
+    const stop = follow(node, active, bounds => {
       if (!bounds && !session.current) return;
       const first = !session.current;
-      session.current = scope;
+      const scope = session.current ??= { projectId, sessionId: crypto.randomUUID() };
       if (bounds) setWidth(bounds.width);
       if (first) setBusy(true);
       const action: Action = !bounds ? { kind: 'hide' } : first ? { kind: 'open', path, bounds } : { kind: 'layout', bounds };
@@ -82,24 +53,18 @@ export function PagePreview({ projectId, active }: { projectId: string; active: 
         if (session.current === scope && first) setBusy(false);
       }, reason => {
         if (session.current !== scope) return;
-        if (first || reason === 'stale') {
+        // A page opened from the files took the view. Open this one again as soon as it is on screen.
+        if (!first && reason === 'stale') {
+          session.current = null; setData(undefined); setImage(undefined);
+          if (live && bounds) retry(v => v + 1);
+        } else if (first) {
           session.current = null; setOpened(false); setBusy(false);
           setError(reason === 'editedUnverified' ? '文件已修改，预览未启动，页面未验证。请检查系统 WebView 后重试。'
             : reason === 'address' ? '只能打开当前项目内的 HTML 相对路径。' : unavailable);
         } else if (live && bounds) setError(notReady);
       });
-    }
-    /** Coalesce layout, window and dialog mutations, including opening the project settings. */
-    function schedule() { cancelAnimationFrame(frame); frame = requestAnimationFrame(sync); }
-    const resize = new ResizeObserver(schedule); resize.observe(node); resize.observe(document.body);
-    const dialogs = new MutationObserver(schedule);
-    dialogs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'data-left', 'data-right'] });
-    window.addEventListener('resize', schedule); document.addEventListener('visibilitychange', sync);
-    sync();
-    return () => {
-      live = false; cancelAnimationFrame(frame); resize.disconnect(); dialogs.disconnect();
-      window.removeEventListener('resize', schedule); document.removeEventListener('visibilitychange', sync);
-    };
+    });
+    return () => { live = false; stop(); };
   }, [projectId, opened, active, mobile, attempt]);
 
   /** Never let a previous page's text or screenshot stand in for a later navigation or failed action. */

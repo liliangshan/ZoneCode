@@ -140,6 +140,7 @@ fn serve(
         assert!(line.starts_with(&format!("POST /v1/{suffix} HTTP/")));
         let mut length = 0;
         let mut version = false;
+        let mut agents = Vec::new();
         loop {
             line.clear();
             assert!(reader.read_line(&mut line).unwrap() > 0);
@@ -153,12 +154,24 @@ fn serve(
             if field.starts_with("anthropic-version:") {
                 version = true;
             }
+            if let Some(value) = field.strip_prefix("user-agent:") {
+                agents.push(value.trim().to_owned());
+            }
+            assert!(
+                !field.starts_with("x-session-id:") && !field.starts_with("x-zcode-app-version:")
+            );
             assert!(!field.starts_with("authorization:") && !field.starts_with("x-api-key:"));
         }
         assert_eq!(version, protocol == Anthropic);
         assert!(length > 0 && length < 65536);
         let mut input = vec![0; length];
         reader.read_exact(&mut input).unwrap();
+        if protocol == V1Response {
+            assert!(input.starts_with(br#"{"model":"local/one","input":"#));
+            assert_eq!(agents, [concat!("zonecode/", env!("CARGO_PKG_VERSION"))]);
+        } else {
+            assert!(agents.is_empty());
+        }
         let req: Value = serde_json::from_slice(&input).unwrap();
         assert_eq!(req["model"], "local/one");
         assert_eq!(req["stream"], streaming);
@@ -199,6 +212,35 @@ fn serve(
             }
         }
     })
+}
+
+/// Check raw bytes, not the parsed map (whose keys are sorted again).
+#[test]
+fn responses_put_model_before_large_input_without_changing_nested_fields() {
+    let target = Target {
+        protocol: V1Response,
+        url: "https://fixture.invalid/v1".into(),
+        model: "fixture/quoted-\"name\"".into(),
+        settings: Default::default(),
+        key: None,
+    };
+    let input = json!({
+        "model":target.model, "input":[{"role":"user","content":"a".repeat(1_800_000)}],
+        "metadata":{"model":"inner"}, "store":false, "temperature":1,
+        "tools":[{"type":"function","strict":false}], "prompt_cache_key":"synthetic"
+    });
+    let req = target.post_stream(&input, None).unwrap();
+    for builder in [req.try_clone().unwrap(), req] {
+        let request = builder.build().unwrap();
+        let bytes = request.body().unwrap().as_bytes().unwrap();
+        assert!(bytes.starts_with(br#"{"model":"fixture/quoted-\"name\"","input":["#));
+        assert_eq!(request.headers().get_all("user-agent").iter().count(), 1);
+        assert_eq!(request.headers()["user-agent"], PRODUCT);
+        assert_eq!(request.headers()["content-type"], "application/json");
+        assert!(serde_json::from_slice::<Value>(bytes).unwrap() == input);
+        let wire = std::str::from_utf8(bytes).unwrap();
+        assert_eq!(wire.matches("\"model\":").count(), 2); // one top-level, one nested
+    }
 }
 
 /// Match the extension's path join for bare roots, versioned gateways and complete endpoints.
@@ -508,4 +550,44 @@ fn providers_edit_disable_reselect_without_network() {
             .choose_models(id, Area::Parallel, &choices, rows[0].revision)
             .is_err()
     );
+}
+
+/// Gateways may omit a zero cache write while reporting reads. The CLI and the extension treat
+/// that response as write 0, so the hit rate can still be shown.
+#[test]
+fn missing_cache_write_with_reported_read_counts_as_zero() {
+    for (usage, cached, write) in [
+        (
+            json!({"input_tokens":1006,"output_tokens":5746,"cache_read_input_tokens":99072}),
+            Some(99072),
+            Some(0),
+        ),
+        (json!({"input_tokens":13,"output_tokens":7}), None, None),
+        (
+            json!({"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":7}),
+            Some(5),
+            Some(7),
+        ),
+        (
+            json!({"input_tokens":10,"cache_read_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":3,"ephemeral_5m_input_tokens":4}}),
+            Some(5),
+            Some(7),
+        ),
+    ] {
+        let mut message = full(Anthropic);
+        message["usage"] = usage;
+        let mut decoder = decode::Decoder::new(Anthropic);
+        decoder.full(&message, &mut |_| {}).unwrap();
+        let answer = decoder
+            .finish(&[Tool {
+                name: "lookup",
+                description: "fixture",
+                schema: json!({}),
+            }])
+            .unwrap();
+        assert_eq!(
+            (answer.usage.cached, answer.usage.cache_write),
+            (cached, write)
+        );
+    }
 }

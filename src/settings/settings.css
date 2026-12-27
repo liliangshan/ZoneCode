@@ -118,9 +118,14 @@
 .quick-menu .quick-value { white-space: normal; text-align: end; }
 .history-menu { width: max-content; max-width: min(310px, calc(100vw - 32px)); }
 .history-menu button { height: auto; min-height: 33px; padding-block: 6px; }
-.sidebar .area-link { height: auto; min-height: 33px; white-space: normal; overflow-wrap: anywhere; text-align: start; padding-block: 4px; }
+.sidebar .quick-menu { font-size: 1rem; }
+.sidebar .area-link { height: auto; min-height: 31px; white-space: normal; overflow-wrap: anywhere; text-align: start; padding-block: 3px; }
 .sidebar .area-link .small-status { flex: none; max-width: 48%; text-align: end; }
-.sidebar .nav-button, .inspector .nav-button { min-height: 33px; height: auto; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.sidebar .nav-button { min-height: 30px; height: auto; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.inspector .nav-button { min-height: 33px; height: auto; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.sidebar .project-open .nav-button { min-height: 26px; }
+.sidebar .restore-project { min-height: 27px; }
+.sidebar .sidebar-foot .nav-button { min-height: 36px; }
 .sidebar .nav-button svg, .inspector .nav-button svg { flex: none; }
 .dialog-content, .provider-empty { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
 @media (max-width: 460px) {

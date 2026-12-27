@@ -19,16 +19,29 @@ pub(super) async fn post(h: &Held, last: &'static str) -> TcpStream {
         tokio::task::spawn_blocking(move || read_post(socket.into_std().unwrap(), "responses"))
             .await
             .unwrap();
+    let input = b["input"].as_array().unwrap();
     if last == PROMPT {
-        assert!(b["instructions"] == "base\nmiddle\ntail");
+        assert_eq!(b["instructions"], "base\nmiddle\ntail");
+        assert_eq!(input.len(), 3);
+        assert!(input[0]["role"] == "user" && input[0]["content"] == PROMPT);
+        assert!(input[1]["role"] == "assistant" && input[1]["content"] == "prior");
+        assert!(input[2]["role"] == "user" && input[2]["content"] == last);
     } else {
         assert_eq!(last, "hold");
-        assert_chat_identity(&b["instructions"], "base\nmiddle\ntail\n");
+        assert_eq!(b["instructions"], "Follow the developer instructions.");
+        assert_eq!(input.len(), 6);
+        assert_chat_identity(developer_text(&input[0]), "base\n\n");
+        assert_eq!(developer_text(&input[2]), "middle");
+        assert_eq!(developer_text(&input[5]), "tail");
+        for (i, role, text) in [
+            (1, "user", PROMPT),
+            (3, "assistant", "prior"),
+            (4, "user", last),
+        ] {
+            assert_eq!(input[i]["role"], role);
+            assert_eq!(input[i]["content"][0]["text"], text);
+        }
     }
-    let input = b["input"].as_array().unwrap();
-    assert!(input.len() == 3 && input[0]["role"] == "user" && input[0]["content"] == PROMPT);
-    assert!(input[1]["role"] == "assistant" && input[1]["content"] == "prior");
-    assert!(input[2]["role"] == "user" && input[2]["content"] == last);
     socket
 }
 

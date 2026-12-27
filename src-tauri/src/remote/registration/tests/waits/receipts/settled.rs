@@ -92,7 +92,7 @@ async fn settled(images: bool, private: bool) -> (Lab, Value, Queue) {
     finish(images, private, "cancelled").await
 }
 
-async fn finish(images: bool, private: bool, outcome: &str) -> (Lab, Value, Queue) {
+pub(super) async fn finish(images: bool, private: bool, outcome: &str) -> (Lab, Value, Queue) {
     let (l, saved) = submitted(images).await;
     let a = l.access();
     let item_id = serde_json::from_value(saved["receipt"]["itemId"].clone()).unwrap();
@@ -310,7 +310,7 @@ async fn verdict(l: &mut Lab, images: bool, saved: &Value, name: &str, expected:
     } else {
         (preflight == Err(expected), writer == Err(expected))
     };
-    assert!(!l.reg.clients.has_review(&a));
+    assert!(!l.reg.now().clients.has_review(&a));
     assert!(evidence(l) == before && !wake.has_changed().unwrap() && files == resources(l));
     assert_eq!(reads + gets, 0);
     let pass = read_ok && wire_ok && photo_ok && writer_ok;

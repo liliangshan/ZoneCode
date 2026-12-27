@@ -7,6 +7,8 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod ownership;
+
 const MAIL: &str = "lab@example.invalid";
 
 /// Create a registered project containing characters which must be encoded in the file URI.
@@ -19,17 +21,25 @@ fn workspace() -> (tempfile::TempDir, Store, Uuid) {
     (root, store, id)
 }
 
-/// Check every request in sequence, retaining no headers or password after the assertion.
+/// One observed request: its path, the application proof it carried, and its body.
+struct Seen {
+    path: String,
+    host: Option<String>,
+    body: Value,
+}
+
+/// Check every request in sequence. A trailing `*` accepts an identifier which only the client knows in advance.
 async fn controller(
     office: &mut Office,
     script: Vec<(&'static str, u16, Value)>,
-) -> JoinHandle<()> {
+) -> JoinHandle<Vec<Seen>> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     office.service.loopback = Some(format!(
         "http://{}/workspace/api/v1",
         listener.local_addr().unwrap()
     ));
     tokio::spawn(async move {
+        let mut seen = Vec::new();
         for (expected, status, response) in script {
             let (stream, _) =
                 tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
@@ -40,10 +50,15 @@ async fn controller(
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             let (method, path) = expected.split_once(' ').unwrap();
-            assert_eq!(
-                line,
-                format!("{method} /workspace/api/v1/{path} HTTP/1.1\r\n")
-            );
+            let asked = line
+                .strip_prefix(&format!("{method} /workspace/api/v1/"))
+                .and_then(|l| l.strip_suffix(" HTTP/1.1\r\n"))
+                .unwrap_or_else(|| panic!("expected {expected}, got {line}"))
+                .to_owned();
+            match path.strip_suffix('*') {
+                Some(prefix) => assert!(asked.starts_with(prefix), "{asked}"),
+                None => assert_eq!(asked, path),
+            }
             let mut length = 0;
             let mut headers = String::new();
             loop {
@@ -62,30 +77,47 @@ async fn controller(
                 headers.contains("authorization: bearer test-session\r\n"),
                 path != "auth/login"
             );
-            let proof = path == "workspaces/ensure" || method == "DELETE";
+            let managed = path.starts_with("computers/") && path.contains("/host/");
+            let grant = path == "workspaces/ensure" || method == "DELETE";
+            let proof = grant || managed;
             assert_eq!(
                 headers.contains("x-computer-credential: test-machine\r\n"),
                 proof
             );
             assert_eq!(headers.contains("x-computer-version: 1\r\n"), proof);
+            let header = |name: &str| {
+                let value = headers.lines().find_map(|l| l.strip_prefix(name));
+                value.map(str::to_owned)
+            };
+            let host = header("x-host-credential: ");
+            assert!(host.is_none() || proof);
+            assert_eq!(host.is_some(), header("x-host-id: ").is_some());
+            assert_eq!(host.is_some(), header("x-host-version: ").is_some());
             let mut data = vec![0; length];
             reader.read_exact(&mut data).await.unwrap();
+            let mut body = Value::Null;
             if method == "GET" {
                 assert!(data.is_empty());
             } else {
-                let body: Value = serde_json::from_slice(&data).unwrap();
+                body = serde_json::from_slice(&data).unwrap();
                 if path == "auth/login" {
                     assert_eq!(body["kind"], "extension");
                     assert_eq!(body["email"], MAIL);
                     assert!(body["password"] == "mock-only");
-                } else {
+                } else if !["/enroll", "/link", "/correct", "/begin", "/force"]
+                    .iter()
+                    .any(|step| managed && path.ends_with(step))
+                {
                     assert!(body.get("password").is_none());
                 }
                 if path == "computers" {
-                    assert_eq!(body["name"], "Desk");
+                    assert!(body["name"].as_str().unwrap().starts_with("Desk"));
                     assert!(body["requestID"].as_str().unwrap().len() >= 16);
                 }
-                if proof {
+                if grant {
+                    // Volume evidence is accepted only together with the proof of this application.
+                    let described = method == "POST" && host.is_some();
+                    assert_eq!(body.get("root").is_some(), described);
                     let uri = body["workspacePath"].as_str().unwrap();
                     assert!(uri.starts_with("file:///") && uri.ends_with("/demo%20%231"));
                     let main = body["chatArea"] == "main";
@@ -108,9 +140,15 @@ async fn controller(
                     assert!(body.get("workspacePath").is_none());
                 }
             }
+            seen.push(Seen {
+                path: asked,
+                host,
+                body,
+            });
             let reply = response.to_string();
             reader.get_mut().write_all(format!("HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();
         }
+        seen
     })
 }
 
@@ -137,16 +175,24 @@ async fn send(office: &Office, store: &Store, action: Action) -> Snapshot {
     for private in [
         "test-session",
         "test-machine",
+        "host-secret",
         "mock-only",
         "Not the account label",
-        "file:///",
     ] {
         assert!(!text.contains(private));
+    }
+    // Only a review or an answer shows paths, and only those which other computers registered.
+    let shown = result.review.is_some() || result.answer.is_some();
+    assert!(shown || !text.contains("file:///"));
+    for project in store.list_projects().unwrap() {
+        let uri = store.office_directory(project.project_id).unwrap();
+        assert!(!text.contains(&uri));
     }
     result
 }
 
-/// A login, a read and a confirmed grant are separate steps; neither registration nor a grant means online.
+/// A login, a read and a confirmed grant are separate steps. None of them is a connection, and what the controller's list
+/// says about the computer is not one either.
 #[tokio::test]
 async fn consent_presence_disconnect_and_revoke() {
     let (_dir, store, id) = workspace();
@@ -162,6 +208,8 @@ async fn consent_presence_disconnect_and_revoke() {
     let server=controller(&mut office,vec![
         ("POST auth/login",200,login_receipt()),("GET workspaces",200,empty.clone()),("GET workspaces",200,empty.clone()),
         ("POST computers",200,json!({"name":"Desk","id":"device","credential":"test-machine","identityVersion":1})),
+        // A controller from before the application proof. The original registration has to keep working.
+        ("POST computers/device/host/challenge",404,json!({"code":"NOT_FOUND"})),
         ("POST workspaces/ensure",200,json!({"ok":true})),("GET workspaces",200,partial),
         ("POST workspaces/ensure",200,json!({"ok":true})),("GET workspaces",200,granted.clone()),
         ("GET workspaces",200,granted.clone()),("GET computers",200,online),
@@ -174,6 +222,7 @@ async fn consent_presence_disconnect_and_revoke() {
     assert!(before.email.is_none());
     let signed = send(&office, &store, login()).await;
     assert_eq!(signed.email.as_deref(), Some(MAIL));
+    assert_eq!(json!([before.route, signed.route]), json!([null, "cn"]));
     assert!(signed.grants.is_empty());
     assert_eq!(
         office
@@ -192,28 +241,27 @@ async fn consent_presence_disconnect_and_revoke() {
     );
     let catalog = send(&office, &store, Action::Refresh {}).await;
     assert_eq!(catalog.grants[&id], Grant::Unauthorized);
-    assert_eq!(catalog.connection, Connection::Disconnected);
+    assert!(catalog.checked);
     let confirmed = send(&office, &store, grant()).await;
     assert_eq!(confirmed.problem, None);
     assert_eq!(confirmed.grants[&id], Grant::Authorized);
-    assert_eq!(confirmed.connection, Connection::Offline);
+    assert_eq!(confirmed.remote, Remote::Disconnected);
     assert_eq!(
         send(&office, &store, grant()).await.problem,
         Some(Issue::Stale)
     );
     let mut restored = Session::default();
     Office::load(&office.vault, &mut restored).unwrap();
-    assert_eq!(restored.snapshot(None).computer.as_deref(), Some("Desk"));
-    assert_eq!(
-        send(&office, &store, Action::Refresh {}).await.connection,
-        Connection::Online
-    );
+    let shown = restored.snapshot(1, Remote::Disconnected, None);
+    assert_eq!(shown.computer.as_deref(), Some("Desk"));
+    let listed = send(&office, &store, Action::Refresh {}).await;
+    assert!(listed.checked && listed.remote == Remote::Disconnected);
     let down = send(&office, &store, Action::Refresh {}).await;
     assert_eq!(down.problem, Some(Issue::Offline));
     assert_eq!(down.email.as_deref(), Some(MAIL));
-    assert_eq!(down.connection, Connection::Unavailable);
+    assert!(!down.checked && down.grants[&id] == Grant::Authorized);
     let back = send(&office, &store, Action::Refresh {}).await;
-    assert_eq!(back.connection, Connection::Offline);
+    assert!(back.checked && back.turn > down.turn);
     assert_eq!(back.email.as_deref(), Some(MAIL));
     assert_eq!(
         send(&office, &store, Action::Revoke { project_id: id })
@@ -278,7 +326,7 @@ async fn locked_storage_and_unauthorized_inputs() {
     let (_dir, store, id) = workspace();
     let office = Office::new(false);
     office.vault.write(ACCOUNT, Some(&false)).unwrap();
-    office.session.try_lock().unwrap().locked = true;
+    office.session.try_write().unwrap().locked = true;
     assert_eq!(
         send(&office, &store, Action::Refresh {}).await.problem,
         Some(Issue::Vault)
@@ -301,8 +349,29 @@ async fn locked_storage_and_unauthorized_inputs() {
         json!({"kind":"authorize","projectId":id,"name":"Desk","workspacePath":"file:///tmp"}),
         json!({"kind":"refresh","token":"invalid"}),
         json!({"kind":"login","route":"elsewhere","email":MAIL,"password":"mock-only"}),
+        json!({"kind":"inspect","projectId":id,"name":"Desk","root":{"workspacePath":"file:///tmp"}}),
+        json!({"kind":"answer","computerId":"other","same":true,"revision":1}),
+        json!({"kind":"relate","password":"mock-only","computerId":"other"}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"begin","password":"mock-only","computers":["other"]}}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"cancel","operationId":Uuid::nil()}}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"force"}}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"switch","confirmation":"proof"}}),
+        json!({"kind":"revoke","projectId":id,"bindingId":"other"}),
     ] {
         assert!(serde_json::from_value::<Action>(input).is_err());
+    }
+    // Exactly what the page sends for each ownership step.
+    for input in [
+        json!({"kind":"inspect","projectId":id,"name":"Desk"}),
+        json!({"kind":"answer","computerId":"other","same":false}),
+        json!({"kind":"relate","password":"mock-only"}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"switch"}}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"begin","password":"mock-only"}}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"confirm","accept":"list"}}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"cancel"}}),
+        json!({"kind":"takeover","projectId":id,"step":{"kind":"check"}}),
+    ] {
+        assert!(serde_json::from_value::<Action>(input).is_ok());
     }
 }
 
@@ -316,6 +385,8 @@ fn exact_directory_evidence() {
         name: "Desk".into(),
         identity_version: 1,
         credential: "test-machine".into(),
+        host: None,
+        different: Vec::new(),
     };
     let row = || Directory {
         computer_id: "device".into(),
@@ -325,12 +396,13 @@ fn exact_directory_evidence() {
         conversation_id: "main".into(),
         target: target(id),
         target_version: 1,
+        change_id: None,
         computer_name: "Desk".into(),
         online: false,
-        status_epoch: String::new(),
+        owner: None,
     };
     let classify = |rows: &[Directory], device: Option<&Machine>, id, path: &str| {
-        routing::classify(rows, device, id, path, None, None)
+        routing::classify(rows, device, id, path, None)
     };
     assert_eq!(classify(&[row()], None, id, path), Grant::Conflict);
     assert_eq!(
@@ -365,60 +437,221 @@ fn exact_directory_evidence() {
     ] {
         assert_eq!(classify(&[other], Some(&device), id, path), Grant::Conflict);
     }
+    // A managed directory belongs to one application. The proof of the computer alone is not enough.
+    let owned = |host: &str| Directory {
+        owner: Some(service::Owner {
+            host_id: host.into(),
+            binding_id: "binding".into(),
+            revision: 1,
+            product: "zonecode".into(),
+        }),
+        ..row()
+    };
+    let mut proven = device.clone();
+    proven.host = Some(HostProof {
+        id: "mine".into(),
+        computer_id: "device".into(),
+        identity_version: 1,
+        version: 1,
+        credential: "host-secret".into(),
+    });
+    let of = |device: &Machine, host: &str| classify(&[owned(host)], Some(device), id, path);
+    assert_eq!(of(&proven, "mine"), Grant::MainOnly);
+    assert_eq!(of(&proven, "theirs"), Grant::Conflict);
+    assert_eq!(of(&device, "mine"), Grant::Conflict);
+    // Another machine may use the same path, but only after the user said that it is another machine.
+    let other = || Directory {
+        computer_id: "other".into(),
+        ..row()
+    };
+    let mut apart = device.clone();
+    apart.different = vec![Other::new("other", "Laptop", false).unwrap()];
+    assert_eq!(
+        classify(&[other()], Some(&apart), id, path),
+        Grant::Unauthorized
+    );
+    assert_eq!(
+        classify(&[other(), row()], Some(&apart), id, path),
+        Grant::MainOnly
+    );
+    assert_eq!(registered_name(&[other()], Some(&apart), path), None);
+
+    // Only somebody else is named and nothing is left for this application. Two claims at once do not prove that, and
+    // neither does a record that another product has written or one that this application cannot compare with its own.
+    let foreign = Directory {
+        directory_binding: false,
+        ..other()
+    };
+    for (device, rows, gone) in [
+        (&proven, vec![owned("theirs")], true),
+        (&proven, vec![other()], true),
+        (&proven, vec![], false),
+        (&proven, vec![row()], false),
+        (&proven, vec![owned("mine")], false),
+        (&proven, vec![owned("mine"), other()], false),
+        (&proven, vec![owned("theirs"), foreign], false),
+        (&device, vec![owned("theirs")], false),
+        (&apart, vec![other()], false),
+    ] {
+        assert_eq!(moved(&rows, device, path), gone);
+    }
 }
 
-/// Check both area targets against a locally pinned epoch; the catalog alone never establishes a receiver.
+/// The window names another application only by the controller's record. A computer that is only registered, two
+/// applications at once and what may be an earlier registration of this one stay without a name.
 #[test]
-fn both_routes_must_match_the_same_live_epoch() {
-    let id = Uuid::new_v4();
-    let parallel = Uuid::new_v4();
+fn only_a_record_names_another_application() {
+    let path = "file:///demo/site";
+    let row = |computer: &str, owner: Option<(&str, &str)>| Directory {
+        computer_id: computer.into(),
+        workspace_path: path.into(),
+        directory_binding: true,
+        chat_area: "main".into(),
+        conversation_id: "main".into(),
+        target: "theirs".into(),
+        target_version: 1,
+        change_id: None,
+        computer_name: format!("Computer {computer}"),
+        online: true,
+        owner: owner.map(|(host, product)| service::Owner {
+            host_id: host.into(),
+            binding_id: "binding".into(),
+            revision: 1,
+            product: product.into(),
+        }),
+    };
+    let unproven = Machine {
+        id: "device".into(),
+        name: "Desk".into(),
+        identity_version: 1,
+        credential: "test-machine".into(),
+        host: None,
+        different: Vec::new(),
+    };
+    let mut proven = unproven.clone();
+    proven.host = Some(HostProof {
+        id: "mine".into(),
+        computer_id: "device".into(),
+        identity_version: 1,
+        version: 1,
+        credential: "host-secret".into(),
+    });
+    let mut apart = proven.clone();
+    apart.different = vec![Other::new("studio", "Studio", true).unwrap()];
+    let studio = |product: &str| row("studio", Some(("theirs", product)));
+    let vscode = json!({"computer":"Computer studio","product":"vscode"});
+    let here = json!({"computer":"Computer device","product":"zonecode"});
+    for (device, rows, name) in [
+        (
+            Some(&proven),
+            vec![studio("vscode"), studio("vscode")],
+            Some(&vscode),
+        ),
+        (
+            Some(&proven),
+            vec![row("device", Some(("theirs", "zonecode")))],
+            Some(&here),
+        ),
+        (
+            Some(&proven),
+            vec![row("device", Some(("mine", "zonecode")))],
+            None,
+        ),
+        (Some(&proven), vec![], None),
+        (Some(&proven), vec![row("studio", None)], None),
+        (
+            Some(&proven),
+            vec![studio("vscode"), row("studio", None)],
+            None,
+        ),
+        (
+            Some(&proven),
+            vec![studio("vscode"), row("laptop", Some(("other", "vscode")))],
+            None,
+        ),
+        (Some(&proven), vec![studio("vscode"), studio("web")], None),
+        (Some(&proven), vec![studio("")], None),
+        (Some(&proven), vec![studio(&"p".repeat(33))], None),
+        (Some(&apart), vec![studio("vscode")], None),
+        (Some(&unproven), vec![studio("vscode")], Some(&vscode)),
+        (Some(&unproven), vec![studio("zonecode")], None),
+        (None, vec![studio("vscode")], Some(&vscode)),
+        (None, vec![studio("zonecode")], None),
+    ] {
+        let held = routing::held(&rows, device, path);
+        assert_eq!(held.map(|held| json!(held)).as_ref(), name);
+        assert_eq!(routing::held(&rows, device, "file:///demo/other"), None);
+    }
+}
+
+/// Both areas have to be those of this directory. The list shows an open directory as online, which takes nothing away from
+/// its recorded application. Without a record it means that somebody else uses the directory.
+#[test]
+fn both_routes_must_match_whoever_is_online() {
+    let (id, parallel) = (Uuid::new_v4(), Uuid::new_v4());
     let path = "file:///demo/site";
     let device = Machine {
         id: "device".into(),
         name: "Desk".into(),
         identity_version: 1,
         credential: "test-machine".into(),
+        host: Some(HostProof {
+            id: "mine".into(),
+            computer_id: "device".into(),
+            identity_version: 1,
+            version: 1,
+            credential: "host-secret".into(),
+        }),
+        different: Vec::new(),
     };
-    let live = |binding: Binding| Directory {
-        computer_id: device.id.clone(),
-        computer_name: device.name.clone(),
-        workspace_path: path.into(),
-        directory_binding: true,
-        chat_area: binding.area.name().into(),
-        conversation_id: binding.conversation,
-        target: binding.target,
-        target_version: binding.version,
-        online: true,
-        status_epoch: "current".into(),
+    let rows = |online: bool, host: Option<&str>| {
+        [Binding::main(id), Binding::parallel(id, parallel)].map(|binding| Directory {
+            computer_id: device.id.clone(),
+            computer_name: device.name.clone(),
+            workspace_path: path.into(),
+            directory_binding: true,
+            chat_area: binding.area.name().into(),
+            conversation_id: binding.conversation,
+            target: binding.target,
+            target_version: binding.version,
+            change_id: None,
+            online,
+            owner: host.map(|host| service::Owner {
+                host_id: host.into(),
+                binding_id: "binding".into(),
+                revision: 1,
+                product: "zonecode".into(),
+            }),
+        })
     };
-    let pair = || {
-        [
-            live(Binding::main(id)),
-            live(Binding::parallel(id, parallel)),
-        ]
-    };
-    let check = |rows: &[Directory], epoch: Option<&str>| {
-        classify(rows, Some(&device), id, path, Some(parallel), epoch)
-    };
-    assert_eq!(check(&pair(), Some("current")), Grant::Authorized);
-    assert_eq!(check(&pair(), None), Grant::Conflict);
-    assert_eq!(check(&pair(), Some("previous")), Grant::Conflict);
-    assert_eq!(check(&pair()[..1], Some("current")), Grant::Conflict);
-    for index in 0..2 {
-        for mutation in 0..8 {
+    let check = |rows: &[Directory]| classify(rows, Some(&device), id, path, Some(parallel));
+    for (online, host, grant) in [
+        (false, Some("mine"), Grant::Authorized),
+        (true, Some("mine"), Grant::Authorized),
+        (false, Some("theirs"), Grant::Conflict),
+        (true, Some("theirs"), Grant::Conflict),
+        (false, None, Grant::Authorized),
+        (true, None, Grant::Conflict),
+    ] {
+        assert_eq!(check(&rows(online, host)), grant, "{online} {host:?}");
+    }
+    for online in [false, true] {
+        let pair = || rows(online, Some("mine"));
+        assert_eq!(check(&pair()[..1]), Grant::MainOnly);
+        assert_eq!(check(&pair()[1..]), Grant::Conflict);
+        for (index, mutation) in (0..2).flat_map(|i| (0..7).map(move |m| (i, m))) {
             let mut rows = pair();
             let other = 1 - index;
             match mutation {
-                0 => rows[index].status_epoch = "previous".into(),
-                1 => rows[index].target_version += 1,
-                2 => rows[index].target = rows[other].target.clone(),
-                3 => rows[index].chat_area = rows[other].chat_area.clone(),
-                4 => rows[index].conversation_id = rows[other].conversation_id.clone(),
-                5 => rows[index].computer_id = "foreign".into(),
-                6 => rows[index].workspace_path = "file:///demo/%73ite".into(),
-                _ => rows[index].online = false,
+                0 => rows[index].target_version += 1,
+                1 => rows[index].target = rows[other].target.clone(),
+                2 => rows[index].chat_area = rows[other].chat_area.clone(),
+                3 => rows[index].conversation_id = rows[other].conversation_id.clone(),
+                4 => rows[index].computer_id = "foreign".into(),
+                5 => rows[index].workspace_path = "file:///demo/%73ite".into(),
+                _ => rows[index].directory_binding = false,
             }
-            assert_eq!(check(&rows, Some("current")), Grant::Conflict);
+            assert_eq!(check(&rows), Grant::Conflict, "{index} {mutation}");
         }
     }
 }
@@ -474,6 +707,50 @@ fn durable_conversation_is_not_a_cli_or_queue_id() {
     assert_ne!(different.parallel_conversation_id, Some(assigned));
 }
 
+/// A decision about one directory ends what was allowed there. Only another login, computer or application ends it all.
+#[test]
+fn rights_end_with_their_directory_or_with_the_login() {
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut state = Session::default();
+    for id in [a, b] {
+        state.managed.insert(id, (id.to_string(), 1));
+        state.set_grant(id, Grant::Authorized);
+    }
+    let (read, connection) = (Epoch::capture(&state), Epoch::lasting(&state));
+    let mut rights = [a, b].map(|id| Epoch::project(&state, id).unwrap());
+    let live =
+        |state: &Session, rights: &[Epoch]| rights.iter().map(|e| e.check(state).is_ok()).collect();
+    let live: &dyn Fn(&Session, &[Epoch]) -> Vec<bool> = &live;
+    // Another view overtakes reads and decisions. Reading the same grants again takes nothing away.
+    state.revise();
+    for id in [a, b] {
+        state.set_grant(id, Grant::Authorized);
+    }
+    assert_eq!(read.check(&state), Err(Issue::Stale));
+    assert!(read.live().is_err() && connection.check(&state).is_ok());
+    assert_eq!(live(&state, &rights), [true, true]);
+    // A grant that is given again starts anew. It does not revive what had ended.
+    for grant in [
+        Grant::Unknown,
+        Grant::Unauthorized,
+        Grant::Conflict,
+        Grant::MainOnly,
+    ] {
+        state.set_grant(a, grant);
+        assert_eq!(live(&state, &rights), [false, true], "{grant:?}");
+        assert!(Epoch::project(&state, a).is_err());
+        state.set_grant(a, Grant::Authorized);
+        assert_eq!(live(&state, &rights), [false, true], "{grant:?}");
+        rights[0] = Epoch::project(&state, a).unwrap();
+    }
+    state.managed.get_mut(&b).unwrap().1 = 2;
+    state.align(b);
+    assert_eq!(live(&state, &rights), [true, false]);
+    state.fence();
+    assert_eq!(live(&state, &rights), [false, false]);
+    assert_eq!(connection.check(&state), Err(Issue::Stale));
+}
+
 /// A competing registration arriving after consent must prevent even the first computer creation.
 #[tokio::test]
 async fn competing_host_cancels_stale_consent() {
@@ -506,7 +783,7 @@ async fn competing_host_cancels_stale_consent() {
     assert_eq!(result.problem, Some(Issue::Conflict));
     assert_eq!(result.grants[&id], Grant::Conflict);
     assert_eq!(result.registered_computers[&id], "Studio");
-    assert!(result.computer.is_none());
+    assert!(result.held.is_empty() && result.computer.is_none());
     server.await.unwrap();
 }
 
@@ -552,7 +829,7 @@ async fn isolated_workspace_controller() {
             assert_eq!(receipt.grants[&id], Grant::Authorized);
         } else {
             assert_eq!(catalog.computer.as_deref(), Some("Desk"));
-            assert_eq!(catalog.connection, Connection::Offline);
+            assert_eq!(catalog.remote, Remote::Disconnected);
             assert_eq!(catalog.grants[&id], Grant::Authorized);
             let receipt = send(&office, &store, Action::Revoke { project_id: id }).await;
             assert_eq!(receipt.problem, None);

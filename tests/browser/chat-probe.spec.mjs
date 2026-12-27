@@ -626,7 +626,8 @@ test('queue batch: 55 rows keep scroll, header and read-only controls across lan
   await publish();
   await page.evaluate(()=>probe.wire.deliver({type:'chat/running',running:true},undefined,{executionId:'owner'}));
   await expect(queue.locator('li')).toHaveCount(55);
-  await expect(queue.locator('progress')).toHaveCSS('height','3px');
+  await expect(queue.getByRole('progressbar')).toHaveAccessibleName(/0\/55/);
+  await expect(queue.locator('progress')).toHaveCSS('clip-path','inset(50%)');
   await list.evaluate(el=>{ el.scrollTop=850; });
   const position=()=>list.evaluate(el=>{
     const top=el.getBoundingClientRect().top, first=Array.from(el.children).find(row=>row.getBoundingClientRect().bottom>top);

@@ -1,4 +1,4 @@
-//! Compare production layouts with and without empty transcript slots. Never render the candidate.
+//! Compare production layouts with and without empty transcript slots.
 use super::*;
 
 fn slots(mut raw: Value) -> Value {
@@ -57,17 +57,26 @@ fn z66_empty_arrays_preserve_the_original_system_field_and_wire() {
             if let Some(top) = top {
                 raw["system"] = top;
             }
-            let (_, original) = admit(&request, raw.clone(), None).unwrap();
+            let (layout, original) = admit(&request, raw.clone(), None).unwrap();
             assert!(original == raw);
-            let control = render(&request, &original).unwrap();
+            let control = render(&request, layout, &original).unwrap();
             let key = if p == V1Response { "input" } else { "messages" };
             let count = |body: &Value| body[key].as_array().unwrap().len();
-            let pass = mode == (Passthrough, false);
-            let row =
-                !raw["system"].is_null() && (p == OpenaiCompatible || p == V1Response && pass);
+            let row = match p {
+                V1Response => matches!(i, 3 | 5),
+                OpenaiCompatible => !raw["system"].is_null(),
+                Anthropic => false,
+            };
             assert_eq!(count(&control), 1 + usize::from(row));
             if row {
-                assert!(control[key][0]["role"] == "system");
+                assert_eq!(
+                    control[key][0]["role"],
+                    if p == V1Response {
+                        "developer"
+                    } else {
+                        "system"
+                    }
+                );
             }
             if p == Anthropic {
                 let mut expected = raw.get("system").cloned();
@@ -82,7 +91,7 @@ fn z66_empty_arrays_preserve_the_original_system_field_and_wire() {
             }
             assert_eq!(
                 control.get("instructions").is_some(),
-                p == V1Response && !pass && matches!(i, 3 | 5)
+                p == V1Response && matches!(i, 3 | 5)
             );
             let keyed = p != Anthropic && mode.1 && matches!(i, 3 | 5);
             assert_eq!(control.get("prompt_cache_key").is_some(), keyed);
@@ -96,10 +105,10 @@ fn z66_empty_arrays_preserve_the_original_system_field_and_wire() {
                 .unwrap()
                 .insert(0, json!({"role":"system","content":[]}));
             for input in [one, slots(raw)] {
-                let (_, view) = admit(&request, input, None).unwrap();
+                let (layout, view) = admit(&request, input, None).unwrap();
                 assert!(view["messages"] == original["messages"]);
                 changed_view += usize::from(view != original);
-                let wire = render(&request, &view).unwrap();
+                let wire = render(&request, layout, &view).unwrap();
                 added += count(&wire).saturating_sub(count(&control));
                 added_field += usize::from(i < 2 && wire["system"].is_array());
                 changed[i] += usize::from(wire != control);
@@ -124,45 +133,65 @@ fn z66_text_is_not_a_slot_and_invalid_history_still_fails() {
             .as_array_mut()
             .unwrap()
             .insert(2, json!({"role":"system","content":"　"}));
-        let (_, view) = admit(&request, raw.clone(), None).unwrap();
+        let (layout, view) = admit(&request, raw.clone(), None).unwrap();
         let (_, padded) = admit(&request, slots(raw.clone()), None).unwrap();
         assert!(view == padded);
         let parts = view["system"].as_array().unwrap();
-        assert!(
-            parts.len() == 5
-                && parts[0] == raw["system"][0]
-                && parts[1]["text"] == "　"
-                && parts[2] == raw["messages"][3]["content"][0]
-                && parts[3] == raw["messages"][4]["content"][0]
-                && parts[4]["text"] == "tail"
-        );
-        let wire = render(&request, &padded).unwrap();
-        assert!(wire == render(&request, &view).unwrap());
+        if p == V1Response {
+            assert_eq!(view, raw);
+        } else {
+            assert_eq!(parts.len(), 5);
+            assert_eq!(parts[0], raw["system"][0]);
+            assert_eq!(parts[1]["text"], "　");
+            assert_eq!(parts[2], raw["messages"][3]["content"][0]);
+            assert_eq!(parts[3], raw["messages"][4]["content"][0]);
+            assert_eq!(parts[4]["text"], "tail");
+        }
+        let wire = render(&request, layout, &padded).unwrap();
+        assert!(wire == render(&request, layout, &view).unwrap());
         let flat = "fixed\n　\n\n  note\n\ntail";
         let pass = mode == (Passthrough, false);
         let key = if p == V1Response { "input" } else { "messages" };
         let rows = wire[key].as_array().unwrap();
-        assert!(!rows.iter().any(|row| row["role"] == "developer"));
-        let structured = if p == Anthropic {
-            Some(&wire["system"])
-        } else if pass {
-            Some(&rows[0]["content"])
-        } else {
-            None
-        };
-        if let Some(blocks) = structured {
-            assert_eq!(blocks.as_array().unwrap().len(), parts.len());
-            for (index, part) in parts.iter().enumerate() {
-                assert!(blocks[index]["text"] == part["text"]);
-                assert_eq!(
-                    blocks[index].get("cache_control").is_some(),
-                    mode.0 != Off && matches!(index, 0 | 2 | 3)
-                );
+        if p == V1Response {
+            assert_eq!(wire["instructions"], SHORT);
+            assert_eq!(
+                roles(&wire),
+                [
+                    "developer",
+                    "user",
+                    "assistant",
+                    "developer",
+                    "developer",
+                    "user",
+                    "developer"
+                ]
+            );
+            for (i, wanted) in [(0, "fixed"), (3, ""), (4, "  note\n"), (6, "tail")] {
+                let part = &rows[i]["content"][0];
+                assert_eq!(part["type"], "input_text");
+                assert_eq!(part["text"], wanted);
+                assert_eq!(part.get("cache_control").is_some(), pass && i != 6);
             }
-        } else if p == V1Response {
-            assert!(wire["instructions"] == flat && rows.len() == 3);
         } else {
-            assert!(rows[0]["content"] == flat && rows.len() == 4);
+            assert!(!rows.iter().any(|row| row["role"] == "developer"));
+            if p == Anthropic || pass {
+                let blocks = if p == Anthropic {
+                    &wire["system"]
+                } else {
+                    &rows[0]["content"]
+                };
+                assert_eq!(blocks.as_array().unwrap().len(), parts.len());
+                for (index, part) in parts.iter().enumerate() {
+                    assert_eq!(blocks[index]["text"], part["text"]);
+                    assert_eq!(
+                        blocks[index].get("cache_control").is_some(),
+                        mode.0 != Off && matches!(index, 0 | 2 | 3)
+                    );
+                }
+            } else {
+                assert!(rows[0]["content"] == flat && rows.len() == 4);
+            }
         }
         if p != Anthropic && mode.1 {
             assert!(wire["prompt_cache_key"] == json!(session));
@@ -174,14 +203,19 @@ fn z66_text_is_not_a_slot_and_invalid_history_still_fails() {
         for top in [json!(false), json!({}), json!(3)] {
             let mut illegal = slots(source());
             illegal["system"] = top;
-            assert!(admission_view(illegal).is_none());
+            assert!(admit(&request, illegal, None).is_none());
         }
         for text in ["", "　", "\t"] {
             let mut explicit = slots(source());
             explicit["system"] = Value::Null;
             explicit["messages"][1]["content"] = json!(text);
             let (_, normalized) = admit(&request, explicit, None).unwrap();
-            assert!(normalized["system"] == json!([{"type":"text","text":text}]));
+            if p == V1Response {
+                assert!(normalized["system"].is_null());
+                assert_eq!(normalized["messages"][0]["content"], text);
+            } else {
+                assert_eq!(normalized["system"], json!([{"type":"text","text":text}]));
+            }
         }
     });
 }
@@ -214,10 +248,10 @@ fn z66_slots_keep_bound_images_and_tool_results_in_order() {
             }
             let padded = slots(raw.clone());
             let (_, original) = admit(&request, raw.clone(), expected).unwrap();
-            let (_, view) = admit(&request, padded.clone(), expected).unwrap();
+            let (layout, view) = admit(&request, padded.clone(), expected).unwrap();
             assert!(view["messages"] == raw["messages"] && view["tools"] == raw["tools"]);
-            let wire = render(&request, &view).unwrap();
-            changed += usize::from(wire != render(&request, &original).unwrap());
+            let wire = render(&request, layout, &view).unwrap();
+            changed += usize::from(wire != render(&request, layout, &original).unwrap());
             let rows = wire[if p == V1Response { "input" } else { "messages" }]
                 .as_array()
                 .unwrap();

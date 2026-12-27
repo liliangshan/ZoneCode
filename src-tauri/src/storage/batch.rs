@@ -354,6 +354,22 @@ pub(super) fn prepare_display_for_save(
         b.next_number += 1;
         b.rows.push(row);
     }
+    // A force-continue inserts a fresh message *before* the waiting tail. Start
+    // a new display batch in actual FIFO order rather than appending it after
+    // those rows. Previous terminal receipts stay in task history.
+    let follow_up = next.items.first().is_some_and(|head| {
+        let Some(id) = uuid(&head["itemId"]) else {
+            return false;
+        };
+        !before.live.contains_key(&id)
+            && after
+                .receipts
+                .get(&id)
+                .is_some_and(|pos| next.submissions[*pos].get("followUpOf").is_some())
+    });
+    if follow_up {
+        batch = Batch::pending(next, &after);
+    }
     if let Some(b) = batch.as_mut() {
         b.at_version = next.version;
         for row in &b.rows {

@@ -59,7 +59,7 @@ for (const imageRecovery of ['claim', 'settlement', 'held'] as const) {
         expect(await row.evaluate(el => {
           const css = getComputedStyle(el);
           return [css.fontSize, css.borderTopWidth, css.paddingTop, css.alignItems];
-        })).toEqual(['12px','1px','5px','center']);
+        })).toEqual(['12px','0px','0px','flex-start']);
         await expect(input).toHaveValue(draft);
         if ((language === 'zh-cn' && theme === 'dark' && width === 760) ||
             (language === 'de' && theme === 'light' && width === 320)) {

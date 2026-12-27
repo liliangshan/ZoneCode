@@ -4,7 +4,7 @@ const secret = 'fixture-password';
 const mysql = JSON.stringify({ command: 'npx', args: ['-y', '@liangshanli/mcp-server-mysql'], env: { MYSQL_HOST: 'db', MYSQL_USER: 'app', MYSQL_PASSWORD: secret } }, null, 2);
 
 /** Bind the real desktop shell and chat frame to an isolated IPC double. No program, file or credential is used. */
-async function desktop(page: Page, options: { rows?: boolean; fault?: string; language?: string } = {}) {
+async function desktop(page: Page, options: { rows?: boolean; fault?: string; language?: string; unreadable?: boolean } = {}) {
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(({ mysql, options }) => {
@@ -19,7 +19,7 @@ async function desktop(page: Page, options: { rows?: boolean; fault?: string; la
     const row = (label: string, more = {}) => ({ label, kind: 'npx', preset: null as string | null, enabled: true, ready: true, tools: 3, readAt: 1766430000000, failure: null as any, off: [] as string[], content: mysql, list: tools(), ...more });
     let fault = options.fault, version = 1, id = 0;
     const saved = options.rows ? [row('mysql', { preset: 'mysql' }), row('remote_' + 'x'.repeat(16), { kind: 'http', enabled: false }), row('old', { ready: false, list: null })] : [] as any[];
-    const fixture = { calls, saved, files: [] as any[], instances: [] as any[], lost: [] as any[], race: false, next: null as any, hold: false, full: false, release: null as null | (() => void), bump: () => { version++; } };
+    const fixture = { calls, saved, unreadable: options.unreadable, files: [] as any[], instances: [] as any[], lost: [] as any[], race: false, next: null as any, hold: false, full: false, release: null as null | (() => void), bump: () => { version++; } };
     const view = () => ({ revision: `r${version}`, rows: saved.map(({ content, list, ...rest }: any) => rest),
       usage: { tools: saved.filter((r: any) => r.enabled && r.ready).length * 3, tokens: 1234, maxTools: fixture.full ? 5 : 100, maxTokens: 20000,
         common: saved.flatMap((r: any) => r.enabled && r.list || []).filter((t: any) => t.common && t.enabled).length } });
@@ -30,10 +30,10 @@ async function desktop(page: Page, options: { rows?: boolean; fault?: string; la
           if (command === 'runtime_states') return states;
           if (command === 'load_preferences') return options.language ? { theme: 'system', language: options.language, size: 'normal', uiFont: 'system', chatFont: 'inherit' } : null;
           if (command === 'list_providers') return [{ id: providerId, revision, enabled: true, name: '本机服务', protocol: 'anthropic', models: ['local'], defaultModel: 'local' }];
-          if (command === 'load_area') return { ...args, state: 'open', messages: [], selection: { normal: null, taskFlow: null, compaction: null },
+          if (command === 'load_area') return { ...args, state: 'open', receiptsUnavailable: options.unreadable, messages: [], selection: { normal: null, taskFlow: null, compaction: null },
             policy: { reasoningEffort: 'auto', autoCompact: false, permissionMode: 'acceptEdits' }, draft: { text: '', attachments: [] }, queue: { queueId: args.chatArea, version: 1, paused: null, items: [] } };
           if (!command.startsWith('mcp_')) { if (/submit|execution/.test(command)) calls.push({ command }); return null; }
-          if (command === 'mcp_service_status') return structuredClone({ instances: fixture.instances, lost: fixture.lost }); // Asked all the time.
+          if (command === 'mcp_service_status') return structuredClone({ instances: fixture.instances, lost: fixture.lost, receiptsUnavailable: fixture.unreadable });
           calls.push({ command, ...args, progress: undefined });
           if (command === 'mcp_call_check') { fixture.lost = fixture.lost.filter(c => c.id !== args.id); return null; }
           if (command === 'mcp_service_close') {
@@ -397,6 +397,38 @@ for (const language of ['zh-cn', 'zh-tw', 'en', 'ja', 'ko', 'fr', 'de']) test(`M
   expect(errors).toEqual([]);
 });
 
+for (const fault of ['damaged','newer']) test(`F07: HTTP review survives ${fault} catalog`,async({page},info)=>{
+  const {trigger,panel,calls,set,fits,errors}=await desktop(page,{fault});
+  await set({lost:[{id:'project-http:review',service:'ZoneCode',tool:'http_fetch',credential:{area:'main',execution:'12345678',stage:'unknown'}}]});
+  await trigger.click();await expect(panel.locator('.mcp-trouble')).toBeVisible();
+  const review=panel.locator('.mcp-lost');await expect(review).toContainText('结果未知');
+  await page.setViewportSize({width:320,height:820});await fits();
+  await review.locator('button').first().hover();await page.screenshot({path:info.outputPath('independent.png')});
+  await review.locator('button').first().press('Enter');await expect(review).toHaveCount(0);
+  const writes=(await calls()).filter(c=>c.command!=='mcp_service_list');
+  expect(writes.map(c=>[c.command,c.id,c.applied])).toEqual([['mcp_call_check','project-http:review',true]]);
+  await expect(panel.locator('.mcp-trouble')).toBeVisible();expect(errors).toEqual([]);
+});
+
+for (const language of ['zh-cn','de']) test(`F08: unreadable project receipts are not an empty list, ${language}`, async ({page}, info) => {
+  const {trigger,panel,set,calls,fits,errors} = await desktop(page, {language, unreadable:true});
+  await expect(trigger).toHaveAttribute('data-lost','!');
+  await set({lost:[{ id:'other', service:'mysql', tool:'list_tables', at:1766430000 }]});
+  await trigger.click();
+  const alert = panel.getByRole('alert'), retry = panel.locator('.mcp-trouble button');
+  await expect(alert).toContainText(language === 'de' ? 'nicht lesbar' : '不要重复发送请求');
+  await expect(panel.locator('.mcp-lost')).toContainText('mysql');
+  await retry.hover(); await retry.focus(); await expect(retry).toBeFocused(); await fits();
+  await page.screenshot({path:info.outputPath('read-error.png')});
+  await page.emulateMedia({colorScheme:'light'}); await page.setViewportSize({width:320,height:820});
+  await panel.evaluate(e => {e.style.fontSize='20px';}); await fits();
+  await page.screenshot({path:info.outputPath('retry.png')});
+  await set({unreadable:false}); await retry.press('Enter');
+  await expect(alert).toHaveCount(0); await expect(trigger).toHaveAttribute('data-lost','1');
+  expect((await calls()).filter(c => c.command !== 'mcp_service_list')).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test('MCP: lost calls are listed until the user says what happened', async ({ page }, info) => {
   const { chat, trigger, panel, calls, set, fits, errors } = await desktop(page);
   const long = 'execute_' + 'statement_'.repeat(5);
@@ -416,6 +448,30 @@ test('MCP: lost calls are listed until the user says what happened', async ({ pa
   await expect(chat.locator('[data-role=mcp-tools][data-lost]')).toHaveCount(0);
   expect((await calls()).filter(c => c.command === 'mcp_call_check').map(c => [c.id, c.applied])).toEqual([['a', true], ['b', false]]);
   expect(errors).toEqual([]);
+});
+
+for (const language of ['zh-cn','de']) test(`MCP: private HTTP review never issues another call, ${language}`, async ({page},info)=>{
+  const {trigger,panel,calls,set,fits,errors}=await desktop(page,{language});
+  const lost=['unknown','undelivered','withheld'].map((stage,index)=>({id:`project-http:${index}`,service:'ZoneCode',tool:'http_fetch',
+    credential:{area:index===1?'parallel':'main',execution:`${index}abc1234-0000-4000-8000-000000000000`,stage}}));
+  await set({lost}); await trigger.click();
+  const box=panel.locator('.mcp-lost'); await expect(box.locator('li')).toHaveCount(3);
+  await expect(box).not.toContainText(/1970|project-http:/);
+  if (language==='zh-cn') for (const text of ['结果未知，先核对','已收到响应，结果未送达','已收到响应，内容已隐藏','确认不会重新发送请求','并行任务区']) await expect(box).toContainText(text);
+  for (const [width,colorScheme] of [[1120,'dark'],[320,'light']] as const) {
+    await page.setViewportSize({width,height:800}); await page.emulateMedia({colorScheme}); await fits();
+    await box.locator('button').first().hover();
+    expect(await box.locator('li').evaluateAll(rows=>rows.every(el=>el.scrollWidth<=el.clientWidth+1))).toBe(true);
+    await page.screenshot({path:info.outputPath(`private-${language}-${width}.png`)});
+  }
+  for (const [n,which] of [0,1,0].entries()) {
+    const button=box.locator('li').first().locator('button').nth(which);
+    await button.focus(); await button.press('Enter'); await expect(box.locator('li')).toHaveCount(2-n);
+  }
+  await expect(box).toHaveCount(0);
+  const sent=await calls();
+  expect(sent.filter(c=>c.command==='mcp_call_check').map(c=>[c.id,c.applied])).toEqual(lost.map((c,i)=>[c.id,i!==1]));
+  expect(sent.some(c=>/submit|execution/.test(c.command))).toBe(false); expect(errors).toEqual([]);
 });
 
 test('MCP: a service can be limited to one area and copied to another workspace', async ({ page }, info) => {

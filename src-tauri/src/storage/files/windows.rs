@@ -1,5 +1,5 @@
 //! Windows project access: pin every directory against rename and never traverse a reparse point.
-use super::{Entry, Issue, Result, Stamp, valid};
+use super::{Entry, Issue, Result, Stamp, private::named, valid};
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -99,7 +99,7 @@ impl Folder {
             let Ok(name) = item.file_name().into_string() else {
                 continue;
             };
-            if !valid(&name) {
+            if !valid(&name) && !named(&name) {
                 continue;
             }
             let meta = item.metadata()?;
@@ -164,6 +164,10 @@ impl Folder {
     /// Only a private staging or displaced name can be discarded.
     pub fn discard(&self, name: &str) -> Result<()> {
         fs::remove_file(self.path.join(name)).map_err(|_| Issue::Recovery)
+    }
+    /// Fails while anything is left in the folder.
+    pub fn remove_child(&self, name: &str) -> Result<()> {
+        fs::remove_dir(self.path.join(name)).map_err(|_| Issue::Unavailable)
     }
     /// The individual moves already requested write-through.
     pub fn sync(&self) -> Result<()> {

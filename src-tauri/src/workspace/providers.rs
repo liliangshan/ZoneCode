@@ -54,6 +54,56 @@ pub async fn edit_provider(
         .map_err(error)
 }
 
+/// Only the desktop settings view receives the project breakdown.
+#[tauri::command]
+pub async fn preview_context(
+    webview: Webview,
+    state: State<'_, Owner>,
+    revision: Uuid,
+    group: zonecode::storage::ContextGroup,
+) -> Reply<zonecode::storage::ContextPreview> {
+    owner(&webview, &state)?
+        .preview_context(revision, group)
+        .map_err(error)
+}
+
+#[tauri::command]
+pub async fn preview_selection(
+    webview: Webview,
+    state: State<'_, Owner>,
+    revision: Uuid,
+    project_id: Uuid,
+    chat_area: Area,
+    choices: ModelChoices,
+    prior: ModelChoices,
+) -> Reply<zonecode::storage::SelectionPreview> {
+    owner(&webview, &state)?
+        .selection_context(project_id, chat_area, &choices, revision, &prior)
+        .map_err(error)
+}
+
+/// Commit the selected group and any explicitly requested model changes in one revision.
+#[tauri::command]
+pub async fn set_default_context(
+    webview: Webview,
+    state: State<'_, Owner>,
+    revision: Uuid,
+    context_length: u32,
+    sync_existing: bool,
+    group: zonecode::storage::ContextGroup,
+    preview: Option<String>,
+) -> Reply<zonecode::storage::CatalogView> {
+    owner(&webview, &state)?
+        .save_context(
+            revision,
+            group,
+            context_length,
+            sync_existing,
+            preview.as_deref(),
+        )
+        .map_err(error)
+}
+
 /// Model-level changes never rewrite sibling options or receive credential material.
 #[tauri::command]
 pub async fn change_catalog(
@@ -70,6 +120,7 @@ pub async fn change_catalog(
 
 /// Merge only one area's model IDs; update that area's preflight snapshot without restarting it.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn select_models(
     webview: Webview,
     state: State<'_, Owner>,
@@ -78,7 +129,9 @@ pub async fn select_models(
     chat_area: Area,
     choices: ModelChoices,
     revision: Uuid,
-) -> Reply<ModelChoices> {
+    prior: ModelChoices,
+    preview: Option<String>,
+) -> Reply<(ModelChoices, zonecode::storage::CatalogView)> {
     let store = owner(&webview, &state)?;
     let mut cache = recovery.write().map_err(|_| error(Error::Io))?;
     let startup = cache.as_mut().map_err(|e| error(*e))?;
@@ -87,10 +140,18 @@ pub async fn select_models(
         .get_mut(&(project_id, chat_area))
         .and_then(|v| v.as_mut().ok())
         .ok_or(error(Error::InvalidReference))?;
-    prepared.preferences = store
-        .choose_models(project_id, chat_area, &choices, revision)
+    let (preferences, catalog) = store
+        .confirm_selection(
+            project_id,
+            chat_area,
+            &choices,
+            revision,
+            &prior,
+            preview.as_deref(),
+        )
         .map_err(error)?;
-    Ok(choices)
+    prepared.preferences = preferences;
+    Ok((choices, catalog))
 }
 
 /// Image selection is a local preference, not permission to send a generation request.

@@ -63,7 +63,9 @@ export function mountChat(container, { adapter, page, view, theme = 'dark', lang
     detach();
     const frame = container.ownerDocument.createElement('iframe');
     frame.title = title;
-    frame.style.cssText = 'display:block;width:100%;height:100%;border:0';
+    // Keep the frame hidden until its theme and renderer are applied, avoiding a light/dark flash on view switches.
+    frame.style.cssText = 'display:block;width:100%;height:100%;border:0;visibility:hidden;background:transparent';
+    frame.style.colorScheme = theme;
     /** @type {View<K>} */
     const item = { key, frame };
     active = item;
@@ -109,6 +111,8 @@ export function mountChat(container, { adapter, page, view, theme = 'dark', lang
             }),
             get emptyLabel() { return emptyLabel; }, desktop: !!port.desktop, historyMode: port.historyMode,
             toolFileLinks: port.toolFileLinks === true,
+            takePath: port.takePath && (id => live() ? port.takePath?.(id) : undefined),
+            dropPaths: port.dropPaths && (async files => { const paths = live() ? await port.dropPaths?.(files) : undefined; return live() ? paths : undefined; }),
             addFiles: port.addFiles && (files => { if (live()) port.addFiles?.(files); }),
             onRemote: onRemote && (() => { if (live()) onRemote(); }),
             postMessage: message => { if (live()) port.postMessage(message); },
@@ -119,6 +123,8 @@ export function mountChat(container, { adapter, page, view, theme = 'dark', lang
           item.renderer = renderer;
           observeLayout(viewRoot, renderer.resizeComposer, signal);
           item.receive({ type: 'i18n/update', language });
+          // Reveal synchronously in the same turn so any focus call in initial delivery succeeds before the first paint.
+          if (live()) frame.style.visibility = '';
           pending.forEach(deliver);
           if (live()) port.postMessage({ type: 'webview/ready' });
           resolve(live());
@@ -142,6 +148,7 @@ export function mountChat(container, { adapter, page, view, theme = 'dark', lang
     /** Update the palette now or remember it while the document loads. */
     updateTheme(next) {
       theme = next;
+      if (active) active.frame.style.colorScheme = theme;
       if (active?.root) applyTheme(active.root, theme);
     },
     /** Apply shell typography to the active document only, then remeasure the existing textarea. */

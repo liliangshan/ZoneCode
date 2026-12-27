@@ -21,6 +21,43 @@ fn setup() -> (tempfile::TempDir, Store, Execution, Uuid) {
     (tmp, store, owner, ids[1])
 }
 
+/// Dropped files are named relative to their project, or in full when they are elsewhere. None is opened.
+#[test]
+fn dropped_files_give_paths_only() {
+    let (tmp, store, owner, _) = setup();
+    let root = tmp.path().join("first/site");
+    let outside = tmp.path().join("second/site/大 文件 #1.bin");
+    fs::create_dir(root.join("docs")).unwrap();
+    fs::write(root.join("docs/plan.md"), "x").unwrap();
+    // A sparse file far above the attachment limit.
+    fs::File::create(&outside)
+        .unwrap()
+        .set_len(1 << 32)
+        .unwrap();
+    let paths = |files: Vec<PathBuf>| {
+        store
+            .dropped(owner.project_id, files)
+            .map(|found| found.into_iter().map(|file| file.path).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        paths(vec![
+            root.join("docs/plan.md"),
+            root.join("docs"),
+            root.clone(),
+            outside.clone(),
+        ])
+        .unwrap(),
+        [
+            "docs/plan.md".to_owned(),
+            "docs/".to_owned(),
+            "./".to_owned(),
+            outside.to_str().unwrap().replace('\\', "/"),
+        ]
+    );
+    assert_eq!(paths(vec![root.join("a\nb")]), Err(Issue::Text));
+    assert!(paths(vec![tmp.path().join("missing/file")]).is_err());
+}
+
 /// Load one level only, skipping linked entries and rejecting aliases, oversize payloads and retired projects.
 #[test]
 fn scoped_directory_and_text() {
@@ -69,10 +106,20 @@ fn scoped_directory_and_text() {
         assert!(store.read_file(id, path).is_err());
     }
     assert!(store.read_file(other, "a.txt").is_err());
-    for bytes in [vec![0], vec![255], vec![b'a'; MAX_BYTES + 1]] {
+    // Text/JSON above 1 MiB (up to 100 MiB) can be read directly without entering the change journal.
+    let large_json = format!("{{\"data\":\"{}\"}}", "a".repeat(MAX_BYTES + 64));
+    fs::write(root.join("big.json"), &large_json).unwrap();
+    assert_eq!(store.read_file(id, "big.json").unwrap(), large_json);
+    assert!(store.file_changes(id).unwrap().is_empty());
+    for bytes in [vec![0], vec![255]] {
         fs::write(root.join("a.txt"), bytes).unwrap();
         assert_eq!(store.read_file(id, "a.txt"), Err(Issue::Text));
     }
+    File::create(root.join("a.txt"))
+        .unwrap()
+        .set_len(READ_MAX_BYTES as u64 + 1)
+        .unwrap();
+    assert_eq!(store.read_file(id, "a.txt"), Err(Issue::Text));
     let gate = crate::storage::CloseIntent {
         kind: crate::storage::CloseKind::Archive,
         token: Uuid::new_v4(),
@@ -80,6 +127,73 @@ fn scoped_directory_and_text() {
     store.gate(id, gate).unwrap();
     assert!(store.list_files(id, "").is_err());
     assert!(store.file_changes(id).is_err());
+}
+
+/// `.LLSOAI` can be looked at, but not its service settings, and nothing from it reaches the changes.
+#[test]
+fn private_folder_is_shown_and_ignored_on_request() {
+    let (tmp, store, owner, _) = setup();
+    let id = owner.project_id;
+    let root = tmp.path().join("first/site");
+    fs::create_dir_all(root.join(".LLSOAI/zonecode-mcp")).unwrap();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::write(root.join(".LLSOAI/zonecode-mcp/servers.enc"), "sealed").unwrap();
+    fs::write(root.join(".LLSOAI/notes.md"), "one").unwrap();
+    fs::write(root.join(".LLSOAI/.env"), "x").unwrap();
+    let names = |path| {
+        let rows = store.list_files(id, path).unwrap();
+        rows.into_iter().map(|e| e.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(""), [".LLSOAI"]);
+    assert_eq!(names(".LLSOAI"), ["notes.md"]);
+    assert_eq!(store.read_file(id, ".LLSOAI/notes.md").unwrap(), "one");
+    fs::write(root.join(".LLSOAI/notes.md"), "two").unwrap();
+    assert_eq!(store.read_file(id, ".LLSOAI/notes.md").unwrap(), "two");
+    assert!(store.file_changes(id).unwrap().is_empty());
+    assert!(store.list_files(id, ".LLSOAI/zonecode-mcp").is_err());
+    for path in [
+        ".LLSOAI/zonecode-mcp/servers.enc",
+        ".llsoai/ZoneCode-MCP/servers.enc",
+        ".LLSOAI/.env",
+        ".LLSOAI/../a.txt",
+        ".LLSOAI",
+    ] {
+        assert!(store.read_file(id, path).is_err());
+    }
+    let input = json!({"file_path": ".LLSOAI/notes.md", "content": "three"});
+    assert!(store.capture_file(id, "Write", &input).is_err());
+
+    let rules = root.join(".gitignore");
+    assert_eq!(store.ignore_private(id, false), Ok(false));
+    assert!(!rules.exists());
+    assert_eq!(store.ignore_private(id, true), Ok(true));
+    assert_eq!(fs::read_to_string(&rules).unwrap(), ".LLSOAI/\n");
+    for (old, new) in [
+        ("dist", "dist\n.LLSOAI/\n"),
+        ("dist\r\n", "dist\r\n.LLSOAI/\r\n"),
+        ("# .LLSOAI/\n", "# .LLSOAI/\n.LLSOAI/\n"),
+        (".LLSOAI/\n!.LLSOAI/\n", ".LLSOAI/\n!.LLSOAI/\n.LLSOAI/\n"),
+        ("/.LLSOAI\n", "/.LLSOAI\n"),
+        ("**/.LLSOAI/**\n", "**/.LLSOAI/**\n"),
+    ] {
+        fs::write(&rules, old).unwrap();
+        assert_eq!(store.ignore_private(id, false), Ok(old == new));
+        assert_eq!(store.ignore_private(id, true), Ok(true));
+        assert_eq!(fs::read_to_string(&rules).unwrap(), new);
+    }
+    fs::write(&rules, [255]).unwrap();
+    assert_eq!(store.ignore_private(id, true), Err(Issue::Text));
+    assert_eq!(fs::read(&rules).unwrap(), [255]);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("rules");
+        fs::write(&outside, "dist\n").unwrap();
+        fs::remove_file(&rules).unwrap();
+        std::os::unix::fs::symlink(&outside, &rules).unwrap();
+        assert!(store.ignore_private(id, true).is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "dist\n");
+    }
 }
 
 /// Use actual filesystem states, never a before or after image provided through IPC.
@@ -250,3 +364,6 @@ fn save_during_undo_and_unverified_result() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "racing editor");
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }
+
+mod copies;
+mod copies_age;

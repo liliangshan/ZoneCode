@@ -59,7 +59,7 @@ pub(super) fn content(text: &str, failed: bool) -> Value {
 }
 
 /// Images take their place in the conversation before the answer is sent.
-fn placed(slot: &Weak<Mutex<Instance>>, owner: Execution, output: Output) -> Value {
+pub(super) fn placed(slot: &Weak<Mutex<Instance>>, owner: Execution, output: Output) -> Value {
     let slot = slot.upgrade();
     let mut area = slot.as_ref().map(|slot| super::locked(slot));
     let stream = area
@@ -113,7 +113,10 @@ pub(super) async fn deliver(
 pub(super) fn servers(external: bool) -> String {
     let mut servers = json!({"mcpServers":{
         "llsccaiTask":{"type":"sdk","name":"llsccaiTask"},
-        "llsccaiImage":{"type":"sdk","name":"llsccaiImage"}
+        "llsccaiHttp":{"type":"sdk","name":"llsccaiHttp"},
+        "llsccaiBrowser":{"type":"sdk","name":"llsccaiBrowser"},
+        "llsccaiImage":{"type":"sdk","name":"llsccaiImage"},
+        "llsccaiWakeup":{"type":"sdk","name":"llsccaiWakeup"}
     }});
     if external {
         servers["mcpServers"][SERVER] = json!({"type":"sdk","name":SERVER});
@@ -347,9 +350,10 @@ impl Runtimes {
         self.manager.instances(project)
     }
 
-    /// Calls that were sent and whose result nobody knows, without those still running.
-    pub fn lost_calls(&self, store: &Store, project: Uuid) -> Vec<receipts::Lost> {
+    /// Keep third-party calls visible even if project HTTP evidence cannot be read.
+    pub fn lost_calls(&self, store: &Store, project: Uuid) -> (Vec<receipts::Lost>, bool) {
         let mut active = HashSet::new();
+        let mut live = HashSet::new();
         for area in [Area::Main, Area::Parallel] {
             let slot = super::locked(&self.registry)
                 .slots
@@ -359,12 +363,51 @@ impl Runtimes {
                 && let Some(stream) = &super::locked(&slot).stream
             {
                 active.extend(stream.active_external());
+                if stream.outcome.is_none() && !stream.http.fetches.is_empty() {
+                    live.insert(stream.owner.execution_id);
+                }
             }
         }
-        receipts::lost(store, project, &active)
+        let mut lost = receipts::lost(store, project, &active);
+        match super::credentials::recovery::lost(store, project, &live) {
+            Ok(rows) => {
+                lost.extend(rows);
+                (lost, false)
+            }
+            Err(_) => (lost, true),
+        }
     }
 
     pub fn check_call(&self, store: &Store, project: Uuid, id: &str, applied: bool) -> bool {
+        if let Some(key) = id.strip_prefix(super::credentials::recovery::PREFIX) {
+            use crate::storage::credentials::receipt::Receipt;
+            let Ok(rows) = Receipt::read(store, project) else {
+                return false;
+            };
+            let Some(row) = rows
+                .iter()
+                .find(|r| r.stage.pending() && r.witness() == key)
+            else {
+                return false;
+            };
+            let slot = super::locked(&self.registry)
+                .slots
+                .get(&(project, row.area))
+                .cloned();
+            let area = slot.as_ref().map(|slot| super::locked(slot));
+            if area
+                .as_ref()
+                .and_then(|s| s.stream.as_ref())
+                .is_some_and(|s| {
+                    s.owner.execution_id == row.execution
+                        && s.outcome.is_none()
+                        && s.http.fetches.contains_key(&row.call)
+                })
+            {
+                return false;
+            }
+            return row.review(store, applied).is_ok();
+        }
         receipts::check(store, project, id, applied)
     }
 

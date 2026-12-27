@@ -6,6 +6,7 @@ use crate::storage::{
 };
 
 mod logical;
+mod results;
 mod settled;
 
 const UNKNOWN: &str = "QUEUE_OUTCOME_UNKNOWN";
@@ -175,7 +176,7 @@ async fn request_as(
                     if gets == 2 {
                         match gate {
                             Gate::Revoke => {
-                                l.office.session.try_lock().unwrap().grants.remove(&a.target.project_id);
+                                l.office.session.try_write().unwrap().set_grant(a.target.project_id, Grant::Unauthorized);
                             }
                             Gate::Switch => {
                                 let mut startup = l.store.recover_open().unwrap();

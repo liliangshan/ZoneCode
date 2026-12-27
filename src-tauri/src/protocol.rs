@@ -124,8 +124,15 @@ fn task_part(p: &Value) -> bool {
             let u = &p["usage"];
             fields_only(
                 p,
-                "id kind executionId modelRequestId final native usage usageRevision origin",
+                "id kind executionId modelRequestId final native usage usageRevision origin completedAtMs elapsedMs",
             ) && p["native"] == true
+                && p.get("elapsedMs")
+                    .is_none_or(|ms| id(&p["modelRequestId"]) && uint(ms))
+                && p.get("completedAtMs").is_none_or(|t| {
+                    id(&p["modelRequestId"])
+                        && t.as_u64()
+                            .is_some_and(|ms| (1..=8_640_000_000_000_000).contains(&ms))
+                })
                 && fields_only(
                     u,
                     "inputTokens outputTokens cacheReadInputTokens cacheCreationInputTokens",
@@ -467,8 +474,10 @@ fn valid_history(m: &Value) -> bool {
                         && rows.iter().all(|r| {
                             fields_only(
                                 r,
-                                "entryId chatArea conversation completedAtMs outcome title",
-                            ) && id(&r["entryId"])
+                                "entryId chatArea conversation completedAtMs outcome title endedReason",
+                            ) && r.get("endedReason").is_none_or(|v| {
+                                matches_field(v, "moved|identity|target|revoked|unclear|signedOut|otherAccount|unproven|unknown")
+                            }) && id(&r["entryId"])
                                 && id(&r["conversation"])
                                 && matches_field(&r["chatArea"], "main|parallel")
                                 && r["completedAtMs"]
@@ -635,6 +644,14 @@ fn body(kind: &str, m: &Value, project: &Value) -> bool {
         "queue/submit" => {
             id(&m["text"]) || m["attachments"].as_array().is_some_and(|a| !a.is_empty())
         }
+        "queue/continueItem" => {
+            fields_only(
+                m,
+                "type queueId version generation itemId revision executionId",
+            ) && m["generation"] != 0
+                && m["revision"] != 0
+                && m["version"] != 0
+        }
         "queue/edit" => m["action"] != "save" || m["text"].is_string(),
         "taskHistory/list" | "taskHistory/detail" | "taskHistory/cancel" | "taskHistory/result" => {
             valid_history(m)
@@ -793,6 +810,21 @@ impl Targets<'_> {
             return Err("QUEUE_CONFLICT");
         }
         match kind {
+            "queue/continueItem" => {
+                let head = &q["items"][0];
+                if self.execution.is_some()
+                    || q["canForceContinue"] != true
+                    || q["paused"].is_null()
+                    || q["generation"] != m["generation"]
+                    || q["version"] != m["version"]
+                    || head["state"] != "unknown"
+                    || head["itemId"] != m["itemId"]
+                    || head["revision"] != m["revision"]
+                    || head["executionId"] != m["executionId"]
+                {
+                    return Err("QUEUE_CONFLICT");
+                }
+            }
             "queue/pause" | "queue/resume" if m["version"] != q["version"] => {
                 return Err("QUEUE_CONFLICT");
             }

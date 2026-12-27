@@ -175,14 +175,15 @@ test('composer: draft files, image, transcript selection, shortcuts and queue pr
   expect(errors).toEqual([]);
 });
 
-test('history: reset is scoped, pending tasks block it and Markdown contains no draft', async ({ page }, info) => {
+test('history: new conversations are scoped, pending tasks block them and Markdown contains no draft', async ({ page }, info) => {
   const { draft, role, action, errors } = await openChat(page, 1110, 760);
   const menu = page.getByRole('button', { name: '聊天菜单' });
-  const reset = page.getByRole('button', { name: '重置上下文' });
+  const create = page.getByRole('button', { name: '创建新会话' });
   await draft.fill('仅主区记录');
   await draft.press('Enter');
-  await menu.click(); await reset.click();
-  await expect(page.locator('.layout-notice')).toContainText('上下文未重置');
+  await menu.click(); await create.click();
+  await expect(page.locator('.conversation-error')).toContainText('请先处理队列');
+  await expect(role('user')).toHaveText('仅主区记录');
   await action('stop').click();
   await page.locator('[data-area=parallel]').click();
   await expect(role('messages')).toContainText('并行任务区');
@@ -190,10 +191,11 @@ test('history: reset is scoped, pending tasks block it and Markdown contains no 
   await page.locator('[data-area=main]').click();
   await expect(role('user')).toHaveText('仅主区记录');
   await draft.fill('不导出的本地草稿');
-  await menu.click(); await reset.click();
-  await expect(page.locator('.layout-notice')).toContainText('已重置');
-  await role('context-usage').click();
-  await expect(role('chat-toast')).toContainText('0 条');
+  await menu.click(); await create.click();
+  await expect(role('user')).toHaveCount(0); await expect(draft).toHaveValue('');
+  await menu.click(); await page.getByRole('button', { name: '会话列表' }).click();
+  await page.locator('.conversation-item').filter({ hasText: '仅主区记录' }).click();
+  await expect(role('user')).toHaveText('仅主区记录'); await expect(draft).toHaveValue('不导出的本地草稿');
   await menu.click();
   await page.getByRole('button', { name: '搜索记录' }).click();
   const field = page.getByRole('textbox', { name: '搜索记录' });

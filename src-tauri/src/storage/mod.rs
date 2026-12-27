@@ -6,6 +6,7 @@ mod catalog;
 mod closing;
 pub mod cloud;
 pub mod conversations;
+pub mod credentials;
 pub mod files;
 pub mod images;
 pub use closing::{CloseDecision, CloseIntent, CloseKind};
@@ -24,13 +25,18 @@ pub mod task_history;
 pub(crate) mod tests;
 mod transcript;
 mod vault;
+mod wakeups;
+pub(crate) use files::local_offset;
+pub(crate) use wakeups::Receipt as WakeupReceipt;
+pub use wakeups::Wakeup;
 
 use atomic::write;
 pub(crate) use catalog::endpoint;
 pub use catalog::{
-    CacheMode, Catalog, CatalogAction, ImportPlan, Model, ModelChoices, ModelKey, ModelRow,
-    ModelSettings, Protocol, Provider, ProviderEdit, ProviderInput, ProviderRow, ReasoningMode,
-    RestorePlan, SamplingMode, WorkspaceDefaults,
+    CacheMode, Catalog, CatalogAction, CatalogView, ContextGroup, ContextPreview, ImportPlan,
+    Model, ModelChoices, ModelKey, ModelRow, ModelSettings, Protocol, Provider, ProviderEdit,
+    ProviderInput, ProviderRow, ReasoningMode, RestorePlan, SamplingMode, SelectionPreview,
+    WorkspaceDefaults,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use sessions::{Area, Attachment, Context, Draft, Event, Queue, Session, ToolCall};
@@ -247,6 +253,11 @@ pub struct Store {
     root: PathBuf,
     _lease: Arc<WriterLease>,
     vault: Arc<vault::Vault>,
+    credential_reviews: Arc<Mutex<credentials::Reviews>>,
+    credential_references: Arc<Mutex<credentials::reference::Pool>>,
+    credential_session: Uuid,
+    credential_changes: tokio::sync::broadcast::Sender<credentials::Changed>,
+    pub(crate) credential_requests: tokio::sync::broadcast::Sender<Uuid>,
     preferences: Arc<Mutex<()>>,
     projects: Arc<Mutex<()>>,
     /// Only uncertain lifecycle releases. Readers keep seeing the frozen project
@@ -259,6 +270,7 @@ pub struct Store {
     sessions: Arc<Mutex<AreaWriters>>,
     changes: Arc<Mutex<files::Journal>>,
     task_history: Arc<Mutex<task_history::Index>>,
+    wakeups: Arc<wakeups::Book>,
     pub activity: activity::Journal,
     /// A wake-up only. The authoritative event order always comes from the area's queue.json.
     report_wake: tokio::sync::watch::Sender<()>,
@@ -287,10 +299,16 @@ impl Store {
         let models = folder(&root, "models")?;
         folder(&root, "sessions")?;
         catalog::initialize(&models)?;
+        catalog::recover_context(&root)?;
         Ok(Self {
             root,
             _lease: lease,
             vault: Arc::default(),
+            credential_reviews: Arc::default(),
+            credential_references: Arc::default(),
+            credential_session: Uuid::new_v4(),
+            credential_changes: tokio::sync::broadcast::channel(32).0,
+            credential_requests: tokio::sync::broadcast::channel(32).0,
             preferences: Arc::default(),
             projects: Arc::default(),
             releases: Arc::default(),
@@ -301,6 +319,7 @@ impl Store {
             sessions: Arc::default(),
             changes: Arc::default(),
             task_history: Arc::default(),
+            wakeups: Arc::default(),
             activity: activity::Journal::default(),
             report_wake: tokio::sync::watch::channel(()).0,
         })
@@ -318,6 +337,15 @@ impl Store {
     /// The npm cache and Node.js link shared by the third-party tools of all workspaces.
     pub(crate) fn mcp_home(&self) -> Result<PathBuf> {
         let path = self.root.join(".mcp");
+        if !exists(&path, true)? {
+            std::fs::create_dir(&path)?;
+        }
+        Ok(path)
+    }
+
+    /// Cookies and storage of the built-in browser, one directory for each project and area.
+    pub(crate) fn browser_home(&self) -> Result<PathBuf> {
+        let path = self.root.join(".browser");
         if !exists(&path, true)? {
             std::fs::create_dir(&path)?;
         }
@@ -396,6 +424,8 @@ impl Store {
         for mut row in self.project_index()? {
             if row.path == path || same_file::is_same_file(&row.path, &path).unwrap_or(false) {
                 if row.removed {
+                    // The UUID is reused even if the directory itself has been replaced.
+                    self.detach_credentials(row.project_id)?;
                     row.removed = false;
                     write(
                         &self
@@ -435,6 +465,9 @@ impl Store {
         let publish = || -> Result<()> {
             for area in [Area::Main, Area::Parallel] {
                 sessions::initialize(&project_dir, area)?;
+            }
+            if self.publish_role_change(&row, true)? {
+                return Ok(());
             }
             atomic::json(&project_file, &row)?.create()
         };

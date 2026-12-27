@@ -1,20 +1,26 @@
 //! OS process tests use disposable project roots and area profiles; no customer configuration is loaded.
 use super::*;
 mod attachments;
+mod browser_mcp;
 pub(super) mod checkpoints;
 mod closing;
 mod controls;
 mod conversations;
+mod credentials;
 mod external_mcp;
 mod fifo;
+mod http_mcp;
 mod image_mcp;
 mod mcp;
 mod model_scope;
 mod poison;
+mod remote_approvals;
 pub(super) mod reservations;
 mod shortcuts;
 mod streaming;
 mod toolbar;
+mod transcript;
+mod wakeups;
 use crate::storage::Project;
 use serde_json::{Value, json};
 use std::{fs, path::Path, thread, time::Instant};
@@ -78,6 +84,7 @@ fn controlled(launcher: Launcher, seconds: u64) -> Runtimes {
         timeout: Duration::from_secs(seconds),
         external: false,
         manager: Default::default(),
+        browsers: Default::default(),
     }
 }
 

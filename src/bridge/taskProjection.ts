@@ -1,13 +1,14 @@
 import { keptSteps, matchesKept, scopedDecisions } from './reviewEvidence';
 import { alignedClear, verifiedClear } from '../../packages/chat-ui/taskEvidence.js';
-import type { AreaView, TaskDelta, ClearGaps, PhaseLink } from './storage';
+import type { AreaView, TaskDelta, ClearGaps, PhaseLink, HttpReport } from './storage';
 import { projectRequests, usageSegment, updateRequest } from './requestProjection';
 
 export type TaskPart = {
   id: string; kind: string; executionId?: string; modelRequestId?: string; text?: string;
-  final?: boolean; notice?: boolean; boundary?: number; delivery?: boolean; usageRevision?: number;
+  thinking?: { text: string; complete: boolean };
+  final?: boolean; notice?: boolean; boundary?: number; delivery?: boolean; usageRevision?: number; completedAtMs?: number; elapsedMs?: number;
   native?: boolean; usage?: ReturnType<typeof usageSegment>['usage']; origin?: 'main'|'child'|'compaction';
-  tool?: { id: string; name: string; status: string; isError?: boolean; imageTokens?: string[]; summaryOnly?: boolean; call?: string; external?: { service: string; tool: string } };
+  tool?: { id: string; name: string; status: string; httpReport?: HttpReport; automaticCredential?: boolean; isError?: boolean; imageTokens?: string[]; summaryOnly?: boolean; call?: string; external?: { service: string; tool: string } };
 };
 type View = Pick<TaskDelta, 'itemId'|'queueId'|'anchorId'|'phase'|'viewRevision'|'elapsedMs'|'truncated'> & {
   format: 1; projectId: string; executionAliases: string[]; clearTail?: string[]; clearGaps?: ClearGaps; phaseVersion?: number; phaseLink?: PhaseLink;
@@ -17,7 +18,8 @@ type Delta = Omit<View, 'executionAliases'|'format'> & { executionId: string; cr
 const safeTools = new Set(['Read','Write','Edit','Bash','Grep','Glob','WebSearch','WebFetch','TodoWrite','NotebookEdit','AskUserQuestion','Agent','Task','Workflow']);
 
 /** One projection for live and restored deltas. Never pass arguments, results,
- * credentials, private reasoning or interactive controls into the task cache.
+ * credentials or interactive controls into the task cache. Thinking is what the
+ * provider returned for display. It keeps its own kind and is never reply text.
  * `call` only names the call, so that an opened row can ask for its details. */
 export function taskProjection(previous: TaskMessage | undefined, delta: Delta, parts: TaskPart[]): TaskMessage {
   const { executionId, createdAt, ...task } = delta;
@@ -26,12 +28,12 @@ export function taskProjection(previous: TaskMessage | undefined, delta: Delta, 
   if (previous && prior && (prior.queueId !== task.queueId || prior.itemId !== task.itemId || prior.anchorId !== task.anchorId ||
       prior.projectId !== task.projectId || prior.phase === 'cleared' || prior.viewRevision >= task.viewRevision)) return previous;
   const executionAliases = [...new Set([...(prior?.executionAliases ?? []), executionId])];
-  const segments: TaskPart[] = previous?.segments.filter(part => part.executionId !== executionId).map(part =>
+  const segments: TaskPart[] = previous?.segments.filter(part => part.executionId !== executionId && !(part.notice && part.id.endsWith(':review-hint'))).map(part =>
     part.final || part.notice ? { ...part, final: false, notice: false } : part) ?? [];
   const finalRequests = new Set(parts.filter(p => p.final && p.kind === 'text' && p.text).map(p => p.modelRequestId));
   // A turn total is not a receipt for the last request. Only put it under the
   // answer when this is the entire visible response, without inventing an owner.
-  const direct = finalRequests.size === 1 && parts.every(p => p.kind === 'usage' || (p.kind === 'text' && p.final));
+  const direct = finalRequests.size === 1 && parts.every(p => p.kind === 'usage' || p.kind === 'retry' || p.thinking || (p.kind === 'text' && p.final));
   for (const p of parts) {
     const common = { id: `${executionId}:${p.id}`, executionId, ...(p.modelRequestId ? {modelRequestId:p.modelRequestId} : {}) };
     if (p.tool) {
@@ -40,18 +42,25 @@ export function taskProjection(previous: TaskMessage | undefined, delta: Delta, 
       const images = name === 'Read' && status === 'success' && imageTokens?.length ? imageTokens : undefined;
       segments.push({ ...common, boundary: p.boundary, kind: 'tool', delivery: !!images?.length,
         tool: { id: common.id, name: publicName, status, summaryOnly: true, call: p.tool.id, isError: status === 'failed', imageTokens: images,
+          ...(p.tool.httpReport ? { httpReport: p.tool.httpReport } : {}),
+          ...(p.tool.automaticCredential === true ? { automaticCredential: true } : {}),
           ...(external ? { external: { service: external.service, tool: external.tool } } : {}) } });
     } else if (p.kind === 'usage') {
       const final = task.phase === 'succeeded' && (p.modelRequestId ? finalRequests.has(p.modelRequestId) : direct);
       // The parent call was needed by projectRequests to position child receipts,
       // but is not display data. Do not forward raw call IDs to the renderer.
-      const { usage, usageRevision, origin } = p;
-      segments.push({ ...common, kind:'usage', native:true, usage, usageRevision, origin, final });
+      const { usage, usageRevision, origin, completedAtMs, elapsedMs } = p;
+      segments.push({ ...common, kind:'usage', native:true, usage, usageRevision, origin, completedAtMs, elapsedMs, final });
+    } else if (p.thinking) {
+      if (p.thinking.text.trim()) segments.push({ ...common, kind: 'thinking', thinking: { text: p.thinking.text,
+        complete: p.thinking.complete || task.phase !== 'running' } });
     } else if (p.kind === 'text' && p.text) {
       segments.push({ ...common, kind: 'text', text: p.text, final: task.phase === 'succeeded' && p.final === true, notice: p.notice });
-    } else if (p.kind === 'compaction') segments.push({ ...common, kind: 'compaction' });
+    } else if (p.kind === 'retry') segments.push({ ...common, kind: 'retry', text: p.text });
+    else if (p.kind === 'compaction') segments.push({ ...common, kind: 'compaction' });
   }
-  return { id, role: 'assistant', createdAt: previous?.createdAt ?? createdAt, segments,
+  // A merged task's final answer belongs to its last committed turn, not the first step.
+  return { id, role: 'assistant', createdAt, segments,
     pending: task.phase === 'running' || task.phase === 'betweenSteps',
     taskView: { ...task, format: 1, executionAliases, truncated: !!(prior?.truncated || task.truncated) } };
 }
@@ -79,7 +88,7 @@ export function keptStep(view: AreaView, generation?: number): PhaseLink | undef
 /** Native restore already validated the transcript boundaries and checked the
  * aliases against submissions and results. Keep old, unstructured rows intact. */
 export function taskHistory<T extends { id: string }>(view: AreaView, plain: (row: AreaView['messages'][number]) => T,
-  display: (row: AreaView['messages'][number]) => {id: string; text: string}[], generation?: number, decision = keptStep(view,generation)) {
+  notices: (row: AreaView['messages'][number]) => {id: string; text: string}[], generation?: number, decision = keptStep(view,generation)) {
   const links=keptSteps(view,generation);
   const last=links?.at(-1);
   if (!decision && last && view.state==='open' && last.turn===view.queue.items[0]?.displayTurn) decision=last;
@@ -109,12 +118,14 @@ export function taskHistory<T extends { id: string }>(view: AreaView, plain: (ro
     const final = new Set(trace.finalSegments);
     const body: (TaskPart & { segment: number })[] = trace.spans.map(s => ({ segment: s.segment, id: `cli-${s.segment}`, kind: 'text', text: s.text,
       modelRequestId: s.modelRequestId ?? undefined, final: final.has(s.segment) }));
+    for (const t of task.thinking ?? []) body.push({ segment: t.segment, id: `cli-${t.segment}`, kind: 'thinking',
+      modelRequestId: t.modelRequestId ?? undefined, thinking: { text: t.text, complete: true } });
     for (const t of task.tools) body.push({ segment: t.segment, id: `cli-${t.segment}`, kind: 'tool', modelRequestId: t.modelRequestId ?? undefined,
-      boundary: t.boundary, tool: { id: t.callId, name: t.name, status: t.status === 'notRun' ? 'not_run' : t.status, external: t.external } });
+      boundary: t.boundary, tool: { id: t.callId, name: t.name, status: t.status === 'notRun' ? 'not_run' : t.status, httpReport: t.httpReport, external: t.external } });
     body.sort((a, b) => a.segment - b.segment);
     const shown = task.compaction ? (task.phase === 'betweenSteps' || task.phase === 'succeeded' ? [{ id:'compact',kind:'compaction' }] : []) : body;
     const parts = projectRequests(shown, trace.requests, row.usage && usageSegment(row.usage)) as TaskPart[];
-    for (const diagnostic of display(row).filter(s => s.id === 'relay-failed' || s.id === 'relay-unknown')) {
+    for (const diagnostic of notices(row)) {
       parts.push({ id: diagnostic.id, kind: 'text', text: diagnostic.text, notice: true });
     }
     const key = `cli-reply-${task.anchorId}`;

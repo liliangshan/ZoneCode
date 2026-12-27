@@ -119,7 +119,7 @@ func verify() throws {
     try click("折叠 first/website")
     _ = try until("folded") { find(host, "AXButton", "展开 first/website") }
     _ = try until("same area") { find(host, "AXStaticText", "在并行任务区中输入任务") }
-    try click("关闭项目工具")
+    try click("收起右栏")
     _ = try until("inspector hidden") { find(host, "AXButton", "切换会话") }
     try capture(pid, "parallel")
     print("PASS parallel, disclosure and inspector")

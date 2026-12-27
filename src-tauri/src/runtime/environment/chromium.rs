@@ -371,6 +371,20 @@ impl Browser {
         probe(node, core, &build.executable(&browser), true)
     }
 
+    /// The checked files for the built-in browser. There is no fallback to an installed browser.
+    pub(crate) fn executable(store: &Store, core: &Path) -> Result<PathBuf> {
+        let roots = store.workspace_roots().map_err(|_| Issue::Storage)?;
+        check_core(core)?;
+        let build = Build::current()?;
+        let root = store.runtime_root();
+        if !check_root(&root, &roots)? {
+            return Err(Issue::Integrity);
+        }
+        let dir = build.target_dir(&root);
+        build.verify(&dir)?;
+        Ok(build.executable(&dir))
+    }
+
     pub fn inspect(store: &Store, roots: &[PathBuf], region: Region, core: &Path) -> Result<Self> {
         check_core(core)?;
         let build = Build::current()?;

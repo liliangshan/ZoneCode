@@ -17,9 +17,13 @@ use uuid::Uuid;
 
 /// Encode the SHA-256 bytes as stable, lowercase hexadecimal without depending on a digest formatter.
 pub(crate) fn digest(bytes: &[u8]) -> String {
+    digest_hex(Sha256::digest(bytes).into())
+}
+
+pub(super) fn digest_hex(bytes: [u8; 32]) -> String {
     use std::fmt::Write as _;
     let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in bytes {
         write!(&mut hex, "{byte:02x}").expect("writing to a String cannot fail");
     }
     hex
@@ -100,8 +104,9 @@ pub(super) struct QueueWitness {
     version: u64,
     fingerprint: String,
     wake: bool,
-    /// Same-version outbox removal. The original record stays in the baseline
-    /// at this index. This is never a claim, review, or settlement witness.
+    /// Same-version outbox removal: an ACK, or the user's decision to end one
+    /// delivery. The original record stays in the baseline at this index. This
+    /// is never a claim, review, or settlement witness.
     ack: Option<usize>,
 }
 impl Queue {
@@ -168,6 +173,12 @@ impl Queue {
         Ok(digest(
             &serde_json::to_vec(self).map_err(|_| Error::InvalidData)?,
         ))
+    }
+
+    /// The executions whose delivery the user has ended, each with the reason.
+    fn undelivered(&self) -> impl Iterator<Item = (&serde_json::Value, &serde_json::Value)> {
+        let rows = self.results.iter();
+        rows.filter_map(|r| Some((&r["executionId"], r.get("undelivered")?)))
     }
 }
 
@@ -516,20 +527,23 @@ impl Session<'_> {
         {
             return Err(Error::StaleRevision);
         }
+        // Why a result was never delivered belongs to the history. Only that
+        // decision itself writes it, and nothing changes it or takes it back.
+        if !old.undelivered().eq(next.undelivered()) {
+            return Err(Error::StaleRevision);
+        }
         // A version comparison alone cannot see a concurrent same-version ACK.
-        // Only the ACK path may remove a scoped report. Appends must accompany
-        // a genuinely new result; an old snapshot must not resurrect one.
-        if old.pending_reports != next.pending_reports
-            && old
-                .pending_reports
-                .iter()
-                .chain(&next.pending_reports)
-                .any(|v| v.get("sharedScope").is_some())
+        // Only `take_report` may remove a report. Appends must accompany a
+        // genuinely new result; an old snapshot must not resurrect one.
+        let added = next
+            .pending_reports
+            .strip_prefix(old.pending_reports.as_slice())
+            .ok_or(Error::StaleRevision)?;
+        if next
+            .pending_reports
+            .iter()
+            .any(|v| v.get("sharedScope").is_some())
         {
-            let added = next
-                .pending_reports
-                .strip_prefix(old.pending_reports.as_slice())
-                .ok_or(Error::StaleRevision)?;
             for record in added {
                 if old
                     .results
@@ -689,6 +703,24 @@ impl Session<'_> {
         self.request_queue_locked(&writer)
     }
 
+    /// For a live delivery, prove the physical queue and select the confirmed
+    /// outbox under the same writer. An unconfirmed ACK has the same queue ID
+    /// and version, but its removed report must stay visible until verified.
+    pub(crate) fn delivery_queue(&self) -> Result<Queue> {
+        let writer = lock(&self.writer)?;
+        let physical = self.request_queue_locked(&writer)?;
+        match &writer.uncertain {
+            None => Ok(physical),
+            Some(w)
+                if w.baseline.queue_id == physical.queue_id
+                    && w.baseline.version == physical.version =>
+            {
+                Ok(w.baseline.clone())
+            }
+            Some(_) => Err(Error::DurabilityUncertain),
+        }
+    }
+
     fn request_queue_locked(&self, writer: &super::WriterState) -> Result<Queue> {
         if writer.queue_pending() {
             return Err(Error::DurabilityUncertain);
@@ -708,13 +740,44 @@ impl Session<'_> {
         Ok(lock(&self.writer)?.queue_pending())
     }
 
-    /// Remove exactly one already-validated outbox entry while the live area writer is held.
-    /// This is not a queue action: do not invalidate a concurrent editor or the next run's stop token.
+    /// The controller has saved exactly this report.
     pub(crate) fn confirm_report(
         &self,
         expected: &serde_json::Value,
         ticket: Option<&mut String>,
     ) -> Result<()> {
+        self.take_report(expected, ticket, None).map(drop)
+    }
+
+    /// End the delivery of exactly the report that the user has looked at. This never
+    /// claims an arrival: the result keeps its outcome and says why nobody was told.
+    pub(crate) fn retire_report(
+        &self,
+        expected: &serde_json::Value,
+        reason: &str,
+        ticket: Option<&mut String>,
+    ) -> Result<()> {
+        let queue = self.take_report(expected, ticket, Some(reason))?;
+        // An ACK whose directory sync had failed may have removed the same record
+        // before. Then the result was delivered, and there was nothing to decide.
+        if queue
+            .undelivered()
+            .any(|(id, _)| *id == expected["executionId"])
+        {
+            Ok(())
+        } else {
+            Err(Error::StaleRevision)
+        }
+    }
+
+    /// Remove exactly one already-validated outbox entry while the live area writer is held.
+    /// This is not a queue action: do not invalidate a concurrent editor or the next run's stop token.
+    fn take_report(
+        &self,
+        expected: &serde_json::Value,
+        ticket: Option<&mut String>,
+        reason: Option<&str>,
+    ) -> Result<Queue> {
         let mut writer = lock(&self.writer)?;
         if let Some(witness) = &writer.uncertain {
             let index = witness.ack.ok_or(Error::DurabilityUncertain)?;
@@ -724,10 +787,10 @@ impl Session<'_> {
                 return Err(Error::StaleRevision);
             }
             let (id, version) = (witness.queue, witness.version);
-            return self.verify_queue(&mut writer, id, version).map(drop);
+            return self.verify_queue(&mut writer, id, version);
         }
         let path = self.writable()?.join("queue.json");
-        let mut queue: Queue = read(&path)?;
+        let queue: Queue = read(&path)?;
         queue.check_removals()?;
         // Only this writer can rebase a live delay ticket across a same-version
         // removal. A matching report alone cannot validate a changed queue.
@@ -742,9 +805,21 @@ impl Session<'_> {
             .position(|v| v == expected)
             .ok_or(Error::StaleRevision)?;
         super::reports::Report::checked(&queue, expected, self.project_id, self.area)?;
-        let original = queue.pending_reports.remove(index);
-        let fingerprint = queue.fingerprint()?;
-        let result = write(&path, &queue);
+        let mut next = queue.clone();
+        next.pending_reports.remove(index);
+        // An ACK leaves the result itself alone: a confirmed stop compares it before
+        // and after waiting for the login. Only an ended delivery adds its reason.
+        if let Some(reason) = reason {
+            let at = crate::runtime::timing::wall_ms().ok_or(Error::Io)?;
+            let result = next
+                .results
+                .iter_mut()
+                .find(|r| r["executionId"] == expected["executionId"])
+                .ok_or(Error::InvalidReference)?;
+            result["undelivered"] = serde_json::json!({"reason": reason, "at": at});
+        }
+        let fingerprint = next.fingerprint()?;
+        let result = write(&path, &next);
         // Record the exact rename, not a later read. If sync failed the ACK
         // witness still fences any claim or pause before it can be published.
         if let Some(proof) = ticket
@@ -755,7 +830,6 @@ impl Session<'_> {
         match result {
             Err(Error::DurabilityUncertain) => {
                 let (id, version) = (queue.queue_id, queue.version);
-                queue.pending_reports.insert(index, original);
                 writer.uncertain = Some(QueueWitness {
                     queue: id,
                     version,
@@ -765,10 +839,9 @@ impl Session<'_> {
                     ack: Some(index),
                 });
                 self.verify_queue(&mut writer, id, version)
-                    .map(drop)
                     .map_err(|_| Error::DurabilityUncertain)
             }
-            result => result,
+            result => result.map(|()| next),
         }
     }
 

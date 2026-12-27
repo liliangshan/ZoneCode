@@ -6,14 +6,9 @@ use crate::runtime::{
 };
 use std::{
     future::poll_fn,
-    pin::Pin as Pinned,
     sync::{Arc, atomic::Ordering::SeqCst, mpsc},
     task::Poll,
 };
-
-async fn poll_once<F: Future>(mut f: Pinned<&mut F>) -> Poll<F::Output> {
-    tokio::task::unconstrained(poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx)))).await
-}
 
 fn queue(l: &Lab) -> crate::storage::Queue {
     let s = l.store.session(l.target.project_id, Area::Main).unwrap();
@@ -142,12 +137,8 @@ async fn burst(end: End) {
                         );
                     }
                     End::Revoked => {
-                        l.office
-                            .session
-                            .try_lock()
-                            .unwrap()
-                            .grants
-                            .remove(&owner.project_id);
+                        let mut state = l.office.session.try_write().unwrap();
+                        state.set_grant(owner.project_id, Grant::Unauthorized);
                     }
                     End::NextHead => {
                         l.send(Photos::default());
@@ -170,9 +161,10 @@ async fn burst(end: End) {
             let lag = p.skipped.load(SeqCst);
             let received = p.terminal.load(SeqCst);
             assert!(lag >= 128);
+            // Without its rights the stop does not even look at the result.
             assert_eq!(
                 received,
-                usize::from(!matches!(end, End::Stalled | End::Expired))
+                usize::from(!matches!(end, End::Stalled | End::Expired | End::Revoked))
             );
             if end == End::Stalled {
                 assert_eq!(l.main_state().failure, Some(Failure::Timeout));
@@ -246,7 +238,7 @@ async fn busy(stage: Stage, registry: bool) {
                     written(&l.r, l.target).await;
                 }
             }
-            let login = (!registry).then(|| l.office.session.try_lock().unwrap());
+            let login = (!registry).then(|| l.office.session.try_write().unwrap());
             let held = (registry && stage != Stage::Admission).then(|| l.r.hold_registry());
             if let Some(tx) = open {
                 tx.send(()).unwrap();
@@ -355,20 +347,20 @@ async fn z52_confirm_already_saved_cancel_after_short_login_read() {
                     && q.results.len() == 1
                     && q.results[0]["status"] == "cancelled"
             );
-            let login = l.office.session.try_lock().unwrap();
+            let login = l.office.session.try_write().unwrap();
             assert!(poll_once(handler.as_mut()).await.is_pending());
             assert_eq!(p.terminal.load(SeqCst), 1);
             assert_eq!(p.session_denials.load(SeqCst), 1);
             assert!(a.lease.live() && now() < frame["deadline"].as_u64().unwrap());
             drop(login);
-            assert!(l.office.session.try_lock().is_err());
+            assert!(l.office.session.try_write().is_err());
             timeout(LIMIT, handler).await.unwrap().unwrap().unwrap()
         })
         .await;
     assert!(
-        l.reg.checked
+        l.reg.is_open(l.socket)
             && l.reg
-                .original(&l.store, &l.office.session.try_lock().unwrap())
+                .original(&l.store, &l.office.session.try_write().unwrap())
                 .is_ok()
     );
     assert!(now() < frame["deadline"].as_u64().unwrap() && a.lease.live());

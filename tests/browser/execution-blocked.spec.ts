@@ -281,7 +281,9 @@ test('Z26 R-M3 stop error followed by native unknown keeps only explicit review'
   await expect(action('remove')).toHaveCount(0); await expect(action('begin')).toHaveCount(0);
   await expect(enabled).toHaveCount(0); await post('queue/pause');
   expect(await stats()).toMatchObject({stops:1, changes:0, watches:1});
+  await expect(action('hold')).toHaveText('强制继续');
   await action('hold').click(); await expect(enabled).toHaveCount(1);
+  await expect(action('stop')).toBeVisible();
   await expect(action('remove')).toBeVisible(); await expect(input).toHaveValue('未发送草稿');
   expect(await stats()).toMatchObject({changes:1, submits:2, stops:1});
   expect(errors).toEqual([]);

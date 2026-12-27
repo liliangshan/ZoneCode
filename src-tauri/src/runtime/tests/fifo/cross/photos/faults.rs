@@ -34,7 +34,7 @@ fn z51_duplicate_is_not_a_lease_and_scope_is_not_a_fingerprint() {
     let t = target(&r, &store, key);
     let s = store.session(key.0, key.1).unwrap();
     let proof = Arc::new(());
-    let original = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let original = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let mut a = Access {
         target: t,
         viewer: "fixture".into(),
@@ -43,7 +43,9 @@ fn z51_duplicate_is_not_a_lease_and_scope_is_not_a_fingerprint() {
         deadline: Instant::now() + Duration::from_secs(30),
         lease: Lease {
             scope: "photo-grant".into(),
+            provenance: None,
             account: Arc::downgrade(&proof),
+            link: Arc::downgrade(&proof),
             connection: Arc::downgrade(&original),
             expires: u64::MAX,
         },
@@ -71,7 +73,7 @@ fn z51_duplicate_is_not_a_lease_and_scope_is_not_a_fingerprint() {
     let before = s.queue().unwrap();
     drop(original);
     assert!(r.shared_read(&store, &a, Some(&id)).is_err());
-    let fresh = Arc::new(Mutex::new(a.deadline));
+    let fresh = Arc::new(Mutex::new(a.deadline.into()));
     a.lease.connection = Arc::downgrade(&fresh);
     let op = Intent::Submit {
         submission_id: id.clone(),
@@ -141,7 +143,7 @@ fn atomic_photo_publication_and_manifest_integrity() {
     let t = target(&r, &store, key);
     let session = store.session(key.0, key.1).unwrap();
     let proof = Arc::new(());
-    let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let access = Access {
         target: t,
         viewer: "image-fixture".into(),
@@ -150,7 +152,9 @@ fn atomic_photo_publication_and_manifest_integrity() {
         deadline: Instant::now() + Duration::from_secs(30),
         lease: Lease {
             scope: "photo-grant".into(),
+            provenance: None,
             account: Arc::downgrade(&proof),
+            link: Arc::downgrade(&proof),
             connection: Arc::downgrade(&clock),
             expires: u64::MAX,
         },

@@ -22,7 +22,8 @@ async function desktop(page: Page, scenario: Scenario, vault?: 'locked' | 'recov
   const installed = new Set<Kind>(['installed','stale','disabled'].includes(scenario) ? ['cli','node','npx','chromium'] :
     scenario === 'repair' ? ['cli','npx','chromium'] : scenario === 'browserOnly' ? ['cli','node','npx'] : []);
   const calls: { cmd: string; args: Request }[] = [], errors: string[] = [], batches: Kind[][] = [];
-  const projectId = crypto.randomUUID(), revision = crypto.randomUUID();
+  const projectId = crypto.randomUUID();
+  let revision = crypto.randomUUID(), defaultContextLength = 512000;
   const provider: Provider = {id: crypto.randomUUID(), name:narrow ? 'Standort'.repeat(15) : '示例服务', revision, enabled:true,
     models:['chat', 'flow', 'compact', 'image'], protocol:scenario==='installed' ? 'anthropic' : 'openai-compatible', baseUrl:'https://fixture.invalid/v1'};
   const providers: Provider[] = ['installed','stale','narrow','repair'].includes(scenario) ? [provider] :
@@ -73,7 +74,16 @@ async function desktop(page: Page, scenario: Scenario, vault?: 'locked' | 'recov
         return finish();
       }
       case 'fetch_provider_models': return ['chat','flow','compact'];
-      case 'list_providers': return providers;
+      case 'list_providers': return { providers, revision, defaultContextLength };
+      case 'preview_context': return { token:revision, retired:0, rows:providers.flatMap(p => p.models.map(model => ({provider:p.name,model,length:defaultContextLength,disabled:false,uses:[],maxTokens:0}))) };
+      case 'set_default_context': {
+        const length = Reflect.get(args, 'contextLength');
+        if (Reflect.get(args,'revision') !== revision || !Number.isInteger(length) || length <= 0) throw new Error('invalid context edit');
+        defaultContextLength = length;
+        revision = crypto.randomUUID();
+        for (const row of providers) row.revision = revision;
+        return { providers, revision, defaultContextLength };
+      }
       case 'add_provider': providers.push({...args.provider!,enabled:true,revision}); return providers;
       case 'workspace_defaults':
         if(installed.size!==4 || args.token!==token || !providers.some(p=>p.enabled && p.models.length))throw new Error('invalid defaults request');
@@ -322,6 +332,24 @@ for(const scenario of ['cancel','late'] as const)test(`batch ${scenario}: cancel
   await expect(primary).toHaveText('下一步');await expect(dialog).toHaveAttribute('data-step','2');
   expect(requests('cancel_setup_download')).toEqual([{attempt:requests('download_setup')[0]?.attempt}]);
   expect(requests('finish_setup')).toEqual([]);expect(errors).toEqual([]);
+});
+
+test('global context: set a default before the first provider, then sync and finish setup', async ({page}, info) => {
+  const {dialog,primary,requests,errors,back} = await desktop(page,'fresh');
+  await primary.click(); await expect(primary).toHaveText('下载安装'); await primary.click(); await expect(primary).toHaveText('下一步'); await primary.click();
+  const card = dialog.locator('.context-default'), popup = card.locator('dialog'), input = popup.locator('[name=defaultContextLength]');
+  await expect(card).toContainText('512000 tokens'); await card.locator('[data-group=normal] button').hover();
+  await page.screenshot({path:info.outputPath('setup-context.png')});
+  await card.locator('[data-group=normal] button').click(); await expect(input).toBeFocused(); await expect(popup.locator('[value=all]')).toBeDisabled();
+  await input.fill('256000'); await popup.locator('[type=submit]').click(); await expect(card).toContainText('256000 tokens');
+  await dialog.locator('[data-launch=add]').click(); await dialog.locator('[name=name]').fill('示例服务');
+  await dialog.locator('[name=modelId]').fill('first-model'); await dialog.locator('button[type=submit]').click();
+  await expect(primary).toBeEnabled(); await card.locator('[data-group=normal] button').click(); await expect(input).toHaveValue('256000');
+  await input.fill('128000'); await popup.locator('[value=all]').check(); await popup.locator('[type=submit]').click();
+  await expect(card).toContainText('128000 tokens'); await primary.click(); await expect(dialog).toHaveAttribute('data-step','4');
+  await back.click(); await expect(card).toContainText('128000 tokens'); await primary.click(); await expect(primary).toHaveText('完成配置'); await primary.click();
+  await expect(dialog).toHaveCount(0); expect(requests('set_default_context')).toMatchObject([{contextLength:256000,syncExisting:false},{contextLength:128000,syncExisting:true}]);
+  expect(requests('finish_setup')).toHaveLength(1); expect(errors).toEqual([]);
 });
 
 test('step three: manual setup only; back preserves provider and model choices', async ({page}, info) => {

@@ -245,6 +245,7 @@ async fn native(raw: impl Into<Vec<u8>>) -> (Vec<u8>, Vec<&'static str>, Result<
             || panic!(),
             |signal| {
                 signals.push(match signal {
+                    RequestSignal::Prepared(_) => return Ok(()),
                     RequestSignal::Sending => "send",
                     RequestSignal::Response("m1") => "bound",
                     RequestSignal::Completed(answer) if answer.text == FIRST => "complete",

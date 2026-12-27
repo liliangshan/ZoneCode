@@ -106,10 +106,9 @@ fn pause_frame(l: &Lab, a: &Access) -> Value {
 /// A fresh status or re-login here would hide loss of the peer's old evidence.
 pub(super) struct Peer {
     access: Access,
-    sent: Instant,
     version: u64,
     begin: Value,
-    until: Instant,
+    until: Until,
     seen: Instant,
     before: Evidence,
 }
@@ -130,18 +129,17 @@ impl Peer {
         let begin = l.frame_for(t.chat_area,"queue.request", json!({"op":"begin","queueId":access.queue_id(),"itemId":saved["queue"]["receipt"]["itemId"],"itemRevision":1}));
         let result = reply_code(&begin, handle(l, &begin).await, "");
         assert!(result["queue"]["itemRevision"] == 2);
-        let (editing, seen) = l.reg.clients.viewer_evidence(&access, &begin);
+        let (editing, seen) = l.reg.now().clients.viewer_evidence(&access, &begin);
         assert!(editing);
-        let p = &l.reg.probes[&t.chat_area];
         let until = *access.lease.connection.upgrade().unwrap().lock().unwrap();
-        assert_eq!(until, p.sent + FRESH);
+        assert_eq!(until, l.reg.proof_of(t.chat_area).2);
+        let version = l.reg.now().held(t.chat_area).unwrap().version;
         Self {
             access,
             begin,
             until,
             seen: seen.unwrap(),
-            sent: p.sent,
-            version: p.version,
+            version,
             before: evidence(l, t),
         }
     }
@@ -149,7 +147,7 @@ impl Peer {
     pub(super) async fn preserved(&self, l: &mut Lab) {
         let t = self.access.target;
         assert!(l.reg.confirmed(l.socket, t, self.version));
-        assert!(l.reg.probes[&t.chat_area].sent == self.sent && self.access.lease.live());
+        assert!(l.reg.proof_of(t.chat_area).2 == self.until && self.access.lease.live());
         assert_eq!(
             *self
                 .access
@@ -162,7 +160,10 @@ impl Peer {
             self.until
         );
         assert_eq!(
-            l.reg.clients.viewer_evidence(&self.access, &self.begin),
+            l.reg
+                .now()
+                .clients
+                .viewer_evidence(&self.access, &self.begin),
             (true, Some(self.seen))
         );
         let snapshot = l.r.shared_read(&l.store, &self.access, None).unwrap();
@@ -246,15 +247,15 @@ pub(super) fn arm_for(
     let at = Instant::now() + span;
     let wall = now() + span.as_millis() as u64;
     if matches!(end, End::Probe | End::BothLocal | End::All) {
-        l.reg.probes.get_mut(&Area::Main).unwrap().sent = at - FRESH;
-        *main.lease.connection.upgrade().unwrap().lock().unwrap() = at;
+        l.reg.hold_until(Area::Main, at.into());
+        *main.lease.connection.upgrade().unwrap().lock().unwrap() = at.into();
     }
     if matches!(end, End::Account | End::CapturedAccount | End::All) {
         l.reg.expires = wall;
         if end != End::CapturedAccount {
             l.office
                 .session
-                .try_lock()
+                .try_write()
                 .unwrap()
                 .user
                 .as_mut()
@@ -277,7 +278,7 @@ async fn boundary(
     change: impl FnOnce(&mut Session),
 ) -> Result<Option<Value>> {
     let raw = serde_json::to_vec(frame).unwrap();
-    let mut held = l.office.session.try_lock().unwrap();
+    let mut held = l.office.session.try_write().unwrap();
     let mut run = Box::pin(l.reg.handle(l.socket, &l.office, &l.store, &l.r, &raw));
     let reached = || LOGIN_WAIT.with(Cell::get);
     LOGIN_WAIT
@@ -325,7 +326,7 @@ async fn boundary(
                 // The timer is ready too. Tokio checks the operation first. Its FIFO
                 // handoff makes the lock unavailable to any later contender.
                 drop(held);
-                assert!(l.office.session.try_lock().is_err());
+                assert!(l.office.session.try_write().is_err());
                 timeout(LIMIT, &mut run).await.unwrap()
             };
             assert_eq!(reached(), Some((until, stage == Stage::Acquired)));
@@ -348,12 +349,12 @@ async fn local(stage: Stage, end: End, control: &mut Control) {
     control.verify().await;
     let valid = end == End::Request;
     eprintln!(
-        "stage={stage:?} end={end:?} checked={} main={} peer={} queue_delta=0 pipe_delta=0",
-        l.reg.checked,
+        "stage={stage:?} end={end:?} open={} main={} peer={} queue_delta=0 pipe_delta=0",
+        l.reg.is_open(l.socket),
         main.lease.live(),
         peer.access.lease.live()
     );
-    assert!(l.reg.checked && l.reg.socket == Some(l.socket) && l.reg.hello.is_some());
+    assert!(l.reg.is_open(l.socket));
     assert_eq!(main.lease.live(), valid);
     assert_eq!(l.reg.confirmed(l.socket, l.target, before.version), valid);
     assert_eq!(
@@ -434,6 +435,17 @@ async fn revoked(
     control.verify().await;
     revoked_routes(l, main, peer, originals).await;
     assert!(before == &evidence(l, main.target) && peer.before == evidence(l, peer.access.target));
+    // Two things are left to do: say goodbye for this opening, and free the message that the viewer was editing.
+    assert!(l.reg.detach(l.socket).is_ok());
+    l.reg.release_viewers(&l.store, &l.r, l.socket).unwrap();
+    let queue = l
+        .store
+        .session(peer.access.target.project_id, Area::Parallel);
+    let queue = queue.unwrap().queue().unwrap();
+    assert_eq!(queue.version, peer.before.version + 1);
+    assert_eq!(queue.items[0]["state"], "waiting");
+    let again = l.reg.release_viewers(&l.store, &l.r, l.socket);
+    assert!(again.is_err() && l.reg.detach(l.socket).is_err());
 }
 
 pub(super) async fn revoked_routes(
@@ -443,17 +455,16 @@ pub(super) async fn revoked_routes(
     originals: &[Value; 2],
 ) {
     assert!(peer.before == evidence(l, peer.access.target));
-    assert!(
-        !l.reg.checked
-            && l.reg.socket.is_none()
-            && l.reg.hello.is_none()
-            && l.reg.seq == 0
-            && l.reg.probes.is_empty()
-    );
-    assert_eq!(
-        l.reg.clients.viewer_evidence(&peer.access, &peer.begin),
-        (false, None)
-    );
+    assert!(!l.reg.is_open(l.socket));
+    {
+        let now = l.reg.now();
+        assert!(now.areas.is_empty());
+        // Only the reservation is still known, and nothing that would allow an operation.
+        assert_eq!(
+            now.clients.viewer_evidence(&peer.access, &peer.begin),
+            (true, None)
+        );
+    }
     for (a, frame) in [main, &peer.access].into_iter().zip(originals) {
         assert!(!a.lease.live() && a.lease.connection.upgrade().is_none());
         assert!(l.r.shared_read(&l.store, a, None).is_err());
@@ -483,8 +494,8 @@ async fn invalidation(
     let result = boundary(&mut l, &f, stage, at, change).await;
     reply_code(&f, result, "STALE_TARGET");
     eprintln!(
-        "stage={stage:?} end={end:?} checked={} peer={}",
-        l.reg.checked,
+        "stage={stage:?} end={end:?} open={} peer={}",
+        l.reg.is_open(l.socket),
         peer.access.lease.live()
     );
     revoked(&mut l, &main, &peer, &before, &originals, control).await;
@@ -514,7 +525,7 @@ async fn z50_concurrent_authority_loss_wins_over_local_deadline() {
     for cause in [
         "grant",
         "device",
-        "revision",
+        "regrant",
         "token",
         "epoch",
         "live-expiry",
@@ -536,14 +547,20 @@ async fn z50_concurrent_authority_loss_wins_over_local_deadline() {
             stage,
             end,
             |s| match cause {
-                "grant" => s.grants.clear(),
+                "grant" => {
+                    let id = *s.allowed.keys().next().unwrap();
+                    s.set_grant(id, Grant::Unauthorized);
+                }
                 "device" => s.machine.as_mut().unwrap().identity_version += 1,
-                "revision" => s.revision = Uuid::new_v4(),
+                "regrant" => {
+                    let id = *s.allowed.keys().next().unwrap();
+                    s.managed.get_mut(&id).unwrap().1 += 1;
+                    s.align(id);
+                }
                 "token" => s.user.as_mut().unwrap().token = "changed".into(),
-                "epoch" => s.authority = Arc::new(()),
                 "live-expiry" => s.user.as_mut().unwrap().expires_at = now(),
                 "logout" => s.clear(),
-                _ => s.fence(),
+                _ => s.fence(), // For "epoch" and "fenced-wait".
             },
             &mut control,
         )
@@ -588,7 +605,7 @@ async fn z50_expired_area_at_final_recheck_keeps_peer() {
         async {
             let (socket, bytes) = accept(&l.listener, "POST ").await;
             assert_eq!(bytes, 0);
-            *main.lease.connection.upgrade().unwrap().lock().unwrap() = Instant::now();
+            *main.lease.connection.upgrade().unwrap().lock().unwrap() = Instant::now().into();
             reply(socket, Value::Null).await;
         }
     );

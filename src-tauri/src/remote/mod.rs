@@ -1,19 +1,41 @@
-//! Account, consent and registration protocol. No production socket or dispatch until M5.2 is proven.
+//! Account, consent, connection and registration protocol.
+mod delivery_issues;
+pub(crate) mod directory_key;
+mod hub;
+pub mod link;
+mod ownership;
+pub mod protocol;
 pub mod registration;
+mod renewal;
 mod routing;
+mod scheduler;
 mod service;
+mod sync;
 #[cfg(test)]
 mod tests;
+mod transport;
 
-use crate::storage::{Store, digest, system::OfficeVault};
+use crate::{
+    runtime::Runtimes,
+    storage::{Store, digest, system::OfficeVault},
+};
+pub use delivery_issues::Decision;
+use delivery_issues::{Deliveries, Outbox};
+pub use hub::Remote;
+use hub::{Presence, RemoteHub};
+use icu_normalizer::ComposingNormalizerBorrowed;
+use ownership::{Answer, Other, Review, Step};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use service::{Directory, Service};
 use std::{
-    collections::HashMap,
-    sync::{Arc, Weak},
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock, RwLockWriteGuard};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -49,8 +71,27 @@ pub enum Issue {
     Unconfirmed,
     LocalLogout,
     Disabled,
+    /// The account password was wrong. Nothing was changed.
+    Verify,
+    /// The controller refused outdated facts. The current ones were read again for a new decision.
+    Changed,
+    /// This application's own registration is missing or withdrawn. Only a new sign-in may replace it.
+    Enroll,
+    /// The controller does not manage installed applications yet.
+    Unsupported,
+    /// Another computer of this account has the chosen name. Nothing was created.
+    Name,
+    /// The choice could not be saved on this computer, so it was not made.
+    Storage,
 }
 type Result<T> = std::result::Result<T, Issue>;
+
+/// The parts of the running application that the connection works with. It keeps them for as long as it runs.
+pub trait App: Send + Sync + 'static {
+    fn office(&self) -> &Office;
+    fn store(&self) -> &Store;
+    fn runtimes(&self) -> &Runtimes;
+}
 
 /// Login and directory consent are separate gestures. No IPC argument can supply a directory URI,
 /// a replacement machine, region-specific target or token.
@@ -74,8 +115,35 @@ pub enum Action {
     Revoke {
         project_id: Uuid,
     },
+    /// Explain who holds a conflicting directory. It registers this computer, but changes no grant.
+    Inspect {
+        project_id: Uuid,
+        name: String,
+    },
+    /// Prepare an answer about another computer and list every directory it would affect.
+    Answer {
+        computer_id: String,
+        same: bool,
+    },
+    /// Save the prepared answer with the account password.
+    Relate {
+        password: String,
+    },
+    /// Take one directory over from another application, step by step.
+    Takeover {
+        project_id: Uuid,
+        step: Step,
+    },
     Refresh {},
     Logout {},
+    /// Resume the connection of this computer, or try again now.
+    Connect {},
+    /// End the connection of this computer until the user resumes it. The login and every grant stay.
+    Disconnect {},
+    /// The network may be back. This changes nothing by itself.
+    Wake {},
+    /// Stop waiting for the delivery of exactly the results that the window has shown.
+    Retire(Decision),
 }
 
 /// Credentials are serialized exclusively into the app's account vault, never into an IPC reply.
@@ -102,11 +170,44 @@ struct Machine {
     name: String,
     identity_version: u64,
     credential: String,
+    /// The proof of this application. It has its own vault entry and is never written with the machine.
+    #[serde(skip)]
+    host: Option<HostProof>,
+    /// Computers the user declared to be other machines, as last reported by the controller.
+    #[serde(skip)]
+    different: Vec<Other>,
 }
 impl Drop for Machine {
     /// Do not leave a machine proof in a discarded state allocation.
     fn drop(&mut self) {
         self.credential.zeroize();
+    }
+}
+
+/// Two installed applications on one computer hold different proofs. It is valid only with the computer identity it was
+/// issued for, so recovering the computer ends it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostProof {
+    id: String,
+    computer_id: String,
+    identity_version: u64,
+    version: u64,
+    credential: String,
+}
+impl Drop for HostProof {
+    /// Do not leave an application proof in a discarded state allocation.
+    fn drop(&mut self) {
+        self.credential.zeroize();
+    }
+}
+impl HostProof {
+    fn valid(&self, device: &Machine) -> bool {
+        opaque(&self.id)
+            && opaque(&self.credential)
+            && self.version > 0
+            && self.computer_id == device.id
+            && self.identity_version == device.identity_version
     }
 }
 
@@ -128,9 +229,13 @@ fn valid_email(email: &str) -> bool {
         })
 }
 
-/// Reject blank, multiline and oversized machine names locally before sending a registration.
+/// Reject blank, multiline and oversized machine names locally before sending a registration. The length counts composed
+/// characters as the controller does, so a name it accepted from another computer never makes a whole list unreadable.
 fn valid_name(name: &str) -> bool {
-    !name.trim().is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control)
+    let composed = ComposingNormalizerBorrowed::new_nfkc().normalize(name);
+    !name.trim().is_empty()
+        && composed.trim().chars().count() <= 64
+        && !name.chars().any(char::is_control)
 }
 
 impl Account {
@@ -144,12 +249,20 @@ impl Account {
             .duration_since(UNIX_EPOCH)
             .map_or(true, |d| d.as_millis() >= u128::from(self.expires_at))
     }
+    /// Which login this is, without its secret.
+    fn login(&self) -> String {
+        digest(self.token.as_bytes())
+    }
     /// Keep the same computer isolated across both accounts and service routes.
     fn machine_key(&self) -> String {
-        format!(
-            "office.machine.{}",
-            digest(format!("{}:{}", self.route.base(), self.user_id).as_bytes())
-        )
+        format!("office.machine.{}", self.scope())
+    }
+    /// The application proof is stored apart from the machine proof under the same isolation.
+    fn host_key(&self) -> String {
+        format!("office.host.{}", self.scope())
+    }
+    fn scope(&self) -> String {
+        digest(format!("{}:{}", self.route.base(), self.user_id).as_bytes())
     }
 }
 impl Machine {
@@ -162,16 +275,6 @@ impl Machine {
     }
 }
 
-/// Device presence is not authorization, CLI readiness, or permission to dispatch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Connection {
-    #[default]
-    Disconnected,
-    Online,
-    Offline,
-    Unavailable,
-}
 /// A directory may already belong to an unproven host. Its account may still be valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,14 +290,38 @@ enum Grant {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// The order in which projections were made. Replies and notices overtake each other on their way to the window,
+    /// which keeps the newest one.
+    turn: u64,
     revision: Uuid,
     email: Option<String>,
+    route: Option<Route>,
     expires_at: Option<u64>,
     computer: Option<String>,
-    connection: Connection,
+    replaced: bool,
+    /// The grants were read completely and nothing has failed since.
+    checked: bool,
+    /// This application's own connection, never what the controller's lists say about the computer.
+    remote: Remote,
     grants: HashMap<Uuid, Grant>,
     registered_computers: HashMap<Uuid, String>,
+    /// The conflicting directories which another application holds by the controller's own record.
+    held: HashMap<Uuid, Holding>,
+    different_computers: Vec<Other>,
+    /// The granted directories which are open on the connection, and what the controller has confirmed there.
+    presence: HashMap<Uuid, Presence>,
+    /// The results of open projects that have not reached the phone.
+    deliveries: HashMap<Uuid, Deliveries>,
+    review: Option<Review>,
+    answer: Option<Answer>,
     problem: Option<Issue>,
+}
+
+/// A directory that is granted now. Dropping its rights ends what was allowed there and nothing else.
+struct Allowed {
+    /// The record behind the grant. Another decision about the directory changes it and starts with new rights.
+    record: Option<(String, u64)>,
+    rights: Arc<()>,
 }
 
 /// One native writer serializes refreshes, sign-outs and confirmed directory transitions.
@@ -202,13 +329,32 @@ pub struct Snapshot {
 struct Session {
     user: Option<Account>,
     machine: Option<Machine>,
+    /// The saved computer credential is no longer valid: another application recovered that record, or it was removed.
+    replaced: bool,
+    /// The controller ended the login while nobody asked. The next look says so, until somebody signs in.
+    lapsed: bool,
+    /// What the window has seen. A decision names it, so one about an outdated view is refused.
     revision: Uuid,
+    /// The same view for work that is still on its way. Dropping it ends reads and decisions that began with it.
+    view: Arc<()>,
     grants: HashMap<Uuid, Grant>,
+    /// Record and revision behind each managed grant. Withdrawing it has to name exactly these.
+    managed: HashMap<Uuid, (String, u64)>,
+    // Last observed target revisions, distinct from the directory grant.
+    slots: HashMap<(Uuid, crate::storage::Area), u64>,
     registered_computers: HashMap<Uuid, String>,
-    connection: Connection,
+    held: HashMap<Uuid, Holding>,
+    /// Conflicting directories which the controller has given to somebody else, by its own record.
+    moved: HashSet<Uuid>,
+    /// Facts and unfinished decisions about one conflicting directory. Never restored after a restart.
+    review: Option<Review>,
+    /// One answer about another computer which still needs the password.
+    answer: Option<Answer>,
+    checked: bool,
     locked: bool,
-    /// Dropping the last owner fences pending shared work across logout, revocation and conflicts.
+    /// Whatever this login, computer and application may do. Dropping the last owner ends all of it.
     authority: Arc<()>,
+    allowed: HashMap<Uuid, Allowed>,
     /// Admission only: one mutation may supersede an in-flight read, never another mutation.
     /// A dropped future releases its reservation even if it never reaches publication.
     changing: Weak<()>,
@@ -218,27 +364,41 @@ struct Session {
 /// All authenticated requests use only a weak epoch, including each catalog page.
 struct Epoch {
     authority: Weak<()>,
-    revision: Uuid,
+    /// Set for a decision or a read, which a later decision overtakes.
+    view: Option<Weak<()>>,
     login: Option<(String, String)>,
     device: Option<(String, u64)>,
 }
 impl Epoch {
     fn capture(state: &Session) -> Self {
         Self {
+            view: Some(Arc::downgrade(&state.view)),
+            ..Self::lasting(state)
+        }
+    }
+    /// For work of the connection itself. Only another login, computer or application ends it.
+    fn lasting(state: &Session) -> Self {
+        Self {
             authority: Arc::downgrade(&state.authority),
-            revision: state.revision,
-            login: state
-                .user
-                .as_ref()
-                .map(|u| (u.machine_key(), digest(u.token.as_bytes()))),
+            view: None,
+            login: state.user.as_ref().map(|u| (u.machine_key(), u.login())),
             device: state
                 .machine
                 .as_ref()
                 .map(|m| (m.id.clone(), m.identity_version)),
         }
     }
+    /// For one granted directory. Decisions about other directories do not end it.
+    fn project(state: &Session, id: Uuid) -> Result<Self> {
+        let allowed = state.allowed.get(&id).ok_or(Issue::Conflict)?;
+        Ok(Self {
+            authority: Arc::downgrade(&allowed.rights),
+            ..Self::lasting(state)
+        })
+    }
     fn live(&self) -> Result<()> {
-        if self.authority.strong_count() == 0 {
+        let ended = |owner: &Weak<()>| owner.strong_count() == 0;
+        if ended(&self.authority) || self.view.as_ref().is_some_and(ended) {
             Err(Issue::Stale)
         } else {
             Ok(())
@@ -246,12 +406,8 @@ impl Epoch {
     }
     fn check(&self, state: &Session) -> Result<()> {
         self.live()?;
-        let current = Self::capture(state);
-        if self.revision != current.revision
-            || self.login != current.login
-            || self.device != current.device
-            || state.locked
-        {
+        let current = Self::lasting(state);
+        if self.login != current.login || self.device != current.device || state.locked {
             return Err(Issue::Stale);
         }
         if state.user.as_ref().is_some_and(Account::expired) {
@@ -261,24 +417,112 @@ impl Epoch {
     }
 }
 impl Session {
-    fn fence(&mut self) {
-        self.authority = Arc::new(());
-        self.revision = Uuid::new_v4();
+    /// A delayed list must not roll back a live slot. A new grant, however,
+    /// starts with the version recorded for that grant, not its predecessor.
+    fn remember_slots(&mut self, id: Uuid, path: &str, rows: &[Directory]) {
+        let Some(machine) = &self.machine else { return };
+        let same = recorded(rows, machine, path).is_some_and(|owner| {
+            self.managed.get(&id).is_some_and(|(binding, revision)| {
+                *binding == owner.binding_id && *revision == owner.revision
+            })
+        });
+        for area in [crate::storage::Area::Main, crate::storage::Area::Parallel] {
+            let key = (id, area);
+            let row = rows.iter().find(|w| {
+                w.computer_id == machine.id
+                    && w.workspace_path == path
+                    && w.chat_area == area.name()
+            });
+            if let Some(w) = row {
+                let previous = self.slots.get(&key).copied().filter(|_| same).unwrap_or(0);
+                self.slots.insert(key, previous.max(w.target_version));
+            } else {
+                self.slots.remove(&key);
+            }
+        }
     }
-    /// Never let an expired account appear as a live remote connection.
-    fn snapshot(&self, problem: Option<Issue>) -> Snapshot {
+    fn fence(&mut self) {
+        self.slots.clear();
+        self.authority = Arc::new(());
+        self.allowed.clear();
+        self.revise();
+    }
+    /// The view changed. This refuses decisions about the earlier one and overtakes reads that are still on their way.
+    /// Nothing that was allowed ends with it.
+    fn revise(&mut self) {
+        (self.revision, self.view) = (Uuid::new_v4(), Arc::default());
+    }
+    /// End what was allowed in one directory. The connection and all other directories go on.
+    fn invalidate_project(&mut self, id: Uuid) {
+        self.allowed.remove(&id);
+    }
+    /// Take over what was just read or decided about one directory.
+    fn set_grant(&mut self, id: Uuid, grant: Grant) {
+        self.grants.insert(id, grant);
+        self.align(id);
+    }
+    /// The same grant keeps its rights. A withdrawn, uncertain or different one loses them.
+    fn align(&mut self, id: Uuid) {
+        let granted = self.grants.get(&id) == Some(&Grant::Authorized);
+        let record = self.managed.get(&id);
+        let same = |a: &Allowed| granted && a.record.as_ref() == record;
+        if !self.allowed.get(&id).is_some_and(same) {
+            self.invalidate_project(id);
+        }
+        if granted {
+            let record = self.managed.get(&id).cloned();
+            self.allowed.entry(id).or_insert_with(|| Allowed {
+                record,
+                rights: Arc::default(),
+            });
+        }
+    }
+    /// Under which name this computer remembers the user's choice about its connection. The account cannot be read from it.
+    fn connection_key(&self) -> Option<String> {
+        let (user, device) = (self.user.as_ref()?, self.machine.as_ref()?);
+        let owner = format!("connection:{}:{}", user.machine_key(), device.id);
+        Some(digest(owner.as_bytes()))
+    }
+    /// Why a decision about an earlier view is refused. That the login ended meanwhile explains more than anything else.
+    fn outdated(&self) -> Issue {
+        if self.lapsed {
+            Issue::Expired
+        } else {
+            Issue::Stale
+        }
+    }
+    /// Never let an ended login appear with a live connection. Its last goodbye may still be on the way.
+    fn snapshot(&self, turn: u64, remote: Remote, problem: Option<Issue>) -> Snapshot {
+        let live = self.user.as_ref().is_some_and(|u| !u.expired());
         Snapshot {
+            turn,
             revision: self.revision,
             email: self.user.as_ref().map(|u| u.email.clone()),
+            route: self.user.as_ref().map(|u| u.route),
             expires_at: self.user.as_ref().map(|u| u.expires_at),
             computer: self.machine.as_ref().map(|m| m.name.clone()),
-            connection: self.connection,
+            replaced: self.replaced,
+            checked: self.checked,
+            remote: if live || remote == Remote::Unavailable {
+                remote
+            } else {
+                Remote::Disconnected
+            },
             grants: self.grants.clone(),
             registered_computers: self.registered_computers.clone(),
+            held: self.held.clone(),
+            different_computers: self
+                .machine
+                .as_ref()
+                .map_or_else(Vec::new, |m| m.different.clone()),
+            presence: HashMap::new(),
+            deliveries: HashMap::new(),
+            review: self.review.clone(),
+            answer: self.answer.clone(),
             problem: if self.locked {
                 Some(Issue::Vault)
             } else {
-                problem
+                problem.or(self.lapsed.then_some(Issue::Expired))
             },
         }
     }
@@ -349,7 +593,17 @@ const ACCOUNT: &str = "office.account.v1";
 pub struct Office {
     service: Service,
     vault: Vault,
-    session: Arc<Mutex<Session>>,
+    /// Only a change of the account needs it alone. Everything else looks at it side by side, so the requests of one
+    /// directory never stand in the way of another one, and a stop is only refused if the account is just changing.
+    session: Arc<RwLock<Session>>,
+    /// Random for each start of the application. It tells the controller which connections may belong together, but
+    /// proves nothing.
+    process: Uuid,
+    /// One registration of this application at a time. The controller shows each new proof only once.
+    enrolling: Mutex<()>,
+    hub: RemoteHub,
+    outbox: Outbox,
+    turn: AtomicU64,
     disabled: bool,
 }
 
@@ -358,7 +612,9 @@ fn target(id: Uuid) -> String {
     format!("zonecode-{id}")
 }
 
-use routing::{Binding, classify, registered_name};
+#[cfg(test)]
+use routing::classify;
+use routing::{Binding, Holding, classify_slots, held, moved, recorded, registered_name};
 
 impl Office {
     /// Restore native state without network calls. Local-only first launch never opens the vault.
@@ -367,6 +623,11 @@ impl Office {
             service: Service::default(),
             vault: Vault::default(),
             session: Arc::default(),
+            process: Uuid::new_v4(),
+            enrolling: Mutex::default(),
+            hub: RemoteHub::new(disabled),
+            outbox: Outbox::default(),
+            turn: AtomicU64::default(),
             disabled,
         };
         let state = Arc::get_mut(&mut office.session)
@@ -389,22 +650,39 @@ impl Office {
         if user.expired() {
             return vault.write::<Account>(ACCOUNT, None);
         }
-        let device = vault.read::<Machine>(&user.machine_key())?;
-        if device.as_ref().is_some_and(|d| !d.valid()) {
-            return Err(Issue::Vault);
-        }
+        let device = Self::stored_machine(vault, &user)?;
         state.user = Some(user);
         state.machine = device;
-        state.connection = Connection::Unavailable;
         Ok(())
+    }
+    /// Read both proofs of this computer. An application proof for an earlier identity is ignored, not repaired.
+    fn stored_machine(vault: &Vault, user: &Account) -> Result<Option<Machine>> {
+        let Some(mut device) = vault.read::<Machine>(&user.machine_key())? else {
+            return Ok(None);
+        };
+        if !device.valid() {
+            return Err(Issue::Vault);
+        }
+        device.host = vault
+            .read::<HostProof>(&user.host_key())?
+            .filter(|h| h.valid(&device));
+        Ok(Some(device))
     }
     /// Return the same cached account on every window mount, without contacting a service.
     pub async fn snapshot(&self) -> Snapshot {
-        let state = self.session.lock().await;
-        state.snapshot(self.disabled.then_some(Issue::Disabled))
+        let state = self.session.write().await;
+        self.view(&state, self.disabled.then_some(Issue::Disabled))
     }
-    async fn current(&self, epoch: &Epoch) -> Result<tokio::sync::MutexGuard<'_, Session>> {
-        let state = self.session.lock().await;
+    /// The session, held alone, keeps the order: whatever a later projection contains is at least as new.
+    fn view(&self, state: &Session, problem: Option<Issue>) -> Snapshot {
+        let turn = self.turn.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut shown = state.snapshot(turn, self.hub.now(), problem);
+        shown.presence = self.hub.presence();
+        shown.deliveries = self.outbox.show(state);
+        shown
+    }
+    async fn current(&self, epoch: &Epoch) -> Result<RwLockWriteGuard<'_, Session>> {
+        let state = self.session.write().await;
         epoch.check(&state)?;
         Ok(state)
     }
@@ -431,41 +709,69 @@ impl Office {
             None
         };
         let mut state = self.current(epoch).await?;
-        let connection = if let Some((name, online)) = presence {
-            if !valid_name(&name) {
+        // Credential versions only grow, so a computer missing from the complete list never comes back. Its rows belong
+        // to somebody else now. The next confirmed action registers this computer again, under a name the user types.
+        let replaced = matches!(presence, Some(None));
+        if replaced {
+            state.replaced = true;
+            (state.machine, state.review, state.answer) = (None, None, None);
+        }
+        if let Some(seen) = presence.flatten() {
+            if !valid_name(&seen.name) {
                 return Err(Issue::Invalid);
             }
-            state.machine.as_mut().ok_or(Issue::Stale)?.name = name;
-            if online {
-                Connection::Online
-            } else {
-                Connection::Offline
-            }
-        } else {
-            Connection::Disconnected
-        };
+            let machine = state.machine.as_mut().ok_or(Issue::Stale)?;
+            (machine.name, machine.different) = (seen.name, seen.different);
+        }
         let mut grants = HashMap::new();
+        let mut managed = HashMap::new();
         let mut registered = HashMap::new();
+        let mut holding = HashMap::new();
+        let mut elsewhere = HashSet::new();
+        // The controller checks more than this list shows. Its answer about a directory stands until it is asked again.
+        let refused = state.review.as_ref().and_then(Review::refused);
         for row in store.list_projects().map_err(|_| Issue::Stale)? {
             if let Ok(path) = store.office_directory(row.project_id) {
-                // HTTP status cannot prove that an online receiver is this process. Never adopt its epoch.
-                let grant = classify(
+                let mut grant = classify_slots(
                     &rows,
                     state.machine.as_ref(),
                     row.project_id,
                     &path,
                     row.parallel_conversation_id,
-                    None,
+                    Some(store),
                 );
+                if grant == Grant::Authorized {
+                    state.remember_slots(row.project_id, &path, &rows);
+                }
                 if grant == Grant::Conflict
-                    && let Some(name) = registered_name(&rows, &path)
+                    && let Some(name) = registered_name(&rows, state.machine.as_ref(), &path)
                 {
                     registered.insert(row.project_id, name);
+                }
+                if grant == Grant::Conflict
+                    && let Some(other) = held(&rows, state.machine.as_ref(), &path)
+                {
+                    holding.insert(row.project_id, other);
+                }
+                if grant == Grant::Conflict
+                    && let Some(device) = &state.machine
+                    && moved(&rows, device, &path)
+                {
+                    elsewhere.insert(row.project_id);
+                }
+                if grant == Grant::Unauthorized && refused == Some(row.project_id) {
+                    grant = Grant::Conflict;
+                }
+                if matches!(grant, Grant::Authorized | Grant::MainOnly)
+                    && let Some(device) = &state.machine
+                    && let Some(owner) = recorded(&rows, device, &path)
+                {
+                    managed.insert(row.project_id, (owner.binding_id.clone(), owner.revision));
                 }
                 grants.insert(row.project_id, grant);
             }
         }
-        let conflict = if let Some((id, expected)) = changing {
+        let conflict = if let Some((id, expected)) = changing.filter(|_| !replaced) {
             if grants.get(&id) == Some(&expected) {
                 // No provisional positive grant while a mutation or its confirming read is pending.
                 grants.insert(id, Grant::Unknown);
@@ -476,18 +782,115 @@ impl Office {
         } else {
             false
         };
-        if state.grants != grants || state.registered_computers != registered {
+        if replaced {
             state.fence();
             *epoch = Epoch::capture(&state);
+        } else if state.grants != grants
+            || state.registered_computers != registered
+            || state.held != holding
+            || state.moved != elsewhere
+        {
+            state.revise();
+            *epoch = Epoch::capture(&state);
         }
-        state.registered_computers = registered;
+        (state.registered_computers, state.held) = (registered, holding);
+        state.moved = elsewhere;
+        state.managed = managed;
+        // A review explains a conflict. Once the directory is granted or free, the ordinary view takes over.
+        let open = |r: &Review| grants.get(&r.project_id) == Some(&Grant::Conflict);
+        if !state.review.as_ref().is_some_and(open) {
+            state.review = None;
+        }
+        let known: Vec<_> = state.allowed.keys().chain(grants.keys()).copied().collect();
         state.grants = grants;
-        state.connection = connection;
-        if conflict {
+        for id in known {
+            state.align(id);
+        }
+        state.checked = true;
+        if replaced {
+            Err(Issue::Changed)
+        } else if conflict {
             Err(Issue::Conflict)
         } else {
             Ok(())
         }
+    }
+    /// Register this computer only after the user confirmed an action that names it. It grants no directory.
+    async fn enroll_device(
+        &self,
+        epoch: &mut Epoch,
+        name: Option<&str>,
+        original: &impl Fn() -> Result<()>,
+    ) -> Result<Machine> {
+        let (user, machine) = {
+            let state = self.current(epoch).await?;
+            (
+                state.user.clone().ok_or(Issue::Stale)?,
+                state.machine.clone(),
+            )
+        };
+        if let Some(device) = machine {
+            return Ok(device);
+        }
+        let name = name.ok_or(Issue::Stale)?.trim();
+        if !valid_name(name) {
+            return Err(Issue::Invalid);
+        }
+        // An invalid credential stays in the vault until its successor exists. It makes this a new registration, not a
+        // repetition of the first one, even under the same name.
+        let earlier = self.vault.read::<Machine>(&user.machine_key())?;
+        let earlier = earlier.map_or(String::new(), |m| {
+            format!(":{}:{}", m.id, m.identity_version)
+        });
+        let request = digest(format!("{}:{name}{earlier}", user.machine_key()).as_bytes());
+        let machine = self
+            .service
+            .create(&user, name, &request)
+            .await
+            .map_err(uncertain)?;
+        let mut state = self.current(epoch).await?;
+        original()?;
+        self.vault.write(&user.machine_key(), Some(&machine))?;
+        state.machine = Some(machine.clone());
+        state.replaced = false;
+        *epoch = Epoch::capture(&state);
+        Ok(machine)
+    }
+    /// Give this application its own identity on the registered computer, once. A controller without this route
+    /// returns the machine unchanged, and every earlier flow continues. Only a password the user has just typed may
+    /// replace a proof that was lost.
+    async fn enroll_host(&self, epoch: &Epoch, password: Option<&str>) -> Result<Machine> {
+        let _only = self.enrolling.lock().await;
+        let (user, device) = {
+            let state = self.current(epoch).await?;
+            (
+                state.user.clone().ok_or(Issue::Stale)?,
+                state.machine.clone().ok_or(Issue::Stale)?,
+            )
+        };
+        if device.host.is_some() {
+            return Ok(device);
+        }
+        let host = match self.service.enroll(&user, &device, password).await {
+            Err(Issue::Unsupported) => return Ok(device),
+            other => other?,
+        };
+        let mut state = self.current(epoch).await?;
+        self.vault.write(&user.host_key(), Some(&host))?;
+        let machine = state.machine.as_mut().ok_or(Issue::Stale)?;
+        machine.host = Some(host);
+        Ok(machine.clone())
+    }
+    /// Forget a proof that the controller no longer accepts. It is never presented again.
+    async fn drop_host(&self, epoch: &Epoch, user: &Account) -> Result<()> {
+        let mut state = self.current(epoch).await?;
+        self.vault.write::<HostProof>(&user.host_key(), None)?;
+        if let Some(machine) = state.machine.as_mut() {
+            machine.host = None;
+        }
+        // Nothing may go on in the name of an application that the controller does not know.
+        state.allowed.clear();
+        Ok(())
     }
     /// Recheck the catalog before a confirmed mutation. A previous success, foreign owner or
     /// unconfirmed result never constitutes consent to replace, recover or retry a binding.
@@ -502,14 +905,17 @@ impl Office {
         let expected = {
             let mut state = self.current(epoch).await?;
             let expected = state.grants.get(&id).copied().ok_or(Issue::Stale)?;
-            if !matches!(
-                (allow, expected),
+            // The controller may offer to replace an outdated registration of this same computer.
+            let outdated = || state.review.as_ref().is_some_and(|r| r.replaceable(id));
+            if !match (allow, expected) {
                 (true, Grant::Unauthorized | Grant::MainOnly)
-                    | (false, Grant::Authorized | Grant::MainOnly)
-            ) {
+                | (false, Grant::Authorized | Grant::MainOnly) => true,
+                (true, Grant::Conflict) => outdated(),
+                _ => false,
+            } {
                 return Err(Issue::Stale);
             }
-            state.grants.insert(id, Grant::Unknown);
+            state.set_grant(id, Grant::Unknown);
             expected
         };
         let path = store.office_directory(id).map_err(|_| Issue::Stale)?;
@@ -520,39 +926,47 @@ impl Office {
             {
                 return Err(Issue::Stale);
             }
-            Ok(())
+            Ok((path.clone(), conversation))
         };
         self.refresh(store, epoch, Some((id, expected))).await?;
         original()?;
-        let (user, machine) = {
-            let state = self.current(epoch).await?;
-            (
-                state.user.clone().ok_or(Issue::Stale)?,
-                state.machine.clone(),
-            )
-        };
-        let device = if let Some(device) = machine {
-            device
-        } else {
-            let name = name.ok_or(Issue::Stale)?.trim();
-            if !valid_name(name) {
-                return Err(Issue::Invalid);
+        let mut device = match self
+            .enroll_device(epoch, name, &|| original().map(drop))
+            .await
+        {
+            Err(Issue::Name) => {
+                // Nothing was sent about this directory. The same question stays open for another name.
+                self.current(epoch).await?.set_grant(id, expected);
+                return Err(Issue::Name);
             }
-            let request = digest(format!("{}:{name}", user.machine_key()).as_bytes());
-            let machine = self
-                .service
-                .create(&user, name, &request)
-                .await
-                .map_err(uncertain)?;
-            let mut state = self.current(epoch).await?;
-            original()?;
-            self.vault.write(&user.machine_key(), Some(&machine))?;
-            state.machine = Some(machine.clone());
-            *epoch = Epoch::capture(&state);
-            state.connection = Connection::Offline;
-            machine
+            other => other?,
         };
-        // A single user decision confirms only main. Never recreate a main row when resuming
+        if allow {
+            // Without a proof of its own, the application can still use a directory nobody manages.
+            match self.enroll_host(epoch, None).await {
+                Err(Issue::Enroll) => {}
+                other => device = other?,
+            }
+        }
+        let (user, record) = {
+            let state = self.current(epoch).await?;
+            let user = state.user.clone().ok_or(Issue::Stale)?;
+            (user, state.managed.get(&id).cloned())
+        };
+        // One decision covers both areas. The controller records or withdraws them together.
+        if allow && device.host.is_some() {
+            self.authorize(store, epoch, id).await?;
+            return self
+                .observe(store, epoch, id, &original, Grant::Authorized)
+                .await;
+        }
+        if let Some((binding, revision)) = record.filter(|_| !allow && device.host.is_some()) {
+            self.withdraw(store, epoch, &binding, revision).await?;
+            return self
+                .observe(store, epoch, id, &original, Grant::Unauthorized)
+                .await;
+        }
+        // An earlier controller, or a grant without a record. A single user decision confirms only main. Never recreate a main row when resuming
         // a partial binding, and never undo an uncertain result by deleting a whole directory.
         let mut bindings = Vec::new();
         if !allow || expected == Grant::Unauthorized {
@@ -565,29 +979,12 @@ impl Office {
             {
                 let mut state = self.current(epoch).await?;
                 original()?;
-                state.grants.insert(id, Grant::Unknown);
+                state.set_grant(id, Grant::Unknown);
             }
             self.service
                 .grant(&user, &device, &path, &binding, allow)
                 .await
                 .map_err(uncertain)?;
-            drop(self.current(epoch).await?);
-            original()?;
-            let rows = self
-                .service
-                .directories(&user, epoch)
-                .await
-                .map_err(uncertain)?;
-            let mut state = self.current(epoch).await?;
-            original()?;
-            let observed = classify(&rows, Some(&device), id, &path, Some(conversation), None);
-            if observed == Grant::Conflict {
-                state.grants.insert(id, observed);
-                if let Some(name) = registered_name(&rows, &path) {
-                    state.registered_computers.insert(id, name);
-                }
-                return Err(Issue::Conflict);
-            }
             let required = if !allow {
                 Grant::Unauthorized
             } else if binding.area == crate::storage::Area::Main {
@@ -595,11 +992,64 @@ impl Office {
             } else {
                 Grant::Authorized
             };
-            if observed != required {
-                return Err(Issue::Unconfirmed);
-            }
-            state.grants.insert(id, observed);
+            self.observe(store, epoch, id, &original, required).await?;
         }
+        Ok(())
+    }
+    /// Read the list again and require exactly the expected grant. A receipt alone does not show what is registered now.
+    async fn observe(
+        &self,
+        store: &Store,
+        epoch: &Epoch,
+        id: Uuid,
+        original: &impl Fn() -> Result<(String, Uuid)>,
+        required: Grant,
+    ) -> Result<()> {
+        let (user, device) = {
+            let state = self.current(epoch).await?;
+            (
+                state.user.clone().ok_or(Issue::Stale)?,
+                state.machine.clone().ok_or(Issue::Stale)?,
+            )
+        };
+        original()?;
+        let rows = self
+            .service
+            .directories(&user, epoch)
+            .await
+            .map_err(uncertain)?;
+        let mut state = self.current(epoch).await?;
+        let (path, conversation) = original()?;
+        let observed = classify_slots(
+            &rows,
+            Some(&device),
+            id,
+            &path,
+            Some(conversation),
+            Some(store),
+        );
+        if observed == Grant::Authorized {
+            state.remember_slots(id, &path, &rows);
+        }
+        if observed == Grant::Conflict {
+            state.set_grant(id, observed);
+            if let Some(name) = registered_name(&rows, Some(&device), &path) {
+                state.registered_computers.insert(id, name);
+            }
+            if let Some(other) = held(&rows, Some(&device), &path) {
+                state.held.insert(id, other);
+            }
+            return Err(Issue::Conflict);
+        }
+        if observed != required {
+            return Err(Issue::Unconfirmed);
+        }
+        let record = recorded(&rows, &device, &path).filter(|_| observed != Grant::Unauthorized);
+        match record.map(|o| (o.binding_id.clone(), o.revision)) {
+            Some(record) => state.managed.insert(id, record),
+            None => state.managed.remove(&id),
+        };
+        state.set_grant(id, observed);
         Ok(())
     }
     /// Commit a login only after a verified server response and successful secure storage.
@@ -614,17 +1064,21 @@ impl Office {
                 if self.current(epoch).await?.user.is_some() {
                     return Err(Issue::Stale);
                 }
-                let account = self.service.login(route, email, password).await?;
+                let account = self.service.login(route, email, &password).await?;
                 let mut state = self.current(epoch).await?;
-                let device = self.vault.read::<Machine>(&account.machine_key())?;
-                if device.as_ref().is_some_and(|d| !d.valid()) {
-                    return Err(Issue::Vault);
-                }
+                let device = Self::stored_machine(&self.vault, &account)?;
                 self.vault.write(ACCOUNT, Some(&account))?;
+                let enrolling = device.as_ref().is_some_and(|d| d.host.is_none());
                 state.user = Some(account);
                 state.machine = device;
-                state.connection = Connection::Unavailable;
+                (state.checked, state.lapsed) = (false, false);
+                state.fence();
                 *epoch = Epoch::capture(&state);
+                drop(state);
+                if enrolling {
+                    // The typed password may replace a lost proof here. The login itself has already succeeded.
+                    let _ = self.enroll_host(epoch, Some(&password)).await;
+                }
                 Ok(())
             }
             Action::Logout {} => {
@@ -636,6 +1090,8 @@ impl Office {
                     *epoch = Epoch::capture(&state);
                     prior
                 };
+                // The connection ends now, not only after the controller has answered.
+                self.hub.changed();
                 if let Some(user) = prior
                     && !matches!(
                         self.service.logout(&user).await,
@@ -651,32 +1107,70 @@ impl Office {
                 self.change(store, epoch, project_id, Some(&name)).await
             }
             Action::Revoke { project_id } => self.change(store, epoch, project_id, None).await,
+            Action::Inspect { project_id, name } => {
+                self.inspect(store, epoch, project_id, Some(&name)).await
+            }
+            Action::Answer { computer_id, same } => {
+                self.plan_answer(store, epoch, &computer_id, same).await
+            }
+            Action::Relate { password } => self.relate(store, epoch, password).await,
+            Action::Takeover { project_id, step } => {
+                self.take_over(store, epoch, project_id, step).await
+            }
+            // Decided on this computer alone, before anything is reserved.
+            Action::Connect {} | Action::Disconnect {} | Action::Wake {} | Action::Retire(_) => {
+                Err(Issue::Stale)
+            }
         }
     }
-    /// Reject stale modal decisions. Only a confirmed expiry invalidates the account on a failed read.
+    /// Carry out one decision of the window and return what it should show now.
     pub async fn act(&self, store: &Store, revision: Uuid, action: Action) -> Snapshot {
-        let mut state = self.session.lock().await;
+        match action {
+            Action::Connect {} => self.hold(store, revision, false).await,
+            Action::Disconnect {} => self.hold(store, revision, true).await,
+            Action::Wake {} => {
+                self.wake();
+                self.snapshot().await
+            }
+            // The page looks by itself from time to time. A second read of the same lists would only refuse one of them.
+            Action::Refresh {} if self.hub.surveying() => self.snapshot().await,
+            action => {
+                let snapshot = self.decide(store, revision, action).await;
+                self.hub.changed();
+                snapshot
+            }
+        }
+    }
+    /// The controller no longer accepts this login, or it has run out. Another start must not use it either.
+    fn lapse(&self, state: &mut Session) {
+        state.clear();
+        state.lapsed = true;
+        state.locked = self.vault.write::<Account>(ACCOUNT, None).is_err();
+    }
+    /// Reject stale modal decisions. Only a confirmed expiry invalidates the account on a failed read.
+    async fn decide(&self, store: &Store, revision: Uuid, action: Action) -> Snapshot {
+        let mut state = self.session.write().await;
         if self.disabled {
-            return state.snapshot(Some(Issue::Disabled));
+            return self.view(&state, Some(Issue::Disabled));
         }
         if state.locked {
             if matches!(action, Action::Refresh {}) {
                 state.clear();
                 state.locked = Self::load(&self.vault, &mut state).is_err();
             }
-            return state.snapshot(None);
+            return self.view(&state, None);
         }
         let write = !matches!(action, Action::Refresh {});
         if revision != state.revision
             || state.changing.strong_count() != 0
             || (!write && state.refreshing.strong_count() != 0)
         {
-            return state.snapshot(Some(Issue::Stale));
+            return self.view(&state, Some(state.outdated()));
         }
         // Reserve, don't queue, a decision. Mutations invalidate reads before the first await.
         let reservation = Arc::new(());
         if write {
-            state.fence();
+            state.revise();
             state.changing = Arc::downgrade(&reservation);
         } else {
             state.refreshing = Arc::downgrade(&reservation);
@@ -684,34 +1178,30 @@ impl Office {
         let mut epoch = Epoch::capture(&state);
         drop(state);
         let result = self.apply(store, &mut epoch, action).await;
-        let mut state = self.session.lock().await;
+        let mut state = self.session.write().await;
         let outcome = match epoch.check(&state) {
-            Err(Issue::Stale) => return state.snapshot(Some(Issue::Stale)),
+            Err(Issue::Stale) => return self.view(&state, Some(Issue::Stale)),
             Err(err) => Err(err),
             Ok(()) => result,
         };
         drop(reservation);
         match outcome {
-            Err(Issue::Expired) => {
-                state.clear();
-                state.locked = self.vault.write::<Account>(ACCOUNT, None).is_err();
+            Err(Issue::Expired) => self.lapse(&mut state),
+            Err(Issue::Offline | Issue::Unconfirmed | Issue::Invalid | Issue::Rejected) => {
+                state.checked = false;
             }
-            Err(Issue::Offline | Issue::Unconfirmed | Issue::Invalid | Issue::Rejected)
-                if state.user.is_some() =>
-            {
-                state.connection = Connection::Unavailable;
-            }
-            Err(Issue::Conflict) if state.user.is_some() => {
-                state.connection = Connection::Unavailable;
-                // Preserve only the conflicts just observed. Never offer a stale grant or revoke action.
+            Err(Issue::Conflict) => {
+                state.checked = false;
+                // Preserve only the conflicts just observed. Never offer a stale grant or revoke action. What other
+                // directories were allowed to do does not depend on this view.
                 state.grants.retain(|_, grant| *grant == Grant::Conflict);
             }
             _ => {}
         }
         if outcome.is_err() || write {
-            state.fence();
+            state.revise();
         }
-        state.snapshot(outcome.err())
+        self.view(&state, outcome.err())
     }
 }
 

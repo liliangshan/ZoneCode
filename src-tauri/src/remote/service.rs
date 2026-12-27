@@ -1,6 +1,11 @@
 //! Fixed-origin, one-attempt calls to the existing Workspace account and directory service.
-use super::{Account, Issue, Machine, Result, Route};
-use reqwest::{Client, Method, header::HeaderValue};
+use super::{
+    Account, HostProof, Issue, Machine, Result, Route, ownership::Other, transport::Endpoint,
+};
+use reqwest::{
+    Client, Method,
+    header::{HeaderMap, HeaderValue},
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -22,14 +27,36 @@ struct Login {
     expires_at: u64,
 }
 
-/// The catalog's online bit refers to this exact machine version, not whether HTTP was reachable.
+/// The controller also reports whether some application of the computer is online. That says nothing about this one, so it
+/// is not read.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Computer {
     id: String,
     identity_version: u64,
     name: String,
-    online: bool,
+    #[serde(default)]
+    different_from: Vec<String>,
+    #[serde(default)]
+    products: Vec<String>,
+}
+
+/// What the account's computer list says about this machine. None of it proves which application is running.
+pub(super) struct Presence {
+    pub name: String,
+    pub different: Vec<Other>,
+}
+
+/// The recorded application of a managed directory, and the revision a change of that record has to name.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Owner {
+    pub host_id: String,
+    pub binding_id: String,
+    pub revision: u64,
+    /// What the application proved to be when it registered. An earlier controller does not say it.
+    #[serde(default)]
+    pub product: String,
 }
 
 /// Ignore all task contents, questions and phone-specific fields in directory listings.
@@ -43,9 +70,12 @@ pub(super) struct Directory {
     pub conversation_id: String,
     pub target: String,
     pub target_version: u64,
+    #[serde(default)]
+    pub change_id: Option<String>,
     pub online: bool,
-    pub status_epoch: String,
     pub computer_name: String,
+    #[serde(default)]
+    pub owner: Option<Owner>,
 }
 
 /// Require a complete catalog before deciding that a directory is absent.
@@ -62,14 +92,80 @@ struct Ack {
     ok: bool,
 }
 
+#[derive(Deserialize)]
+struct Challenge {
+    challenge: String,
+}
+
+/// The only response that ever contains the application proof.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Issued {
+    id: String,
+    credential: String,
+    version: u64,
+    identity_version: u64,
+}
+
+/// A stable controller code. It selects one of our own messages and is never displayed or logged.
+#[derive(Default, Deserialize)]
+struct Refusal {
+    #[serde(default)]
+    code: String,
+}
+impl Refusal {
+    fn read(bytes: &[u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
+}
+/// The proof of this application is missing or withdrawn. The controller answers this before it reads anything else.
+const NO_PROOF: &str = "HOST_PROOF_REQUIRED";
+
 /// Keep credential headers out of request diagnostics and reject malformed upstream values.
-fn secret(value: &str) -> Result<HeaderValue> {
+pub(super) fn secret(value: &str) -> Result<HeaderValue> {
     let mut header = HeaderValue::from_str(value).map_err(|_| Issue::Invalid)?;
     header.set_sensitive(true);
     Ok(header)
 }
 
+/// What identifies the login, the computer and the application, for a request as well as for opening a connection.
+pub(super) fn proofs(account: Option<&Account>, machine: Option<&Machine>) -> Result<HeaderMap> {
+    let mut headers = HeaderMap::new();
+    if let Some(user) = account {
+        let bearer = Zeroizing::new(format!("Bearer {}", user.token));
+        headers.insert("authorization", secret(&bearer)?);
+    }
+    if let Some(device) = machine {
+        headers.insert("x-computer-version", device.identity_version.into());
+        headers.insert("x-computer-credential", secret(&device.credential)?);
+        if let Some(host) = &device.host {
+            headers.insert("x-host-id", secret(&host.id)?);
+            headers.insert("x-host-version", host.version.into());
+            headers.insert("x-host-credential", secret(&host.credential)?);
+        }
+    }
+    Ok(headers)
+}
+
 impl Service {
+    fn base(&self, route: Route) -> &str {
+        #[cfg(not(test))]
+        return route.base();
+        #[cfg(test)]
+        {
+            let _ = route;
+            let base = self.loopback.as_deref();
+            let base = base.expect("tests must explicitly supply a loopback service");
+            assert!(base.starts_with("http://127.0.0.1:"));
+            base
+        }
+    }
+
+    /// Where the same service keeps the connection of this computer open.
+    pub(super) fn endpoint(&self, route: Route) -> Option<Endpoint> {
+        Endpoint::new(self.base(route))
+    }
+
     /// Build a single request for the configured origin only. The builder owns sensitive headers,
     /// so callers can release the session lock before downloading an image without retaining a login.
     fn prepare(
@@ -80,17 +176,7 @@ impl Service {
         account: Option<&Account>,
         machine: Option<&Machine>,
     ) -> Result<reqwest::RequestBuilder> {
-        #[cfg(not(test))]
-        let base = route.base();
-        #[cfg(test)]
-        let _ = route;
-        #[cfg(test)]
-        let base = self
-            .loopback
-            .as_deref()
-            .expect("tests must explicitly supply a loopback service");
-        #[cfg(test)]
-        assert!(base.starts_with("http://127.0.0.1:"));
+        let base = self.base(route);
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -98,17 +184,9 @@ impl Service {
             .timeout(Duration::from_secs(12))
             .build()
             .map_err(|_| Issue::Offline)?;
-        let mut req = client.request(method, format!("{base}/{endpoint}"));
-        if let Some(user) = account {
-            let bearer = Zeroizing::new(format!("Bearer {}", user.token));
-            req = req.header("authorization", secret(&bearer)?);
-        }
-        if let Some(device) = machine {
-            req = req
-                .header("x-computer-version", device.identity_version)
-                .header("x-computer-credential", secret(&device.credential)?);
-        }
-        Ok(req)
+        Ok(client
+            .request(method, format!("{base}/{endpoint}"))
+            .headers(proofs(account, machine)?))
     }
 
     /// Use only the authenticated computer and the controller's short-lived relay, never a URL,
@@ -149,8 +227,103 @@ impl Service {
         endpoint: &str,
         account: Option<&Account>,
         machine: Option<&Machine>,
-        mut body: Option<Value>,
+        body: Option<Value>,
     ) -> Result<T> {
+        let (status, bytes) = self
+            .send(route, method, endpoint, account, machine, body)
+            .await?;
+        match status {
+            200 => serde_json::from_slice(&bytes).map_err(|_| Issue::Invalid),
+            401 if account.is_none() => Err(Issue::Login),
+            401 => Err(Issue::Expired),
+            403 if Refusal::read(&bytes).code == NO_PROOF => Err(Issue::Enroll),
+            409 => Err(match Refusal::read(&bytes).code.as_str() {
+                // The second code follows a lost reply: that record exists, but its credential was shown only once.
+                "NAME_EXISTS" | "ALREADY_CREATED_RECOVER" => Issue::Name,
+                _ => Issue::Conflict,
+            }),
+            408 | 500..=599 => Err(Issue::Offline),
+            _ => Err(Issue::Rejected),
+        }
+    }
+
+    /// Ask about directory management as this one application. Its refusals need more than an HTTP status.
+    pub(super) async fn manage<T: DeserializeOwned>(
+        &self,
+        user: &Account,
+        device: &Machine,
+        step: &str,
+        body: Option<Value>,
+    ) -> Result<T> {
+        let method = if body.is_some() {
+            Method::POST
+        } else {
+            Method::GET
+        };
+        let endpoint = format!("computers/{}/host/{step}", device.id);
+        let (status, bytes) = self
+            .send(
+                user.route,
+                method,
+                &endpoint,
+                Some(user),
+                Some(device),
+                body,
+            )
+            .await?;
+        if status == 200 {
+            return serde_json::from_slice(&bytes).map_err(|_| Issue::Invalid);
+        }
+        Err(match (status, Refusal::read(&bytes).code.as_str()) {
+            (401, _) => Issue::Expired,
+            (403, "ACCOUNT_VERIFY_FAILED") => Issue::Verify,
+            (403, NO_PROOF) | (409, "HOST_EXISTS") => Issue::Enroll,
+            (404, "NOT_FOUND") => Issue::Unsupported,
+            (409 | 410, _) => Issue::Changed,
+            (408 | 500..=599, _) => Issue::Offline,
+            _ => Issue::Rejected,
+        })
+    }
+
+    /// Obtain the proof of this application. The controller shows it once and keeps only a digest.
+    pub(super) async fn enroll(
+        &self,
+        user: &Account,
+        device: &Machine,
+        password: Option<&str>,
+    ) -> Result<HostProof> {
+        let product = json!({"product": "zonecode"});
+        let step: Challenge = self
+            .manage(user, device, "challenge", Some(product))
+            .await?;
+        let mut body = json!({"challenge": step.challenge});
+        if let Some(password) = password {
+            body["password"] = password.into();
+        }
+        let issued: Issued = self.manage(user, device, "enroll", Some(body)).await?;
+        let host = HostProof {
+            id: issued.id,
+            computer_id: device.id.clone(),
+            identity_version: issued.identity_version,
+            version: issued.version,
+            credential: issued.credential,
+        };
+        if !host.valid(device) {
+            return Err(Issue::Invalid);
+        }
+        Ok(host)
+    }
+
+    /// Transport one request and return its bounded answer. Status codes are interpreted by the caller.
+    async fn send(
+        &self,
+        route: Route,
+        method: Method,
+        endpoint: &str,
+        account: Option<&Account>,
+        machine: Option<&Machine>,
+        mut body: Option<Value>,
+    ) -> Result<(u16, Zeroizing<Vec<u8>>)> {
         let mut req = self.prepare(route, method, endpoint, account, machine)?;
         if let Some(ref mut json) = body {
             req = req.json(json);
@@ -159,14 +332,7 @@ impl Service {
             }
         }
         let mut response = req.send().await.map_err(|_| Issue::Offline)?;
-        match response.status().as_u16() {
-            200 => (),
-            401 if account.is_none() => return Err(Issue::Login),
-            401 => return Err(Issue::Expired),
-            409 => return Err(Issue::Conflict),
-            408 | 500..=599 => return Err(Issue::Offline),
-            _ => return Err(Issue::Rejected),
-        }
+        let status = response.status().as_u16();
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = response.chunk().await.map_err(|_| Issue::Offline)? {
             if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
@@ -174,16 +340,11 @@ impl Service {
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| Issue::Invalid)
+        Ok((status, bytes))
     }
 
     /// Authenticate only an explicit email login. Do not remember the password or use a nickname.
-    pub async fn login(
-        &self,
-        route: Route,
-        email: String,
-        password: Zeroizing<String>,
-    ) -> Result<Account> {
+    pub async fn login(&self, route: Route, email: String, password: &str) -> Result<Account> {
         let email = email.trim().to_owned();
         if !super::valid_email(&email) || password.is_empty() || password.len() > 1024 {
             return Err(Issue::Login);
@@ -195,7 +356,7 @@ impl Service {
                 "auth/login",
                 None,
                 None,
-                Some(json!({"kind":"extension","email":email,"password":password.as_str()})),
+                Some(json!({"kind":"extension","email":email,"password":password})),
             )
             .await?;
         let user = Account {
@@ -256,19 +417,30 @@ impl Service {
         self.list(user, "workspaces", epoch).await
     }
 
-    /// Only the locally held machine credential's original ID and version may identify this computer.
+    /// Only the locally held machine credential's original ID and version may identify this computer. None means that the
+    /// complete list has no such computer.
     pub async fn presence(
         &self,
         user: &Account,
         device: &Machine,
         epoch: &super::Epoch,
-    ) -> Result<(String, bool)> {
+    ) -> Result<Option<Presence>> {
         let rows: Vec<Computer> = self.list(user, "computers", epoch).await?;
-        let computer = rows
-            .into_iter()
+        let Some(computer) = rows
+            .iter()
             .find(|c| c.id == device.id && c.identity_version == device.identity_version)
-            .ok_or(Issue::Conflict)?;
-        Ok((computer.name, computer.online))
+        else {
+            return Ok(None);
+        };
+        let different = rows
+            .iter()
+            .filter(|c| computer.different_from.contains(&c.id))
+            .map(|c| Other::new(&c.id, &c.name, !c.products.is_empty()))
+            .collect::<Result<_>>()?;
+        Ok(Some(Presence {
+            name: computer.name.clone(),
+            different,
+        }))
     }
 
     /// Create a fresh computer only after directory confirmation. Never recover or replace a foreign device.
@@ -289,8 +461,8 @@ impl Service {
         Ok(machine)
     }
 
-    /// Change consent only. The parallel row depends on verified main consent, never a second confirmation.
-    /// Do not upload a CLI context, phone task or receiver heartbeat with a directory grant.
+    /// Change consent without an owner record, one area at a time. The parallel row depends on verified main consent, never
+    /// a second confirmation. Do not upload a CLI context, phone task or receiver heartbeat with a directory grant.
     pub async fn grant(
         &self,
         user: &Account,

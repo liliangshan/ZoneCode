@@ -9,6 +9,18 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::PathBuf, time::UNIX_EPOCH};
 use uuid::Uuid;
 
+pub mod external;
+
+/// Only a freshly created, still unindexed directory may be cleaned up.
+struct Unpublished(PathBuf);
+impl Drop for Unpublished {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
 /// Saved with the terminal queue commit, never serialized as part of the public queue view.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,7 +57,29 @@ struct Index {
     main: Location,
     parallel: Location,
     saved: Vec<Uuid>,
+    // The pointer and its remote generation are published in the same rename.
+    // A reset advances context.generation instead, including while disconnected.
+    #[serde(default)]
+    routes: [SlotClock; 2],
 }
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SlotClock {
+    switches: u64,
+    context_at_selection: u64,
+}
+impl SlotClock {
+    fn version(self, context: u64) -> Result<u64> {
+        context
+            .checked_sub(self.context_at_selection)
+            .and_then(|n| n.checked_add(self.switches))
+            .and_then(|n| n.checked_add(1))
+            .filter(|n| *n <= 9_007_199_254_740_991)
+            .ok_or(Error::InvalidData)
+    }
+}
+
 impl Index {
     fn selected(&self, area: Area) -> Location {
         match area {
@@ -89,6 +123,8 @@ pub struct Conversation {
     pub summary: String,
     pub last_modified: u64,
     pub owner: Option<Area>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_context: Option<bool>,
 }
 
 /// Optional display metadata belongs to the conversation, not its current area.
@@ -139,12 +175,29 @@ impl Store {
                 main: Location::Original(Area::Main),
                 parallel: Location::Original(Area::Parallel),
                 saved: vec![],
+                routes: Default::default(),
             });
         }
         let index: Index = read(&path)?;
         index.validate(id)?;
         Ok(index)
     }
+    /// A slot clock survives a switch back to an earlier conversation. The opaque
+    /// change ID is reproducible after a crash without sending the local queue ID.
+    pub(crate) fn office_slot(&self, id: Uuid, area: Area) -> Result<(u64, String)> {
+        let _gate = lock(&self.projects)?;
+        let index = self.conversation_index(id)?;
+        let loc = index.selected(area);
+        let context: Context = read(&self.conversation_dir(id, loc)?.join("context.json"))?;
+        let version =
+            index.routes[usize::from(area == Area::Parallel)].version(context.generation)?;
+        let change = super::digest(
+            &serde_json::to_vec(&(id, area, version, loc, context.generation))
+                .map_err(|_| Error::InvalidData)?,
+        );
+        Ok((version, change))
+    }
+
     pub(super) fn location(&self, id: Uuid, area: Area) -> Result<Location> {
         Ok(self.conversation_index(id)?.selected(area))
     }
@@ -228,6 +281,7 @@ impl Store {
                 summary,
                 last_modified,
                 owner: index.owner(loc),
+                restored_context: external::origin(&dir).ok().flatten().map(|o| o.resumed),
             });
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.last_modified));
@@ -280,10 +334,20 @@ impl Store {
     /// Registry and slot locks are held by the caller. Only publication of the
     /// index transfers ownership. An earlier failure (even a directory sync in
     /// a new, unselected conversation) leaves the original selection intact.
+    #[cfg(test)]
     pub(crate) fn choose_conversation(
         &self,
         prior: &PreparedArea,
         wanted: Option<Uuid>,
+    ) -> Result<(PreparedArea, bool)> {
+        self.select_conversation(prior, wanted, None)
+    }
+
+    pub(crate) fn select_conversation(
+        &self,
+        prior: &PreparedArea,
+        wanted: Option<Uuid>,
+        import: Option<&external::Import>,
     ) -> Result<(PreparedArea, bool)> {
         let id = prior.project_id;
         let area = prior.chat_area;
@@ -312,6 +376,23 @@ impl Store {
         if !idle(&active) {
             return Err(Error::ProjectBusy);
         }
+        if let Some(from) = import {
+            if wanted.is_some()
+                || from.project != id
+                || from.cwd != prior.cwd
+                || self.imported_keys(id, &index)?.contains(&from.key)
+            {
+                return Err(Error::StaleRevision);
+            }
+            if active
+                .paused
+                .as_deref()
+                .is_some_and(|reason| matches!(reason, "unknown" | "review"))
+            {
+                return Err(Error::ProjectBusy);
+            }
+        }
+        let mut uncommitted = None;
         let loc = if let Some(key) = wanted {
             let mut found = None;
             for loc in index.locations() {
@@ -334,7 +415,22 @@ impl Store {
             if exists(&root.join(&name), true)? {
                 return Err(Error::InvalidData);
             }
+            if import.is_some() {
+                let path = root.join(&name);
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(&path)?;
+                uncommitted = Some(Unpublished(path));
+                atomic::sync_dir(&root)?;
+            }
             sessions::initialize_at(&root, &name, key)?;
+            if let Some(from) = import {
+                from.install(&root.join(&name), key)?;
+            }
             index.saved.push(key);
             Location::Saved(key)
         };
@@ -350,6 +446,12 @@ impl Store {
         let _: Draft = read(&dir.join("draft.json"))?;
         let results = Results::read(&q, id, area)?;
         history::rebuild(transcript::snapshot(&dir.join("messages.jsonl"))?, &results)?;
+        let clock = &mut index.routes[usize::from(area == Area::Parallel)];
+        *clock = SlotClock {
+            switches: clock.version(prior.context.generation)?,
+            context_at_selection: context.generation,
+        };
+        clock.version(context.generation)?;
         match area {
             Area::Main => index.main = loc,
             Area::Parallel => index.parallel = loc,
@@ -367,6 +469,10 @@ impl Store {
             Err(Error::DurabilityUncertain) => true,
             Err(error) => return Err(error),
         };
+        // Even a late sync failure can leave the new selection visible.
+        if let Some(mut directory) = uncommitted {
+            directory.0.clear();
+        }
         *checkpoint = Default::default();
         let prepared = PreparedArea {
             project_id: id,

@@ -7,6 +7,7 @@ mod defaults;
 mod profile;
 mod projects;
 mod recovery;
+mod report_retirement;
 
 /// File-operation boundaries controlled only by this unit-test build, never by production IPC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

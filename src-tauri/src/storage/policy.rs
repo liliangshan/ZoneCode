@@ -108,7 +108,7 @@ impl Store {
                     .iter()
                     .find(|m| Some(m.id) == selected)
                     .map(|m| m.settings.context_length)
-                    .unwrap_or_else(|| super::ModelSettings::default().context_length))
+                    .unwrap_or_else(|| catalog.default_context_length()))
             })?;
             smallest = smallest.min(context);
         }

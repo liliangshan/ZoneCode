@@ -126,3 +126,20 @@ export function useSystemControls(enabled: boolean, scope: Scope) {
   }, [warning]);
   return warning;
 }
+
+/** Tells which chat area the model has just opened a web page for. */
+export function useBrowserOpened(enabled: boolean, opened: (target: Target) => void) {
+  const latest = useRef(opened);
+  useLayoutEffect(() => { latest.current = opened; });
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    queueMicrotask(() => {
+      if (!live) return;
+      const channel = new Channel<Target>();
+      channel.onmessage = target => { if (live) latest.current(target); };
+      void invoke('watch_browser', { channel }).catch(() => {});
+    });
+    return () => { live = false; };
+  }, [enabled]);
+}

@@ -13,7 +13,7 @@ const run = (...args) => spawnSync(process.execPath, ['tests/verify.mjs', ...arg
 });
 
 test('Z27 local exclusions cover nested private folders without hiding repository inputs', async () => {
-  const { candidates } = await import('./verify-inventory.mjs');
+  const { candidates, credentialPathAllowed } = await import('./verify-inventory.mjs');
   assert.match(readFileSync(join(root, '.gitignore'), 'utf8'), /^\.LLSOAI\/\r?$/m);
   const probe = spawnSync('git', ['--no-optional-locks', 'check-ignore', '--no-index', '--stdin'], {
     cwd: root, encoding: 'utf8', input: ['tests/fixtures/.LLSOAI/synthetic.md', 'package-lock.json',
@@ -29,14 +29,23 @@ test('Z27 local exclusions cover nested private folders without hiding repositor
   for (const file of ['package-lock.json', 'src-tauri/Cargo.lock', 'tests/fixtures/config-v0.zcbackup',
     'tests/fixtures/runtime-cli.mjs', 'packages/chat-ui/legacy/LICENSE', 'LICENSE', 'THIRD_PARTY_NOTICES.txt',
     'docs/verification/project-evaluation-implementation.md']) assert.ok(paths.includes(file));
-  assert.ok(paths.every(p => !/(?:^\/|\.\.|:|\\|\.LLSOAI|credentials\.|\.env|\.data\/|target\/|dist\/|node_modules|\.sha256)/.test(p)));
+  assert.ok(paths.every(p => !/(?:^\/|\.\.|:|\\|\.LLSOAI|\.env|\.data\/|target\/|dist\/|node_modules|\.sha256)/.test(p)));
+  assert.deepEqual(paths.filter(p => /credentials\./i.test(p)), [
+    'docs/verification/project-credentials.md', 'src-tauri/src/runtime/credentials.rs',
+    'src-tauri/src/runtime/tests/credentials.rs', 'src-tauri/src/storage/credentials.rs',
+    'src-tauri/src/workspace/credentials.rs', 'src/i18n/credentials.ts',
+    'src/settings/credentials.css', 'src/settings/credentials.ts', 'tests/browser/credentials.spec.ts',
+  ]);
+  for (const file of ['src/credentials.enc', 'tests/credentials.owner', 'docs/credentials.bak.md',
+    'src/settings/credentials.enc.ts', 'src/settings/credentials.ts.old', 'tests/fixtures/CREDENTIALS.rs',
+    'docs/local/project-credentials.md', 'src/private/credentials.ts']) assert.equal(credentialPathAllowed(file), false);
 });
 
 test('Z27 verify is separate from the unmodified release entry and its plan executes no suites', async () => {
   assert.equal(scripts.check, 'node tests/check.mjs');
   assert.equal(scripts.verify, 'node tests/verify.mjs');
   assert.match(scripts['test:protocol'], /--locked --offline/);
-  assert.equal(scripts['test:usability'].match(/\.spec\./g).length, 17);
+  assert.equal(scripts['test:usability'].match(/\.spec\./g).length, 18);
   const result = run('--plan');
   assert.equal(result.status, 0);
   const plan = JSON.parse(result.stdout);

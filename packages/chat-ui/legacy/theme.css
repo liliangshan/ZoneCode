@@ -96,7 +96,7 @@
 button.composer-remote-voice-hint { cursor: pointer; border-radius: 4px; }
 button.composer-remote-voice-hint:hover, .attachment-toggle:hover { color: var(--lls-fg); background: var(--lls-bg-hover); }
 .composer-toolbar__left > .composer-model-chip { max-width: 100%; }
-.composer-toolbar__left > [data-role=mcp-tools] { border-color: var(--lls-polish-line); }
+.composer-toolbar__left > :is([data-role=mcp-tools], [data-role=project-credentials]) { border-color: var(--lls-polish-line); }
 .composer-toolbar__left > [data-role=attach-selection] { color: var(--lls-info); }
 [data-chat-view][data-desktop] .chat-input { display: flex; flex-direction: column; max-height: calc(100cqh - 45px); }
 /* History shares the transcript, queue and attachment layout without exposing mutable controls. */
@@ -112,7 +112,7 @@ button.composer-remote-voice-hint:hover, .attachment-toggle:hover { color: var(-
 [data-chat-view][data-model-picker] .model-picker__section--cache,
 [data-chat-view][data-model-picker]:not([data-area-policy]) .composer-toolbar__left > :not([data-role=composer-normal-chip], [data-role=composer-taskflow-chip]),
 [data-chat-view][data-area-policy]:not([data-cli-input]) [data-role=attach-file],
-[data-chat-view][data-area-policy] .composer-toolbar__left > :not([data-role=attach-file], [data-role=mcp-tools], [data-role=composer-image-chip], [data-role=composer-normal-chip], [data-role=composer-taskflow-chip], [data-role=permission-mode-select], [data-role=reasoning-effort-select]) { display: none; }
+[data-chat-view][data-area-policy] .composer-toolbar__left > :not([data-role=attach-file], [data-role=mcp-tools], [data-role=project-credentials], [data-role=composer-image-chip], [data-role=composer-normal-chip], [data-role=composer-taskflow-chip], [data-role=permission-mode-select], [data-role=reasoning-effort-select]) { display: none; }
 [data-chat-view][data-area-policy] [data-role=area-policy-note] {
   color: var(--lls-fg-muted); font-size: 12px; line-height: 1.5; min-width: 0; white-space: normal; overflow-wrap: anywhere;
 }
@@ -133,6 +133,8 @@ button.composer-remote-voice-hint:hover, .attachment-toggle:hover { color: var(-
 }
 [data-chat-view][data-area-policy] .ask-modal__btn { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 [data-chat-view][data-area-policy] .ask-modal__question-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A translated permission chip must not squeeze the destination into a few characters. */
+[data-chat-view][data-area-policy] [data-credential-request] .ask-modal__question-text { flex-basis: min(100%, 20em); }
 [data-chat-view][data-area-policy] .ask-modal__footer [role=alert] { color: var(--vscode-errorForeground); flex-basis: 100%; overflow-wrap: anywhere; }
 [data-chat-view][data-desktop] .task-queue:not([hidden]) { min-height: 38px; }
 [data-chat-view][data-desktop] .context-panel:not(.context-panel--empty) { flex: none; }
@@ -166,8 +168,7 @@ button.composer-remote-voice-hint:hover, .attachment-toggle:hover { color: var(-
 [data-chat-view] .compaction-card-stats { flex-wrap: wrap; }
 [data-chat-view] .compaction-card-toggle { white-space: normal; overflow-wrap: anywhere; }
 @container chat (max-width: 445px) {
-  [data-chat-view][data-desktop] .task-queue__toggle { gap: 3px; padding-inline: 2px; }
-  [data-chat-view][data-desktop] .task-queue__bar { padding-inline: 5px; gap: 3px; }
+  [data-chat-view][data-desktop] .task-queue__bar { padding-inline-end: 5px; gap: 3px; }
   [data-chat-view][data-desktop] .task-queue__bar .task-queue__actions { gap: 2px; }
   [data-chat-view][data-desktop]:not([data-history-mode]) .task-queue__bar .task-queue__paused { display: none; }
   [data-chat-view][data-desktop] .task-queue__bar .task-queue__count { white-space: normal; }
@@ -184,7 +185,8 @@ button.composer-remote-voice-hint:hover, .attachment-toggle:hover { color: var(-
   [data-chat-view][data-desktop] .context-panel__header { padding-block: 0; }
   [data-chat-view][data-desktop] .attachment-bar { padding-block: 2px; max-height: 28px; }
   [data-chat-view][data-desktop] .task-queue { min-height: 40px; max-height: 28cqh; }
-  [data-chat-view][data-desktop] .task-queue__bar { gap: 3px; padding: 3px 5px; }
+  [data-chat-view][data-desktop] .task-queue__bar { gap: 3px; padding-inline-end: 5px; }
+  [data-chat-view][data-desktop] .task-queue__toggle { padding-block: 4px; }
   [data-chat-view][data-desktop] .task-queue__reason:not([data-attachment-error],[data-auto-continue]) { display: none; }
   [data-chat-view][data-desktop] .task-queue__reason:is([data-attachment-error],[data-auto-continue]) { flex: none; max-height: 2.8em; overflow-wrap: anywhere; }
   [data-chat-view][data-desktop] .task-queue__actions { gap: 2px; }
@@ -206,7 +208,8 @@ button.composer-remote-voice-hint:hover, .attachment-toggle:hover { color: var(-
 
 /* Keep both task lists independently scrollable above the same draft. */
 [data-chat-view][data-desktop] .claudeTodoPanel_07S1Yg { min-width: 0; }
-[data-chat-view][data-desktop] .claudeTodoList_07S1Yg { max-height: min(18cqh, 138px); }
+[data-chat-view][data-desktop] :is(.claudeTodoList_07S1Yg, .task-queue ol) { max-height: min(18cqh, 138px); }
+[data-chat-view][data-desktop] .task-queue ol:has(.task-queue__detail:not([hidden]),textarea,.task-queue__preview) { max-height: none; }
 [data-chat-view][data-desktop] .claudeTodoItem_07S1Yg { flex-shrink: 0; min-width: 0; }
 [data-chat-view][data-desktop] .claudeTodoItemTitle_07S1Yg { white-space: normal; overflow-wrap: anywhere; }
 [data-chat-view][data-desktop] .chat-input:has(.claudeTodoPanel_07S1Yg) .taskFlowTodoList_07S1Yg { max-height: min(16cqh,128px); }

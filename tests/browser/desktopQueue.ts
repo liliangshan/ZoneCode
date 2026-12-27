@@ -100,9 +100,11 @@ export async function desktopQueue(page: Page, stable: boolean | 'draft' = false
             return;
           }
           if (command === 'list_projects') return { systemEvents: !!imageRecovery, projects: [{ projectId, displayName: '隔离项目', path: '/work/site', state: 'open', runtimes: state() }], setup: { finished: true } };
+          if (command === 'list_files' && args.projectId === projectId && args.path === '') return [];
           if (command === 'runtime_states') { polls++; return state(); }
           if (command === 'load_area') loads++;
           if (command === 'load_preferences') return language ? {theme:'system',language,size:'normal',uiFont:'system',chatFont:'inherit'} : null;
+          if (command === 'save_preferences') return;
           if (command === 'list_providers') return [{ id: providerId, revision, protocol: 'anthropic', models: ['local/model'], defaultModel: 'local/model', enabled: true, name: '本机样例',
             ...(modelLabel ? {modelDetails:[{modelId:'local/model',enabled:true,settings:{displayName:modelLabel}}]} : {}) }];
           if (command === 'retry_runtime' && pendingImage) {
@@ -126,7 +128,7 @@ export async function desktopQueue(page: Page, stable: boolean | 'draft' = false
             const history=Reflect.get(window,'fifo');
             if(command==='list_task_history') {
               const from = args.cursor ? Number(args.cursor) : 0;
-              return {projectId,queryId:args.queryId,rows:Array.from({length:Math.min(10,21-from)},(_,i)=>({entryId:`entry-${from+i}`,title:`任务 ${from+i} · ${'long-title-'.repeat(9)}`,chatArea:i%2?'parallel':'main',conversation:'a42398c1',outcome:'succeeded',completedAtMs:1797392700000-from-i})),nextCursor:from<20?String(from+10):null};
+              return {projectId,queryId:args.queryId,rows:Array.from({length:Math.min(10,21-from)},(_,i)=>({entryId:`entry-${from+i}`,title:`任务 ${from+i} · ${'long-title-'.repeat(9)}`,chatArea:i%2?'parallel':'main',conversation:'a42398c1',outcome:'succeeded',...(history.ended?.[from+i]?{endedReason:history.ended[from+i]}:{}),completedAtMs:1797392700000-from-i})),nextCursor:from<20?String(from+10):null};
             }
             const key=args.target.entryId??args.target.itemId;
             if(history.failQuery){history.failQuery=false;throw 'READ_FAILED';}
@@ -135,6 +137,10 @@ export async function desktopQueue(page: Page, stable: boolean | 'draft' = false
             return {projectId,queryId:args.queryId,target:args.target,state:'ready',detail:{original:`原文 ${key}`,attachments:['参考资料-'+ 'a'.repeat(80)+'.png'],replies:['步骤一','步骤二'],answer:history.noAnswer?'':history.code?'```ts\n'+ 'if (a < b) '.repeat(90)+'\n```':`结论 ${key}`,...(history.gap?{missingReplies:true}:{}),truncated:key==='entry-1'}};
           }
           if(command==='cancel_task_history') return;
+          if (command === 'stop_execution') {
+            if (!execution || args.execution.executionId !== execution.executionId || args.execution.generation !== generation) throw 'STALE_EXECUTION';
+            return 'cancelled'; // The ordered terminal still arrives separately via finish().
+          }
           if (command === 'watch_execution') {
             if (missed) {
               missed = false;
@@ -187,8 +193,19 @@ export async function desktopQueue(page: Page, stable: boolean | 'draft' = false
           }
           if(confirmedEditor && (c.action==='cancel'||c.action==='save') && c.editorId!==confirmedEditor)throw 'WRONG_EDITOR';
           if (c.version !== undefined && c.version !== version) throw 'STALE';
+          // The next task came from a phone, so the answer takes as long as the test wants.
+          if (c.action === 'resume') await Reflect.get(window,'fifo').phone?.();
           if (c.action === 'pause') paused = 'manual';
           else if (c.action === 'resume') paused = null;
+          else if (c.action === 'forceContinue' && items[0]?.state === 'unknown' && c.executionId === items[0].executionId &&
+              c.itemId === items[0].itemId && c.revision === items[0].revision) {
+            const prompts: Record<string,string> = {
+              'zh-cn':'继续', 'zh-tw':'繼續', en:'Continue', ja:'続けてください', ko:'계속해 주세요', fr:'Continuez', de:'Bitte fortfahren',
+            };
+            if (!Object.hasOwn(prompts,c.language) || 'text' in c || 'attachments' in c) throw 'INVALID_FOLLOW_UP';
+            items.shift(); paused = null;
+            items.unshift({text:prompts[c.language], revision:1, sequence:++sequence, itemId:crypto.randomUUID(), state:'waiting', attachments:[]});
+          }
           else if (c.action === 'review' && c.executionId === items[0]?.executionId) { items.shift(); paused = c.keepPaused ? 'manual' : null; }
           else if (c.action === 'detach') { paused = 'manual'; for (const i of items) if (i.state === 'editing') { i.state = 'waiting'; i.revision++; } }
           else {

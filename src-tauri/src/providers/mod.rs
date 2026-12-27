@@ -1,6 +1,7 @@
 //! Native, single-attempt model transport. No local HTTP listener and no renderer-provided headers.
 mod cli;
-pub(crate) use cli::{RequestSignal, ResponseProgress};
+pub use cli::Retry;
+pub(crate) use cli::{InstructionLayout, RequestSignal, ResponseProgress};
 mod decode;
 mod discovery;
 pub use discovery::{ModelSource, fetch_models};
@@ -10,13 +11,14 @@ pub mod shortcuts;
 mod tests;
 use crate::storage::{Area, AreaPolicy, Effort, Protocol, Provider, Store, endpoint};
 mod routing;
+pub(crate) mod web_search;
 use reqwest::{
     Client,
     header::{AUTHORIZATION, HeaderValue},
     redirect::Policy,
 };
 pub use routing::{BoundRequest, ModelRole};
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -33,6 +35,8 @@ pub enum Failure {
     ToolUnavailable,
     ToolArguments,
     WriteTarget,
+    /// The provider did not search, or cannot search the way it was asked to.
+    Search,
     Invalid,
     Upstream,
     Cancelled,
@@ -75,6 +79,30 @@ pub struct Answer {
     pub text: String,
     pub calls: Vec<Call>,
     pub usage: Usage,
+}
+
+const PRODUCT: &str = concat!("zonecode/", env!("CARGO_PKG_VERSION"));
+
+/// Emit the model before a potentially multi-megabyte input. Reordering the
+/// Value itself would not survive serde_json's sorted map. Borrow nested data.
+pub(crate) struct ModelFirst<'a>(pub(crate) &'a Value);
+
+impl Serialize for ModelFirst<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let Some(fields) = self.0.as_object() else {
+            return self.0.serialize(serializer);
+        };
+        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        if let Some(model) = fields.get("model") {
+            map.serialize_entry("model", model)?;
+        }
+        for (key, value) in fields {
+            if key != "model" {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
 }
 
 /// One frozen provider destination. Never derive Debug or Serialize on a type holding a secret.
@@ -124,16 +152,16 @@ impl Target {
         use crate::storage::SamplingMode;
         let settings = &self.settings;
         let mut body = json!({"model":self.model,"stream":turn.stream});
-        if matches!(
-            settings.sampling_mode,
-            SamplingMode::Temperature | SamplingMode::Both
-        ) {
+        // Newer Claude models reject both fields, whatever their value. Saved settings stay untouched.
+        let sampling = if self.protocol == Protocol::Anthropic {
+            SamplingMode::None
+        } else {
+            settings.sampling_mode
+        };
+        if matches!(sampling, SamplingMode::Temperature | SamplingMode::Both) {
             body["temperature"] = settings.temperature.into();
         }
-        if matches!(
-            settings.sampling_mode,
-            SamplingMode::TopP | SamplingMode::Both
-        ) {
+        if matches!(sampling, SamplingMode::TopP | SamplingMode::Both) {
             body["top_p"] = settings.top_p.into();
         }
         let limit = if settings.max_tokens == 0 {
@@ -178,9 +206,36 @@ impl Target {
         Ok(body)
     }
 
-    /// Create a single-attempt authenticated request; never forward the CLI's private loopback headers.
+    /// Only generation requests use this path. Image endpoints and model discovery
+    /// have their own payloads even when they share a Responses provider.
+    fn generation(
+        &self,
+        request: reqwest::RequestBuilder,
+        body: &Value,
+        cli_agent: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        if self.protocol == Protocol::V1Response {
+            let agent = match cli_agent {
+                Some(cli) if cli.split_ascii_whitespace().any(|part| part == PRODUCT) => {
+                    cli.to_owned()
+                }
+                Some(cli) => format!("{cli} {PRODUCT}"),
+                None => PRODUCT.to_owned(),
+            };
+            return request.header("user-agent", agent).json(&ModelFirst(body));
+        }
+        let mut request = request.json(body);
+        if self.protocol == Protocol::Anthropic
+            && let Some(cli) = cli_agent
+        {
+            request = request.header("user-agent", format!("{cli} {PRODUCT}"));
+        }
+        request
+    }
+
     fn post(&self, body: &Value) -> Result<reqwest::RequestBuilder> {
-        self.post_to(self.route()?, body)
+        let request = self.request(reqwest::Method::POST, self.route()?)?;
+        Ok(self.generation(request, body, None))
     }
 
     /// Only native protocol adapters may select a suffix on the verified provider origin.
@@ -190,14 +245,39 @@ impl Target {
 
     /// Model discovery uses the same authenticated transport, without a generation body.
     fn request(&self, method: reqwest::Method, url: url::Url) -> Result<reqwest::RequestBuilder> {
-        let client = Client::builder()
+        self.authorize(Self::client().timeout(Duration::from_secs(90)), method, url)
+    }
+
+    /// A CLI turn can think or write for many minutes. Only silence ends it, never its total length.
+    /// The CLI itself gives up after 600 silent seconds, so this limit has to stay below that.
+    fn post_stream(
+        &self,
+        body: &Value,
+        cli_agent: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder> {
+        let idle = Duration::from_secs(300);
+        #[cfg(test)]
+        let idle = RELAY_IDLE.try_with(|t| *t).unwrap_or(idle);
+        let client = Self::client().read_timeout(idle);
+        let request = self.authorize(client, reqwest::Method::POST, self.route()?)?;
+        Ok(self.generation(request, body, cli_agent))
+    }
+
+    fn client() -> reqwest::ClientBuilder {
+        Client::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(90))
-            .build()
-            .map_err(|_| Failure::Network)?;
+    }
+
+    fn authorize(
+        &self,
+        client: reqwest::ClientBuilder,
+        method: reqwest::Method,
+        url: url::Url,
+    ) -> Result<reqwest::RequestBuilder> {
+        let client = client.build().map_err(|_| Failure::Network)?;
         let mut request = client.request(method, url);
         let anthropic = self.protocol == Protocol::Anthropic;
         if anthropic {
@@ -299,6 +379,7 @@ pub(crate) enum RelayRead {
 tokio::task_local! {
     pub(crate) static RELAY_READ: tokio::sync::mpsc::UnboundedSender<RelayRead>;
     static RELAY_TIMEOUT: Duration;
+    static RELAY_IDLE: Duration;
     // Only a length is acknowledged. The test server waits for the decoder, not a TCP write.
     pub(crate) static SSE_PREFIX: tokio::sync::mpsc::UnboundedSender<usize>;
 }

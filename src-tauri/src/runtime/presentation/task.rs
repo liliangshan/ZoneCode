@@ -205,10 +205,23 @@ pub struct TaskDelta {
     pub tools: Vec<ToolSummary>,
     pub truncated: bool,
     pub compaction: bool,
+    /// What the provider returned for display, on this computer only. Kept apart from the reply's
+    /// text, so that task details and remote reports, which read that text, never contain it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking: Vec<Thinking>,
     // A projection hint only. verify() replaces it from queue evidence on every read.
     #[serde(default)]
     pub phase: Phase,
 }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Thinking {
+    pub segment: usize,
+    pub model_request_id: Option<Uuid>,
+    pub text: String,
+}
+/// Bytes per execution. A later block is left out as a whole instead of being cut.
+const THINKING: usize = 512 * 1024;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolSummary {
@@ -217,6 +230,8 @@ pub struct ToolSummary {
     pub call_id: String,
     pub name: String,
     pub status: ToolStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_report: Option<crate::runtime::stream::HttpReport>,
     pub boundary: usize,
     /// A third-party tool, by the names the user knows. Never arguments or results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,6 +292,8 @@ impl TaskDelta {
         let mut slots = HashMap::new();
         let mut boundary = 0;
         let mut truncated = false;
+        let compaction = item["autoCompacting"] == true;
+        let mut thinking = Vec::<Thinking>::new();
         for p in &stream.events {
             match &p.event {
                 Output::Tool {
@@ -296,6 +313,7 @@ impl TaskDelta {
                         call_id: digest(id.as_bytes()),
                         name: public_name(name).to_owned(),
                         status: ToolStatus::Pending,
+                        http_report: stream.final_http_report(id),
                         boundary,
                         external: None,
                     });
@@ -341,13 +359,41 @@ impl TaskDelta {
                         };
                     }
                 }
-                Output::Question { .. }
-                | Output::Permission { .. }
-                | Output::Thinking { .. }
-                | Output::Compacting => boundary += 1,
+                Output::Thinking { segment, delta } => {
+                    boundary += 1;
+                    if let Some(last) = thinking.last_mut()
+                        && last.segment == *segment
+                    {
+                        last.text.push_str(delta);
+                    } else {
+                        thinking.push(Thinking {
+                            segment: *segment,
+                            model_request_id: p.model_request_id,
+                            text: delta.clone(),
+                        });
+                    }
+                }
+                Output::Question { .. } | Output::Permission { .. } | Output::Compacting => {
+                    boundary += 1
+                }
                 _ => {}
             }
         }
+        let mut used = 0;
+        let mut seen = HashSet::new();
+        thinking.retain(|part| {
+            if compaction || part.text.trim().is_empty() {
+                return false;
+            }
+            let kept = part.segment <= 8192
+                && used + part.text.len() <= THINKING
+                && seen.insert(part.segment);
+            if kept {
+                used += part.text.len();
+            }
+            truncated |= !kept;
+            kept
+        });
         Ok(Self {
             queue_id,
             item_id: parse("itemId")?,
@@ -356,7 +402,8 @@ impl TaskDelta {
             elapsed_ms: stream.clock.as_ref().map(|c| c.snapshot().elapsed_ms),
             tools,
             truncated,
-            compaction: item["autoCompacting"] == true,
+            compaction,
+            thinking,
             phase: Phase::Review,
         })
     }
@@ -364,6 +411,13 @@ impl TaskDelta {
         self.view_revision % 1_000_000 == 999_999
             && (1..=1_000_000).contains(&(self.view_revision / 1_000_000))
             && self.elapsed_ms.is_none_or(|n| n <= super::MAX_COUNTER)
+            && self.thinking.iter().map(|t| t.text.len()).sum::<usize>() <= THINKING
+            && self.thinking.iter().all(|t| {
+                t.segment <= 8192
+                    && !t.text.trim().is_empty()
+                    && segments.insert(t.segment)
+                    && t.model_request_id.is_none_or(|r| requests.contains(&r))
+            })
             && self.tools.len() <= 1024
             && self.tools.iter().all(|t| {
                 t.segment <= 8192

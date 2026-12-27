@@ -7,12 +7,13 @@ import { details, newModel, type CatalogAction, type ModelRow, type ModelSetting
 
 export type Editor = { kind: 'save'; model: ModelRow } | { kind: 'create' } | { kind: 'remove'; modelId: string } | { kind: 'deleteProvider' };
 
-export function ModelEditor({ row, editor, save, close, busy, error }: {
+export function ModelEditor({ row, editor, save, close, busy, error, contextLength }: {
+  contextLength: number;
   row: Provider; editor: Editor; save: (action: CatalogAction) => void; close: () => void; busy: boolean; error?: Label;
 }) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
-  const original = editor.kind === 'save' ? editor.model : newModel();
+  const original = editor.kind === 'save' ? editor.model : newModel('', contextLength);
   const [enabled, enable] = useState(original.enabled);
   const [settings, set] = useState(original.settings);
   const [invalid, setInvalid] = useState<Label>();
@@ -40,11 +41,13 @@ export function ModelEditor({ row, editor, save, close, busy, error }: {
     if (editor.kind === 'create' && details(row).some(m => m.modelId === modelId)) { setInvalid('已添加此模型，请勿重复添加。'); return; }
     if (maxTokens > contextLength) { setInvalid('最大输出不能超过上下文长度。'); return; }
     save({ kind: editor.kind, modelId, enabled, settings: { ...settings, displayName, contextLength, maxTokens,
-      temperature: Number(data.get('temperature')), topP: Number(data.get('topP')) } });
+      // Disabled fields are not part of the form data. Keep what was saved instead of writing zeros.
+      ...(native ? {} : { temperature: Number(data.get('temperature')), topP: Number(data.get('topP')) }) } });
   }
   const number = (name: 'temperature' | 'topP' | 'contextLength' | 'maxTokens', label: string, max = 4294967295) =>
     <label>{label}<input type="number" name={name} required min={name === 'contextLength' ? 1 : 0} max={max}
-      step={max <= 2 ? 'any' : 1} defaultValue={settings[name]} disabled={busy} /></label>;
+      step={max <= 2 ? 'any' : 1} defaultValue={settings[name]}
+      disabled={busy || (native && max <= 2)} /></label>;
   return <dialog className="panel-dialog model-editor" ref={dialog} aria-labelledby="model-title"
     onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!busy) close(); }}>
     <form className="provider-form" onSubmit={submit} onInput={() => setInvalid(undefined)} autoComplete="off" aria-busy={busy}>
@@ -56,10 +59,11 @@ export function ModelEditor({ row, editor, save, close, busy, error }: {
           {number('contextLength', t('上下文长度'))}{number('maxTokens', t('最大输出 Tokens'))}
           {number('temperature', t('温度'), 2)}{number('topP', t('核采样（Top P）'), 1)}
         </div>
-        <Dropdown<ModelSettings['samplingMode']> name="samplingMode" label={t('采样模式')} value={settings.samplingMode}
+        <div><Dropdown<ModelSettings['samplingMode']> name="samplingMode" label={t('采样模式')} value={native ? 'none' : settings.samplingMode}
           options={[{ value: 'both', label: t('温度和 Top P') }, { value: 'temperature', label: t('仅温度') },
             { value: 'top_p', label: t('仅 Top P') }, { value: 'none', label: t('不传采样参数') }]}
-          disabled={busy} onChange={samplingMode => set({ ...settings, samplingMode })} />
+          disabled={busy || native} onChange={samplingMode => set({ ...settings, samplingMode })} />
+          {native && <p className="settings-note">{t('Anthropic 协议不发送温度和 Top P。')}</p>}</div>
         <label className="model-check-line"><input type="checkbox" name="enabled" disabled={busy} checked={enabled} onChange={e => enable(e.target.checked)} />{t('启用模型')}</label>
         <Dropdown<ModelSettings['cacheMode']> name="cacheMode" label={t('提示缓存模式')} value={settings.cacheMode} disabled={busy || explicit}
           options={[{ value: 'auto', label: t(native ? '自动（保留原生缓存断点）' : '自动（丢弃缓存断点）') },

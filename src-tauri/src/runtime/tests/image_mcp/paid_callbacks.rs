@@ -417,7 +417,7 @@ async fn exercise(edit: bool, restricted: bool, trial: Trial) {
                 false,
                 RequestSignal::Response("second-message"),
             );
-            stream.bind_calls(next, &answer.calls, &store, true);
+            stream.bind_calls(next, &answer.calls, &store, true, None);
             stream.observe_request(owner, next, None, false, RequestSignal::Completed(&answer));
             area.apply(&json!({"type":"assistant","message":{"id":"second-message","content":[{"type":"tool_use","id":second,"name":full,"input":args}]}})).unwrap();
         }

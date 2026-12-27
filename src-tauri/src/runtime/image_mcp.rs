@@ -112,7 +112,10 @@ impl Instance {
         let req = &event["request"];
         let task = req["server_name"] == "llsccaiTask";
         let external = req["server_name"] == crate::mcp::SERVER;
-        if (!task && !external && req["server_name"] != "llsccaiImage")
+        let browser = req["server_name"] == crate::browser_tool::SERVER;
+        let wakeup = req["server_name"] == crate::wakeup_tool::SERVER;
+        let http = browser || req["server_name"] == crate::http_tool::SERVER;
+        if (!task && !external && !http && !wakeup && req["server_name"] != "llsccaiImage")
             || self.relay.is_none()
             || !event["request_id"].is_string()
         {
@@ -131,9 +134,30 @@ impl Instance {
                 }
                 None
             }
+            "notifications/cancelled" if http => {
+                if !browser && self.owns_callback(event) {
+                    self.withdraw_fill(&msg["params"]["requestId"], true);
+                }
+                if self.owns_callback(event)
+                    && let Some(stream) = &mut self.stream
+                {
+                    stream
+                        .http
+                        .withdraw(&msg["params"]["requestId"], req["server_name"].as_str());
+                }
+                None
+            }
             "notifications/initialized" | "notifications/cancelled" => None,
             "ping" => Some(json!({})),
             "tools/list" if task => Some(json!({"tools":super::task_mcp::definitions()})),
+            "tools/list" if browser => Some(json!({"tools":crate::browser_tool::definitions()})),
+            "tools/list" if http => Some(json!({"tools":crate::http_tool::definitions()})),
+            "tools/list" if wakeup => Some(json!({"tools":crate::wakeup_tool::definitions()})),
+            "tools/call" if wakeup && msg.get("id").is_some() => Some(self.invoke_wakeup(event)),
+            "tools/call" if http && msg.get("id").is_some() => match self.invoke_http(event) {
+                Some(refusal) => Some(refusal),
+                None => return Ok(()),
+            },
             // From the saved lists. No service is started to answer this.
             "tools/list" if external => Some(json!({"tools":self.listed_tools()})),
             "tools/call" if external && msg.get("id").is_some() => {

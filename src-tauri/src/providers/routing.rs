@@ -103,6 +103,9 @@ impl BoundRequest {
     pub(crate) fn bind_session(&mut self, id: Uuid) {
         self.session = Some(id);
     }
+    pub(crate) fn session(&self) -> Option<Uuid> {
+        self.session
+    }
     pub(crate) fn context_limit(&self) -> u32 {
         self.target.settings.context_length
     }

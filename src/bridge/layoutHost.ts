@@ -7,7 +7,7 @@ import { submissionKey, type SendLedger } from './submissionEvidence';
 import { keptStep } from './taskProjection';
 import { keptSteps } from './reviewEvidence';
 import { targetKey, type RuntimeState, type Target } from '../shell/projects';
-import { modelName } from '../settings/modelSettings';
+import { checkedCatalog, modelName, type CatalogView } from '../settings/modelSettings';
 import type { Provider } from '../settings/preferences';
 import { invoke } from '@tauri-apps/api/core';
 import { storageError, type AreaPolicy, type AreaView, type ModelChoices, type ModelKey } from './storage';
@@ -92,7 +92,6 @@ function layoutArea(key: string, catalog: () => readonly Model[], language: () =
   const settings = new Map<string, Message>();
   let version = 1;
   let sequence = 0;
-  let contextStart = 0;
   let paused = false;
   let active: { id: string; item: Item; reply: Row; timer: ReturnType<typeof setTimeout> } | undefined;
   let output: Output | undefined;
@@ -255,7 +254,7 @@ function layoutArea(key: string, catalog: () => readonly Model[], language: () =
         }
         case 'taskFlow/open': return notice(t('当前为离线演示，尚未连接 CC 任务流。'));
         case 'voice/open': return notice(t('当前版本未接入语音服务，未开启麦克风。'));
-        case 'context/usage': return notice(t('当前区域有 {count} 条上下文记录。未连接模型，暂无用量数据。', { count: history.length - contextStart }));
+        case 'context/usage': return notice(t('当前区域有 {count} 条上下文记录。未连接模型，暂无用量数据。', { count: history.length }));
         case 'models/applyPair': {
           const normal = lookup(message.normal);
           const taskFlow = lookup(message.taskFlow);
@@ -336,12 +335,6 @@ function layoutArea(key: string, catalog: () => readonly Model[], language: () =
     rename(title: string) { customTitle = title; titleChanged(); },
     summary() { return { summary: customTitle || history.find(row => row.role === 'user')?.text?.trim().split('\n')[0] || '',
       lastModified: history.at(-1)?.createdAt, busy: !!items.length }; },
-    /** Reset only subsequent context, retaining history and rejecting unresolved work. */
-    reset() {
-      if (items.length) return false;
-      contextStart = history.length;
-      return true;
-    },
     /** Export visible text and attachment labels, never bytes, private paths or pending drafts. */
     markdown() {
       return history.map(row => `## ${row.role === 'user' ? t('用户') : t('助手')}\n\n${row.text ?? row.segments.map(s => s.text).join('\n\n')}`).join('\n\n');
@@ -357,7 +350,8 @@ const promptLabels = Object.fromEntries((Object.keys(languages) as Language[]).m
 }));
 
 /** One layout host for the lifetime of the window. Nothing here dispatches executable work. */
-export function createLayoutHost(initial: Language, onDefault: (model: ModelKey, revision: string) => void, titleChanged: () => void = () => {}) {
+export type SelectionPreview = { token: string; changes: { provider: string; model: string; before: number; after: number; maxTokens: number; references: number; shared: number }[] };
+export function createLayoutHost(initial: Language, onDefault: (model: ModelKey, revision: string, catalog?: CatalogView) => void, titleChanged: () => void = () => {}, confirmSelection?: (plan: SelectionPreview) => Promise<boolean>) {
   let language = initial;
   const drafts = new Map<string, ChatDraft>();
   // Only booleans and opaque identities survive a webview switch, not chat payloads.
@@ -513,13 +507,25 @@ export function createLayoutHost(initial: Language, onDefault: (model: ModelKey,
             throw '请选择已配置的普通模型，当前区域的选择未更改。';
           }
           const revision = catalogRevision;
-          const saved = await invoke<ModelChoices>('select_models', { ...destination, revision, choices });
+          const prior = selected ?? { normal: null, taskFlow: null, compaction: null };
+          const args = { ...destination, revision, choices, prior };
+          let preview: string | undefined;
+          if (prior.compaction?.providerId !== choices.compaction?.providerId || prior.compaction?.modelId !== choices.compaction?.modelId) {
+            const impact = await invoke<SelectionPreview>('preview_selection', args);
+            if (!live || !impact?.token || !confirmSelection || !await confirmSelection(impact)) return;
+            if (!live || catalogRevision !== revision) throw '供应商配置已变化，请重新加载后重试。';
+            preview = impact.token;
+          }
+          const receipt = await invoke<ModelChoices | [ModelChoices, CatalogView]>('select_models', { ...args, preview });
+          const saved = Array.isArray(receipt) ? receipt[0] : receipt;
+          const next = Array.isArray(receipt) ? checkedCatalog(receipt[1]) : undefined;
           if (!saved?.normal || (['normal', 'taskFlow', 'compaction'] as const).some(field =>
             saved[field]?.providerId !== choices[field]?.providerId || saved[field]?.modelId !== choices[field]?.modelId)) {
             throw new Error('Invalid selection receipt');
           }
           selected = saved;
-          onDefault(saved.normal, revision);
+          if (next && catalogRevision === revision) catalogRevision = next.revision;
+          onDefault(saved.normal, revision, next);
           savedNotice();
         } catch (reason) {
           if (live) receive({ type: 'toast', level: 'error', text: translator(language)(storageError(reason, '模型不可用，请重新选择。')) });

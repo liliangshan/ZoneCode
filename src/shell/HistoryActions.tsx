@@ -1,30 +1,17 @@
 import { useText } from '../i18n/context';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { LayoutHost } from '../bridge/layoutHost';
-import { areaName, type RuntimeState, type Target } from './projects';
+import type { ConversationActions } from './ConversationControls';
+import { areaName, canRestartCli, type RuntimeState, type Target } from './projects';
 import { invoke } from '@tauri-apps/api/core';
 import { storageError } from '../bridge/storage';
 import { Icon } from './Icon';
 
 type Find = (query: string, index: number) => { position: number; count: number };
-const committed = '上下文已重置，新实例尚未就绪。请重试启动。';
-const uncertain = '上下文保存结果待核对，请重新读取本区记录。';
-const resetDone = '已重置当前区域的上下文，历史记录仍可查看。';
-
-/** Only these rejections belong to reset_context, not every translated IPC error. */
-function resetNotice(reason: unknown) {
-  switch (reason) {
-    case committed:
-    case uncertain:
-    case '上下文未重置，请刷新本区状态。':
-    case '当前区域仍有未结束的任务，上下文未重置。': return reason;
-    default: return '上下文重置未确认，请核对本区状态。' as const;
-  }
-}
 
 /** Local chat actions operate on the selected area's transcript, never the shell's project list. */
-export function HistoryActions({ notice, host, target, find, snapshot, runtime, onReset, onRetired, onInspector }: {
-  runtime?: RuntimeState; onReset: (state: RuntimeState) => void; onRetired: (generation: number) => void;
+export function HistoryActions({ notice, host, target, find, snapshot, runtime, restarting, onRestartCli, conversations, onInspector }: {
+  runtime?: RuntimeState; restarting?: boolean; onRestartCli?: () => Promise<import('../i18n').Label | undefined>; conversations?: ConversationActions;
   snapshot?: import('../bridge/storage').AreaView;
   onInspector?: () => void; notice: string; host: LayoutHost; target: Target; find: Find;
 }) {
@@ -33,19 +20,21 @@ export function HistoryActions({ notice, host, target, find, snapshot, runtime, 
   const [query, setQuery] = useState<string | null>(null);
   const [result, setResult] = useState({ position: 0, count: 0 });
   const [statusKey, setStatus] = useState<import('../i18n').Label | ''>('');
-  const current = useRef(runtime);
-  useLayoutEffect(() => {
-    current.current = runtime;
-    return () => { current.current = undefined; };
-  }, [runtime]);
-  const [confirmed, setConfirmed] = useState<{ from: number; context?: number }>();
-  // A failure may follow the starting receipt. Stop suggesting retry when
-  // the replacement is ready. Readiness never proves an uncertain write.
-  const replacement = confirmed && runtime && runtime.generation > confirmed.from
-    && (confirmed.context === undefined || runtime.contextGeneration === confirmed.context);
-  const status = replacement && (statusKey === committed || statusKey === resetDone)
-    ? t(runtime.failure ? committed : runtime.executionReady ? resetDone : statusKey)
-    : statusKey ? t(statusKey) : '';
+  const status = statusKey ? t(statusKey) : '';
+  // The example has no runtime. Its host checks for unfinished tasks on creation.
+  const unavailable = !!snapshot && !runtime?.conversationId;
+  const running = runtime?.status === 'starting' || runtime?.status === 'running';
+  const restartAllowed = !restarting && !!runtime && (
+    canRestartCli(runtime) ||
+    (runtime.status === 'idle' && !runtime.failure && runtime.outcome !== 'unknown' && !runtime.recoveryPending)
+  );
+  const restartHint = restarting || runtime?.status === 'starting'
+    ? t('CLI 正在启动中。')
+    : runtime?.status === 'running'
+      ? t('当前工作区还有未结束的任务，请先处理队列。')
+      : runtime?.outcome === 'unknown' && !runtime.recoveryPending
+        ? t('操作尚未完成。记录已保留，请核对任务结果。')
+        : t('重启当前工作区的 CLI，保留会话和记录');
   const trigger = useRef<HTMLButtonElement>(null);
   const closingSearch = useRef(false);
   useLayoutEffect(() => {
@@ -68,47 +57,6 @@ export function HistoryActions({ notice, host, target, find, snapshot, runtime, 
     setOpen(false);
     const button = trigger.current;
     if (button?.parentElement?.contains(document.activeElement)) button.focus({ preventScroll: true });
-  }
-  /** Reset only an idle generation. The native queue version protects against a racing submission. */
-  async function reset() {
-    dismissMenu();
-    if (!snapshot) {
-      setStatus(host.area(target).reset() ? '已重置当前区域的上下文，历史记录仍可查看。' : '当前区域仍有未结束的任务，上下文未重置。');
-      return;
-    }
-    if (snapshot.state !== 'open' || !runtime?.executionReady || busy || runtime.failure
-      || (runtime.conversationId && runtime.conversationId !== snapshot.queue.queueId)) return;
-    const prior = runtime.contextGeneration ?? snapshot.imageContext;
-    setBusy(true);
-    const version = runtime.queueVersion ?? snapshot.queue.version;
-    try {
-      const state = await invoke<RuntimeState>('reset_context', {
-        target: { ...target, generation: runtime.generation, queueId: snapshot.queue.queueId }, version,
-      });
-      const latest = current.current;
-      if (!latest || latest.generation > state?.generation) return;
-      if (state?.projectId !== target.projectId || state.chatArea !== target.chatArea || !Number.isSafeInteger(state.generation)
-        || state.generation <= runtime.generation || state.failure !== null || state.conversationId !== snapshot.queue.queueId
-        || prior === undefined || !Number.isSafeInteger(prior) || prior < 0
-        || !Number.isSafeInteger(state.contextGeneration) || state.contextGeneration !== prior + 1
-        || !Number.isSafeInteger(state.queueVersion) || state.queueVersion! < version
-        || !(state.status === 'starting' && state.executionReady === false || state.status === 'idle' && state.executionReady === true)) {
-        throw new Error('Invalid reset receipt');
-      }
-      // A poll may have published the same generation and completed its handshake already.
-      if (latest.generation < state.generation) onReset(state);
-      setConfirmed({from: runtime.generation, context: state.contextGeneration});
-      setStatus(resetDone);
-    } catch (reason) {
-      const latest = current.current;
-      if (!latest) return;
-      const key = resetNotice(reason);
-      if (key === committed || key === uncertain) {
-        if (latest.generation === runtime.generation) onRetired(runtime.generation);
-        if (key === committed) setConfirmed({from: runtime.generation});
-      } else if (latest.generation !== runtime.generation) return;
-      setStatus(key);
-    } finally { setBusy(false); }
   }
   /** Use the native save picker for committed history, and a local download only for the offline example. */
   async function download() {
@@ -147,7 +95,14 @@ export function HistoryActions({ notice, host, target, find, snapshot, runtime, 
       <button aria-label={t('下一条')} disabled={!result.count} onClick={() => search(query, result.position)}>↓</button>
       <button aria-label={t('关闭搜索')} onClick={() => search(null)}><Icon name="close" size={14} /></button>
     </div> : <>
-      <span className="truncate" role="status" title={status || notice}>{status || notice}</span>
+      <div className="layout-notice-status">
+        <span className="truncate" role="status" title={status || notice}>{status || notice}</span>
+        {onRestartCli && <button type="button" className="layout-notice-link" disabled={!restartAllowed} title={restartHint}
+          onClick={() => {
+            setStatus('');
+            void onRestartCli().then(issue => { if (issue) setStatus(issue); });
+          }}>{t(restarting ? '重启中…' : '重启 CLI')}</button>}
+      </div>
       <div className="history-actions" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
         onKeyDown={e => { if (e.key === 'Escape') dismissMenu(); }}>
         <button className="icon-button" ref={trigger} title={t('聊天菜单')} aria-label={t('聊天菜单')} aria-expanded={open}
@@ -156,7 +111,11 @@ export function HistoryActions({ notice, host, target, find, snapshot, runtime, 
           <button className="nav-button" onClick={() => search('')}><Icon name="search" />{t('搜索记录')}</button>
           {onInspector && <button className="nav-button" onClick={() => { setOpen(false); onInspector(); }}><Icon name="tools" />{t('项目工具')}</button>}
           <button className="nav-button" disabled={busy} onClick={download}><Icon name="changes" />{t('导出 Markdown')}</button>
-          {(!snapshot || (snapshot.state === 'open' && runtime?.executionReady)) && <button className="nav-button" disabled={busy} onClick={reset}><Icon name="retry" />{t('重置上下文')}</button>}
+          {conversations && <>
+            <button className="nav-button" disabled={unavailable || running} title={running ? t('当前工作区还有未结束的任务，请先处理队列。') : undefined}
+              onClick={() => { dismissMenu(); conversations.create(); }}><Icon name="newChat" />{t('创建新会话')}</button>
+            <button className="nav-button" disabled={unavailable} aria-haspopup="dialog" onClick={() => { dismissMenu(); conversations.list(trigger.current); }}><Icon name="conversations" />{t('会话列表')}</button>
+          </>}
         </div>}
       </div>
     </>}

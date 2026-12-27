@@ -1,6 +1,33 @@
 import { test, expect } from '@playwright/test';
 import { desktopQueue } from './desktopQueue';
 
+for (const [language,reason,badge] of [
+  ['zh-cn','已结束补报 · 目录已交由其他应用或电脑管理','已完成'],['zh-tw','已結束補報 · 目錄已交由其他應用程式或電腦管理','已完成'],
+  ['de','Nachmeldung beendet · Ein anderes Programm','Erledigt'],['en','Reporting ended · Another app','Completed'],
+  ['fr','Envoi arrêté · Dossier repris','Terminé'],['ja','再送を終了 · 別のアプリ','完了'],['ko','재전송 종료 · 다른 앱','완료'],
+] as const) test(`task history: ended reporting remains read only (${language})`,async({page},info)=>{
+  const {chat,input,calls,errors}=await desktopQueue(page,false,{language});
+  await page.evaluate(()=>Reflect.get(window,'fifo').ended=['moved','revoked','otherAccount','identity','target','unclear','unproven','signedOut','unknown']);
+  await input.fill('保留草稿');
+  await chat.locator('[data-i18n=taskHistory]').click();
+  const dialog=chat.locator('[data-role=task-history]'),rows=dialog.locator('[data-entry]');
+  await expect(dialog.locator('.task-history__delivery')).toHaveCount(9);
+  await expect(rows.nth(9).locator('.task-history__delivery')).toHaveCount(0);
+  await expect(rows.first()).toContainText(reason);
+  await expect(rows.first().locator('.task-queue__badge')).toHaveText(badge);
+  for(const width of [1310,460,320]){
+    await page.setViewportSize({width,height:800});await page.emulateMedia({colorScheme:width===320?'dark':'light'});
+    await rows.first().hover();await rows.first().focus();
+    expect(await dialog.evaluate(el=>[el,...el.querySelectorAll('.task-history__delivery,.task-history__entry')].every(e=>e.scrollWidth<=e.clientWidth+1))).toBe(true);
+    if(info.project.name==='chromium')await dialog.screenshot({path:info.outputPath(`ended-${width}-${language}.png`)});
+  }
+  await rows.first().press('Enter');await expect(dialog).toContainText('结论 entry-0');
+  await expect(rows.first()).toContainText(reason);
+  await page.keyboard.press('Escape');await page.keyboard.press('Escape');await expect(input).toHaveValue('保留草稿');
+  expect((await calls()).filter(c=>!['list_task_history','read_task_detail','cancel_task_history'].includes(c.command))).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test('Z09 reviewed gaps and truncation are independent read-only notices',async({page},info)=>{
   const {chat,input,calls,errors}=await desktopQueue(page);
   await input.fill('保留草稿');

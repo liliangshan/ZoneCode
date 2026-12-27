@@ -5,7 +5,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { version } from '../../package.json';
 import license from '../../LICENSE?raw';
 import { Icon } from '../shell/Icon';
-import { ConnectionInfo } from '../shell/PanelDialog';
+import { ConnectionInfo, type RemoteView } from '../shell/PanelDialog';
 import type { Project, Target } from '../shell/projects';
 import type { Leave } from './McpEditor';
 import type { Guard } from './McpPanel';
@@ -20,7 +20,7 @@ import { fonts, languages, sizes, themes, type PreferenceProps, type Preferences
 
 const categories = [
   ['general', '通用', 'general'], ['runtime', '本地运行环境', 'download'], ['providers', '模型供应商', 'provider'], ['cloud', '图片云存储', 'cloud'], ['mcp', 'MCP 工具', 'tools'],
-  ['remote', '远程办公', 'office'], ['browser', '浏览器', 'preview'], ['shortcuts', '快捷键', 'keyboard'],
+  ['credentials', '项目凭据', 'shield'], ['remote', '远程办公', 'office'], ['browser', '浏览器', 'preview'], ['security', '安全', 'shield'], ['shortcuts', '快捷键', 'keyboard'],
   ['data', '数据与日志', 'archive'], ['about', '关于', 'info'],
 ] as const;
 export type Category = typeof categories[number][0];
@@ -97,6 +97,21 @@ function General({ prefs, change, warning }: PreferenceProps) {
   </>;
 }
 
+/** What the AI may do without asking. Each chat area keeps its own access setting. */
+function Security({ prefs, change, warning }: PreferenceProps) {
+  const t = useText();
+  return <>
+    <h3>{t('安全')}</h3>
+    <section className="settings-card">
+      <Row title={t('AI 上传项目外的文件')} note={t('AI 在内置浏览器中向网页提交文件时')}>
+        <Segments<Preferences['browserUpload']> label={t('AI 上传项目外的文件')} value={prefs.browserUpload} options={{ ask: t('每次确认'), allow: t('自动允许') }} choose={browserUpload => change({ browserUpload })} />
+      </Row>
+    </section>
+    {warning && <p role="alert" className="settings-note">{t(warning)}</p>}
+    <p className="settings-note">{t(prefs.browserUpload === 'allow' ? 'AI 上传任何文件都不再询问，请只在信任所用网页时开启。' : '项目内的文件按聊天区域的访问权限处理，项目外的文件每次都先问您。')} {t('下载的文件存到系统的「下载」文件夹，不会自动打开。')}</p>
+  </>;
+}
+
 /** Show the packaged version and license without making an update or network request. */
 function About() {
   const t = useText();
@@ -119,7 +134,7 @@ function About() {
 }
 
 /** Present the category's currently available local information without implying system integration. */
-function OtherSettings({ section, project, target, cancel, guard }: { section: Category; project?: Project; target?: Target | null; cancel: () => void; guard: Guard }) {
+function OtherSettings({ section, guard, ...view }: RemoteView & { section: Category; project?: Project; target?: Target | null; guard: Guard }) {
   const t = useText();
   if (section === 'about') return <About />;
   if (section === 'shortcuts') return <>
@@ -134,14 +149,14 @@ function OtherSettings({ section, project, target, cancel, guard }: { section: C
     <p className="settings-note">{t('只在当前窗口生效。发送和停止仅作用于当前聊天区域。')}</p>
   </>;
   return <section className="settings-card settings-copy">
-    {(section === 'remote' || section === 'mcp') && <ConnectionInfo kind={section} project={project} target={target} cancel={cancel} guard={guard} />}
+    {(section === 'remote' || section === 'mcp' || section === 'credentials') && <ConnectionInfo {...view} kind={section === 'remote' ? 'device' : section} guard={guard} />}
     {section === 'browser' && <p>{t('在隔离视图中打开项目内的静态 HTML。仅运行可信项目。')}</p>}
   </section>;
 }
 
 /** Keep one modal above the existing workspace. Closing restores the persistent opener, not a menu row. */
-export function SettingsDialog({ prefs, change, warning, providers, providerError, addProvider, imported, prepare, projects, project, target, initial, onClose }: PreferenceProps & ProviderProps & {
-  projects: readonly Project[]; prepare?: () => void; project?: Project; target?: Target | null; initial?: Category; onClose: () => void;
+export function SettingsDialog({ prefs, change, warning, providers, providerError, addProvider, imported, contextDefault, prepare, projects, conversationTitle, project, target, navigation, initial, onClose }: PreferenceProps & ProviderProps & RemoteView & {
+  prepare?: () => void; project?: Project; target?: Target | null; initial?: Category; onClose: () => void;
 }) {
   const t = useText();
   const { available } = useRuntimeUpdates();
@@ -188,8 +203,8 @@ export function SettingsDialog({ prefs, change, warning, providers, providerErro
       </div>
       <button className="icon-button settings-close" aria-label={t('关闭设置')} title={t('关闭设置')} onClick={() => ask(onClose)}><Icon name="close" size={16} /></button>
       <div className="settings-content" ref={content} role="region" aria-label={title}>
-        {section === 'runtime' && prepare ? <RuntimeTools prepare={prepare} /> : section === 'cloud' ? <CloudSettings providers={providers} /> : section === 'data' ? <><Diagnostics projects={projects} /><BackupSettings imported={imported} /></> : section === 'general' ? <General prefs={prefs} change={change} warning={warning} /> : section === 'providers' ?
-          <Providers providers={providers} providerError={providerError} imported={imported} addProvider={addProvider} /> : <><h3>{title}</h3><OtherSettings section={section} project={project} target={target} cancel={onClose} guard={hold} /></>}
+        {section === 'runtime' && prepare ? <RuntimeTools prepare={prepare} /> : section === 'cloud' ? <CloudSettings providers={providers} /> : section === 'data' ? <><Diagnostics projects={projects} /><BackupSettings imported={imported} /></> : section === 'general' ? <General prefs={prefs} change={change} warning={warning} /> : section === 'security' ? <Security prefs={prefs} change={change} warning={warning} /> : section === 'providers' ?
+          <Providers providers={providers} contextDefault={contextDefault} providerError={providerError} imported={imported} addProvider={addProvider} /> : <><h3>{title}</h3><OtherSettings section={section} project={project} projects={projects} conversationTitle={conversationTitle} target={target} navigation={navigation} guard={hold} /></>}
       </div>
     </div>
   </dialog>;

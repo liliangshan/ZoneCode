@@ -200,7 +200,7 @@ for(const language of Object.keys(languages))test(`Z67 desktop reference ${langu
       const overflow=Math.max(...Array.from(el.ownerDocument.querySelectorAll('html,[data-chat-view],.task-queue,.task-queue__bar,.task-queue li,[data-role=task-flow-todo-panel],.task-restore[open],.task-restore__body,.task-restore__desc,.task-restore__footer'),e=>e.scrollWidth-e.clientWidth));
       return {row:[row.fontSize,row.borderTopWidth,row.paddingTop,row.alignItems],modal:[getComputedStyle(el).borderTopWidth,btn.height,btn.borderTopWidth,css('.task-restore__footer').justifyContent],space:[btn.fontSize,btn.paddingLeft,body.paddingLeft,body.gap],overflow};
     });
-    expect(metrics.row).toEqual(['12px','1px','5px','center']);expect(metrics.modal).toEqual(['1px','30px','1px','flex-end']);
+    expect(metrics.row).toEqual(['12px','0px','0px','flex-start']);expect(metrics.modal).toEqual(['1px','30px','1px','flex-end']);
     expect(metrics.overflow).toBeLessThanOrEqual(1);
     expect(await button('name').evaluate(e=>e.scrollWidth>e.clientWidth&&getComputedStyle(e).textOverflow==='ellipsis')).toBe(true);
     if(capture)await dialog.screenshot({path:info.outputPath(`restore-${width}.png`),animations:'disabled'});

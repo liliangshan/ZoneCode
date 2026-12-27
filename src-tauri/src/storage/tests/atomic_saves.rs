@@ -182,7 +182,6 @@ fn failed_snapshots_keep_draft_resources_queue_and_reports() {
     let prior = fs::read(dir.join("queue.json")).unwrap();
     queue.version += 1;
     queue.items.clear();
-    queue.pending_reports.clear();
     for (step, expected) in [
         (Fault::Full, Error::StorageFull),
         (Fault::Replace, Error::Io),

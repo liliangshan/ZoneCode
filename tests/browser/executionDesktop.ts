@@ -23,7 +23,7 @@ export async function desktop(page: Page, language?: string) {
     let channel: any, receipt: any, resolve: (() => void) | undefined;
     let outcome: string | undefined, reject = false, delay = false, invalid = false;
     const waiting = new Map<string, string>();
-    const state = () => [{ projectId, chatArea: 'main', generation: owner.generation, pid: 123, cwd: '/work/site', executionReady: !probeState()?.failed, failure: probeState()?.failed?'exited':null,
+    const state = () => [{ projectId, chatArea: 'main', generation: owner.generation, pid: 123, cwd: '/work/site', executionReady: !probeState()?.failed, contextLost: !!probeState()?.contextLost, failure: probeState()?.failed?'exited':null,
       recoveryPending:probeState()?.unconfirmed===true, conversationId:queueId, retired:probeState()?.retired,
       queueVersion: probeState()?.unconfirmed && (probeState().checkpointSync || probeState().reviewSync || probeState().barrier || probeState().pendingFinal || probeState().recoverHeld) && receipt ? receipt.version-1 :
         receipt?.imageTaskId || probeState()?.loss ? receipt?.version : undefined,
@@ -39,7 +39,7 @@ export async function desktop(page: Page, language?: string) {
         if (event.type === 'closed') waiting.delete(event.requestId);
         if (event.type === 'terminal') {
           outcome = event.outcome; waiting.clear();
-          if(probeState().loss) receipt.version=++version;
+          if(probeState().loss || outcome==='cancelled') receipt.version=++version;
           const usage = [...log].reverse().find(packet => packet.event.type === 'usage')?.event;
           const issue = log.find(packet => packet.event.type === 'relayIssue')?.event;
           if (structure()) {
@@ -50,11 +50,14 @@ export async function desktop(page: Page, language?: string) {
               return {segment:e.segment,...(external && {external:{service:external.service,tool:external.tool}}),name:e.name,modelRequestId:e.modelRequestId,callId:e.id,
                 status:['notRun','unknown'].includes(external?.state)?external.state:!result?'pending':result.event.failed?'failed':'success'};
             });
-            const task={itemId:receipt.itemId,queueId,anchorId,compaction:!!probeState().maintenance && displayTurn===1,viewRevision:displayTurn*1_000_000+999_999,phase:log.find(p=>p.event.type==='taskState')?.event.phase ?? 'review',elapsedMs:73000,tools};
+            const task={itemId:receipt.itemId,queueId,anchorId,compaction:!!probeState().maintenance && displayTurn===1,viewRevision:displayTurn*1_000_000+999_999,phase:log.find(p=>p.event.type==='taskState')?.event.phase ?? 'review',elapsedMs:73000,tools,
+              thinking:[...new Set(log.filter(p=>p.event.type==='thinking').map(p=>p.event.segment))].map(segment=>({segment,modelRequestId:log.find(p=>p.event.segment===segment)?.modelRequestId,
+                text:log.filter(p=>p.event.type==='thinking' && p.event.segment===segment).map(p=>p.event.delta).join('')}))};
             const diagnostics=issue?[{id:`relay-${outcome}`,kind:'text',text:issue.code}]:[];
             const requests=[...new Map(log.filter(p=>p.event.type==='request').map(p=>[p.modelRequestId,p.event.request])).values()];
-            if (displayTurn===(probeState().maintenance?2:1) && !receipt.imageTaskId) messages.push({id:`cli-user-${anchorId}`,role:'user',createdAt:Date.now(),segments:[{id:'body',kind:'text',text:probeState().maintenance?'编辑后 B\nnew.png':'测试任务'}]});
-            messages.push({id:`cli-reply-${owner.executionId}`,role:'assistant',createdAt:Date.now(),segments:[{id:'body',kind:'text',text:spans.map(s=>s.text).join('')},...diagnostics],
+            if (displayTurn===(probeState().maintenance?2:1) && !receipt.imageTaskId) messages.push({id:`cli-user-${anchorId}`,role:'user',createdAt:probeState().submittedAtMs ?? Date.now(),segments:[{id:'body',kind:'text',text:probeState().maintenance?'编辑后 B\nnew.png':'测试任务'}]});
+            messages.push({id:`cli-reply-${owner.executionId}`,role:'assistant',createdAt:log.find(p=>p.event.type==='taskState')?.event.completedAtMs ?? Date.now(),
+              segments:[{id:'body',kind:'text',text:spans.map(s=>s.text).join('')},...diagnostics],
                 usage:usage && {input:usage.input,output:usage.output,cached:usage.cached,cacheWrite:usage.cacheWrite},
                 requestTrace:{format:1,executionId:owner.executionId,requests,spans,task,finalSegments:log.find(p=>p.event.type==='finalParts')?.event.segments ?? []}});
             const probe=probeState();
@@ -184,7 +187,15 @@ export async function desktop(page: Page, language?: string) {
         if (command === 'list_projects') return { projects: [{ projectId, path: '/work/site', displayName: '隔离项目', state: 'open', runtimes: state() }], setup: { finished: true } };
         if (command === 'load_preferences') return language ? {theme:'system',language,size:'normal',uiFont:'system',chatFont:'inherit'} : null;
         if (command === 'list_providers') return [{ id: providerId, protocol: 'anthropic', models: ['local/model'], defaultModel: 'local/model', enabled: true, revision, name: '本机样例' }];
+        if (command === 'list_files' && args.projectId === projectId && args.path === '') return [];
         if (command === 'runtime_states') return state();
+        if (command === 'restart_runtime') {
+          if (args.projectId !== projectId || args.chatArea !== 'main' || args.generation !== owner.generation) throw 'STALE';
+          if (probeState().failed || !outcome && receipt) throw '当前工作区还有未结束的任务，请先处理队列。';
+          calls.push({ command, args });
+          owner = { ...owner, generation: owner.generation + 1 };
+          return state()[0];
+        }
         if (command==='retry_runtime' && probeState().failed && probeState().external && !probeState().unconfirmed) {
           if(args.generation!==owner.generation || args.chatArea!=='main') throw 'STALE';
           calls.push({command,args});
@@ -259,7 +270,9 @@ export async function desktop(page: Page, language?: string) {
             if (probe.invalidList==='duplicate') reviewDecisions[1]=reviewDecisions[0];
             if (probe.invalidList==='missing') reviewDecisions.shift();
             return {...args,state:'open',messages:structuredClone(messages),draft:{text:'',attachments:[]},reviewDecision,reviewDecisions,
-              queue:{queueId,version:receipt.version,paused:probe.newHold?'unknown':probe.external.action==='stop'||(probe.barrier&&!probe.unconfirmed)?'manual':null,items},
+              queue:{queueId,version:receipt.version,paused:probe.resumed ? null : probe.newHold?'unknown':probe.external.action==='stop'||(probe.barrier&&!probe.unconfirmed)?'manual':null,items,
+                ...(probe.skippedBatch ? {batch:{format:1,atVersion:receipt.version,id:receipt.itemId,phase:'ended',completed:0,total:1,
+                  rows:[{itemId:receipt.itemId,number:1,title:'测试任务',state:'skipped',terminalExecutionId:probe.external.executionId,attachmentCount:0,canReadDetail:true}]}} : {})},
               selection:{normal:null,taskFlow:null,compaction:null},policy:{reasoningEffort:'auto',autoCompact:false,permissionMode:'acceptEdits'}};
           }
           if (receipt && probe.parked && args.chatArea==='main') {
@@ -305,25 +318,36 @@ export async function desktop(page: Page, language?: string) {
           }
         }
         if (command === 'load_area') return { ...args, state: 'open', imageContext:0,nativeTodos:args.chatArea==='main'?structuredClone(probeState().savedTodos):undefined, messages: args.chatArea === 'main' ? structuredClone(messages) : [], draft: { text: '', attachments: [] },
-          queue: { queueId, version: receipt?.version ?? 1, paused: outcome === 'unknown' ? 'unknown' : null, items: receipt && args.chatArea === 'main' && (!outcome || outcome === 'unknown') ? [{ itemId: receipt.itemId, ...(structure()?{displayAnchor:anchorId,displayTurn}:{}),
+          queue: { queueId, version: receipt?.version ?? 1, paused: outcome === 'unknown' ? 'unknown' : null, items: receipt && args.chatArea === 'main' && (!outcome || outcome === 'unknown') ? [{ itemId: receipt.itemId, submittedAtMs:probeState().submittedAtMs, ...(structure()?{displayAnchor:anchorId,displayTurn}:{}),
             ...(probeState().gap && (displayTurn>1 || probeState().firstGap) ? {taskFlow:!probeState().legacyKeep,flowDone:0,flowStatus:probeState().legacyKeep?undefined:{stepId:probeState().firstGap?null:'only',reason:'ready',requiresReview:false,retriesUsed:1}} : {}),
             imageTaskId: receipt.imageTaskId, executionId: owner.executionId, revision: 1, sequence: 1, text: receipt.imageTaskId ? 'image summary' : '测试任务', state: outcome === 'unknown' ? 'unknown' : 'running', attachments: [], ...(probeState().maintenance ? {autoCompacting:displayTurn===1,text:displayTurn===1?'未发送 A':'编辑后 B',attachments:[{name:displayTurn===1?'old.png':'new.png',resourceId:'f'}]}:{}) }] : [] },
           selection: { normal: null, taskFlow: null, compaction: null }, policy: { reasoningEffort: 'auto', autoCompact: false, permissionMode: 'acceptEdits' } };
         calls.push({ command, args: { ...args, events: undefined, attached:undefined } });
         if (command === 'submit_execution') {
           const input = args.input;
-          if (Reflect.get(window,'probe').loss && outcome && outcome!=='unknown') {
+          if (outcome==='cancelled' || (probeState().loss && outcome && outcome!=='unknown')) {
             owner={...owner,executionId:crypto.randomUUID()}; anchorId=owner.executionId; displayTurn=1; receipt=undefined; outcome=undefined; channel=undefined; log.length=0;
           }
           if (input.providerId !== providerId || input.queueId !== queueId || input.revision !== revision || input.generation !== owner.generation || receipt) throw 'wrong submission';
           if (delay) await new Promise<void>(r => { resolve = r; });
-          receipt = { projectId, chatArea: 'main', generation: 3, queueId, submissionId: input.submissionId, draftRevision: input.draftRevision, version: ++version, itemId: crypto.randomUUID(), execution: invalid ? { ...owner, generation: 1 } : owner };
+          receipt = { projectId, chatArea: 'main', generation: owner.generation, queueId, submissionId: input.submissionId, draftRevision: input.draftRevision, version: ++version, itemId: crypto.randomUUID(), execution: invalid ? { ...owner, generation: 1 } : owner };
           return receipt;
         }
-        if(command==='change_queue' && probeState().racing && ['review','retryStep'].includes(args.change.action)) {
+        if (command === 'change_queue' && probeState().skippedBatch) {
+          const p = probeState(), change = args.change;
+          if (args.target.queueId !== queueId || args.target.generation !== owner.generation || change.version !== receipt.version) throw 'STALE';
+          if (change.action === 'review' && change.keepPaused && change.executionId === owner.executionId && outcome === 'unknown') {
+            p.elsewhere('stop'); return;
+          }
+          if (change.action === 'resume' && !p.failed && p.external && !p.resumed) {
+            p.resumed = true; receipt.version = ++version; return;
+          }
+          throw 'BAD_PRECONDITION';
+        }
+        if(command==='change_queue' && probeState().racing && ['review','retryStep','forceContinue'].includes(args.change.action)) {
           const p=probeState();
           if(args.change.version!==receipt.version || args.change.executionId!==owner.executionId ||
-             (p.racing==='stop' ? args.change.action!=='retryStep' : !args.change.keepPaused)) throw 'BAD_PRECONDITION';
+             (p.racing==='stop' ? args.change.action!=='retryStep' : args.change.action!=='forceContinue' && !args.change.keepPaused)) throw 'BAD_PRECONDITION';
           if(p.racing==='twice'||p.racing==='wrongVersion') {
             p.laterReview();
             if(p.racing==='wrongVersion')p.decisions[0].version++;

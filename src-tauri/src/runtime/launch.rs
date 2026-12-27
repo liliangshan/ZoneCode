@@ -226,7 +226,8 @@ pub(super) fn command(plan: &Launch<'_>) -> Result<Command, Failure> {
         // stdio questions, private settings, disabled hooks and strict MCP.
         .args([
             "--settings",
-            r#"{"disableAllHooks":true}"#,
+            // The CLI skips its question with full access, except for what is listed here.
+            r#"{"disableAllHooks":true,"permissions":{"ask":["mcp__llsccaiBrowser__browser_upload"]}}"#,
             "--print",
             "--verbose",
             "--include-partial-messages",

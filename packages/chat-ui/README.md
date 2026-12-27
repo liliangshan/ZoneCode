@@ -65,6 +65,8 @@
 - `@container chat`、`cqw` 和 `cqh` 依据聊天实际尺寸排版。系统减少动画和强制配色仍由媒体查询处理。`legacy/theme.css` 为原有变量提供两套配色。[阅读定位](layout.js)只保留显示中的行或文本位置，重排时重新计算偏移；原本贴底时继续贴底。
 
 - `desktop: true` 启用桌面工具栏和语音入口，隐藏扩展推广。桌面外壳处理 `mcp/open`、预览与远程办公；离线窗口可通过端口的 `addFiles(files)` 直接接收粘贴或拖入的文件，只把区域内的资源编号和显示名交给渲染器。没有活动编辑器占位，也不根据文件名读取磁盘。
+- 端口可选提供 `takePath(id)`：松手时用拖放数据 `application/x-zonecode-path` 里的一次性编号换取项目内的相对路径。`composer/addPath` 直接加入一条路径，`composer/dragEnd` 清除拖放提示。路径不占附件额度，最多 20 条，发送时以反引号包住写在正文后面，不读取文件。未提供 `takePath` 的宿主行为不变。
+- 端口可选提供 `dropPaths(files)`：返回从系统拖入的文件的路径，加入方式同上。返回 `undefined` 或未提供时，仍交给 `addFiles` 作为附件。
 - 队列只渲染宿主快照。运行中回车仍走 `queue/submit`，停止按钮单独绑定快照的运行项。底部有真实用量时显示原有用量条，否则提供上下文入口，不臆造用量。
 
 验收记录：[M1.1 双宿主](../../docs/verification/m1-1.md) · [M1.2 容器隔离](../../docs/verification/m1-2.md) · [M1.5 聊天](../../docs/verification/m1-5.md)。

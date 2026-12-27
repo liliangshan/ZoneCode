@@ -4,16 +4,12 @@ package control
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -68,28 +64,14 @@ func zcReceive(t *testing.T, conn *websocket.Conn, kind string) ([]byte, Frame) 
 	return nil, Frame{}
 }
 
-// zcLegacy sends only a controller compatibility fixture. ZoneCode itself must never issue
-// run.ended as a second notification path for a shared queue completion.
-func zcLegacy(t *testing.T, owner *websocket.Conn, f Frame) {
+// zcReadNotice asserts one correctly scoped foreground event. Older hosts may announce a run a second time with
+// run.ended; a mounted host has no such frame, and the controller's own tests refuse one.
+func zcReadNotice(t *testing.T, viewer *websocket.Conn, f Frame) {
 	t.Helper()
-	f.Type, f.QueueID, f.ItemID = "run.ended", "", ""
-	if err := owner.WriteJSON(f); err != nil {
-		t.Fatal(err)
-	}
-	_, ack := zcReceive(t, owner, "run.saved")
-	if ack.RunID != f.RunID {
-		t.Fatal("legacy ACK mismatch")
-	}
-}
-
-// zcReadNotice asserts one correctly scoped foreground event. A legacy-first result can only
-// enrich its original alert via queue.metadata, not create another run.completed notification.
-func zcReadNotice(t *testing.T, viewer *websocket.Conn, f Frame, kind string, legacy bool) {
-	t.Helper()
-	_, notice := zcReceive(t, viewer, kind)
+	_, notice := zcReceive(t, viewer, "run.completed")
 	if notice.RunID != f.RunID || notice.Status != f.Status || notice.ComputerID != f.ComputerID ||
 		notice.WorkspacePath != f.WorkspacePath || notice.ChatArea != f.ChatArea || notice.ConversationID != f.ConversationID ||
-		notice.Prompt != "" || notice.Result != "" || (!legacy && (notice.ItemID != f.ItemID || notice.QueueID != f.QueueID || notice.Target != f.Target || notice.TargetVersion != f.TargetVersion)) {
+		notice.Prompt != "" || notice.Result != "" || notice.ItemID != f.ItemID || notice.QueueID != f.QueueID || notice.Target != f.Target || notice.TargetVersion != f.TargetVersion {
 		t.Fatal("duplicate, private or mismatched foreground event")
 	}
 }
@@ -125,42 +107,12 @@ func TestZoneCodeReports(t *testing.T) {
 	}
 	zcSetPush(t, app, true)
 	viewer := dial(t, server, "")
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	if err = listener.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), os.Getenv("ZONECODE_OFFICE_TEST_BINARY"), "--exact", "--ignored", "runtime::tests::fifo::reports::controller_receipts")
-	cmd.Env = append(os.Environ(), "ZONECODE_OFFICE_TEST_PORT="+endpoint.Port(), fmt.Sprintf("ZONECODE_FRAME_PORT=%d", listener.Addr().(*net.TCPAddr).Port))
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-		if t.Failed() {
-			t.Logf("native assertions: %s", output.String())
-		}
-	}()
-	pipe, err := listener.AcceptTCP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pipe.Close()
-	if err = pipe.SetDeadline(time.Now().Add(40 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	pipe, native := zcStartNative(t, endpoint, "runtime::tests::fifo::reports::controller_receipts")
 	scanner := bufio.NewScanner(pipe)
 	var owner *websocket.Conn
 	var epoch string
-	var opens, closes, frames, pushes, notices int
+	var opens, closes, frames, pushes, notices, restarts, conflicts int
+	var beforeRestart Workspace
 	var lost Frame
 	statuses := []string{"succeeded", "succeeded", "succeeded", "cancelled", "failed", "succeeded", "succeeded", "succeeded", "unknown"}
 	seen := map[string]bool{}
@@ -176,20 +128,15 @@ func TestZoneCodeReports(t *testing.T) {
 			if owner != nil {
 				t.Fatal("overlapping host sockets")
 			}
-			h := http.Header{"Authorization": {"Bearer extension-token"}, "X-Computer-Id": {"a"}, "X-Computer-Credential": {"computer-secret"}, "X-Computer-Version": {"1"}}
-			owner, _, err = websocket.DefaultDialer.Dial("ws://"+endpoint.Host+"/workspace/ws", h)
-			if err != nil {
-				t.Fatal(err)
-			}
-			active := owner
-			t.Cleanup(func() { _ = active.Close() })
-			var hello Frame
-			reply, hello = zcReceive(t, owner, "hello")
-			if hello.Epoch == "" || hello.Epoch == epoch {
-				t.Fatal("missing fresh epoch")
-			}
-			epoch = hello.Epoch
+			owner = zcHostSocket(t, endpoint.Host, scanner.Bytes())
+			reply, _ = zcReceive(t, owner, "hello")
+			epoch = zcMounted(t, reply, epoch)
 			opens++
+		case "workspace.attach":
+			if owner == nil {
+				t.Fatal("missing host socket")
+			}
+			reply = zcMount(t, owner, scanner.Bytes())
 		case "close":
 			if owner == nil || owner.Close() != nil {
 				t.Fatal("invalid disconnect")
@@ -209,14 +156,49 @@ func TestZoneCodeReports(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 			closes++
+			if closes == 1 {
+				if frames != 6 || lost.RunID == "" || !beforeRestart.Running || beforeRestart.RunID == lost.RunID || beforeRestart.Owner.BindingID == "" {
+					t.Fatal("restart missed the active successor or committed predecessor")
+				}
+				// Drop the entire controller, including its cached owners, sessions and peers.
+				// Reopen the committed repository, not a copy of the server's hot state.
+				repo, config := app.store.repo, app.config
+				viewer.Close()
+				app.Close()
+				server.Close()
+				store, err := OpenStore(t.Context(), repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				store.View(func(st State) {
+					w := st.Workspaces[Scope(lost.ComputerID, lost.WorkspacePath, lost.ChatArea, lost.ConversationID)]
+					if w.Owner != beforeRestart.Owner || w.RunID != beforeRestart.RunID || len(st.RunLedger) != len(seen) || w.RemoteQueueV1 {
+						t.Fatal("ownership, run or committed receipts did not survive cold start")
+					}
+				})
+				server = httptest.NewUnstartedServer(nil)
+				t.Cleanup(server.Close)
+				config.Origin = "http://" + server.Listener.Addr().String()
+				app, err = NewServer(store, config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(app.Close)
+				server.Config.Handler = app
+				server.Start()
+				endpoint, err = url.Parse(server.URL)
+				if err != nil || endpoint.Hostname() != "127.0.0.1" {
+					t.Fatal("expected local restart")
+				}
+				viewer = dial(t, server, "")
+				restarts++
+			}
 			reply = []byte(`{"closed":true}`)
 		case "workspace.status":
 			if owner == nil || !f.RemoteQueueV1 || !f.Ready {
 				t.Fatal("unconfirmed workspace")
 			}
-			if err = owner.WriteMessage(websocket.TextMessage, scanner.Bytes()); err != nil {
-				t.Fatal(err)
-			}
+			zcSend(t, owner, json.RawMessage(scanner.Bytes()))
 			reply, _ = zcReceive(t, owner, "queue.registered")
 		case "queue.ended":
 			i := frames
@@ -233,8 +215,11 @@ func TestZoneCodeReports(t *testing.T) {
 			if i == 5 {
 				lost = f
 			}
-			if i == 6 && (opens != 2 || lost.Epoch == epoch || lost.RunID != f.RunID || lost.ItemID != f.ItemID || lost.OccurredAt != f.OccurredAt) {
-				t.Fatal("reconnect did not retry original event first")
+			if i == 6 {
+				if opens != 2 {
+					t.Fatal("replay before reconnect")
+				}
+				zcCheckReplay(t, lost, f)
 			}
 			if seen[f.RunID] != (i == 6) {
 				t.Fatal("unexpected duplicate execution")
@@ -243,32 +228,26 @@ func TestZoneCodeReports(t *testing.T) {
 			if i == 2 || i == 3 {
 				zcSetPush(t, app, i == 3)
 			}
-			if i == 1 {
-				zcLegacy(t, owner, f)
-				zcReadNotice(t, viewer, f, "run.completed", true)
-				notices++
-			}
-			if err = owner.WriteMessage(websocket.TextMessage, scanner.Bytes()); err != nil {
-				t.Fatal(err)
-			}
+			zcSend(t, owner, json.RawMessage(scanner.Bytes()))
 			var ack Frame
 			reply, ack = zcReceive(t, owner, "queue.saved")
 			if queueRouteOf(ack) != queueRouteOf(f) || ack.RunID != f.RunID || ack.QueueID != f.QueueID || ack.ItemID != f.ItemID || ack.Status != f.Status {
 				t.Fatal("controller saved the wrong result")
 			}
-			if i == 0 {
-				zcLegacy(t, owner, f)
-			}
-			if i == 1 {
-				zcReadNotice(t, viewer, f, "queue.metadata", false)
-			} else if i != 6 {
-				zcReadNotice(t, viewer, f, "run.completed", false)
+			if i != 6 {
+				zcReadNotice(t, viewer, f)
 				notices++
 			}
 			app.store.View(func(st State) {
 				ws := st.Workspaces[Scope(f.ComputerID, f.WorkspacePath, f.ChatArea, f.ConversationID)]
 				if (i == 0 || i == 1 || i == 5) && (!ws.Running || ws.RunID == "" || ws.RunID == f.RunID) {
 					t.Fatal("report displaced the next run")
+				}
+				if i == 5 {
+					beforeRestart = ws
+				}
+				if i == 6 && ws.Owner != beforeRestart.Owner {
+					t.Fatal("restart changed the directory grant")
 				}
 				if i == 4 && ws.Running {
 					t.Fatal("failed turn did not hold the successor")
@@ -277,6 +256,28 @@ func TestZoneCodeReports(t *testing.T) {
 					t.Fatal("delivery was lost, duplicated or dispatched")
 				}
 			})
+			if i == 6 {
+				// The very same result can be saved again; a changed event cannot.
+				for _, change := range []func(*Frame){
+					func(v *Frame) { v.Status = "unknown" },
+					func(v *Frame) { v.ItemID = ID() },
+					func(v *Frame) { v.QueueID = Digest(ID()) },
+					func(v *Frame) { v.OccurredAt-- },
+				} {
+					bad := f
+					change(&bad)
+					var message map[string]any
+					if err := json.Unmarshal(scanner.Bytes(), &message); err != nil {
+						t.Fatal(err)
+					}
+					message["status"], message["queueId"], message["itemId"], message["occurredAt"] = bad.Status, bad.QueueID, bad.ItemID, bad.OccurredAt
+					zcSend(t, owner, message)
+					if _, rejected := zcReceive(t, owner, "error"); rejected.Code != "QUEUE_CONFLICT" {
+						t.Fatal("wrong conflict", rejected.Code)
+					}
+					conflicts++
+				}
+			}
 			if i != 2 && i != 6 {
 				select {
 				case msg := <-alerts:
@@ -299,9 +300,8 @@ func TestZoneCodeReports(t *testing.T) {
 	if err = scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err = cmd.Wait(); err != nil || !strings.Contains(output.String(), "1 passed") {
-		t.Fatal("native delivery assertions failed", err)
-	}
+	main, parallel := native.inputs(t)
+	zcEvidence(t, "passed", map[string]int{"frames": frames, "unique": len(seen), "notices": notices, "pushes": pushes, "inputs": main, "parallelInputs": parallel, "restarts": restarts, "conflicts": conflicts})
 	if frames != 9 || len(seen) != 8 || opens != 2 || closes != 2 || pushes != 7 || notices != 8 || len(queues) != 2 || queues["main"] == queues["parallel"] {
 		t.Fatalf("unexpected result counts: frames=%d notices=%d pushes=%d", frames, notices, pushes)
 	}
@@ -310,5 +310,68 @@ func TestZoneCodeReports(t *testing.T) {
 		t.Fatal("duplicate or disabled push")
 	case <-time.After(150 * time.Millisecond):
 	}
-	t.Logf("queue.ended=%d saved=%d unique=%d foreground=%d metadata=1 push=%d disabled=1; legacy before/after; ordered replay=2; direct commands=0", frames, frames, len(seen), notices, pushes)
+	t.Logf("queue.ended=%d saved=%d unique=%d foreground=%d push=%d disabled=1; ordered replay=2; direct commands=0", frames, frames, len(seen), notices, pushes)
+}
+
+// run.ended belongs to the old protocol, not the mounted socket. Check both
+// orders over the original host connection. A final marker drains the viewer.
+func TestZoneCodeLegacyReceipts(t *testing.T) {
+	app, server, _ := fixture(t)
+	host, viewer := dial(t, server, "a"), dial(t, server, "")
+	f := Frame{Type: "workspace.status", ComputerID: "a", WorkspacePath: "file:///fixture", Target: "target", TargetVersion: 1, Ready: true, RemoteQueueV1: true, RequestID: ID(), Seq: 1}
+	zcSend(t, host, f)
+	_, registered := zcReceive(t, host, "queue.registered")
+	f.Epoch, f.RequestID, f.Status, f.OccurredAt = registered.Epoch, "", "succeeded", NowMS()
+	var completed, metadata, saved, conflicts, receipts int
+	for _, legacyFirst := range []bool{true, false} {
+		f.Type, f.RunID, f.ItemID, f.QueueID = "queue.ended", ID(), ID(), Digest(ID())
+		legacy := f
+		legacy.Type, legacy.ItemID, legacy.QueueID, legacy.Epoch = "run.ended", "", "", ""
+		order := []Frame{f, legacy, f, legacy}
+		if legacyFirst {
+			order = []Frame{legacy, f, legacy, f}
+		}
+		for i, message := range order {
+			zcSend(t, host, message)
+			kind := "queue.saved"
+			if message.Type == "run.ended" {
+				kind = "run.saved"
+			}
+			_, ack := zcReceive(t, host, kind)
+			if ack.RunID != f.RunID || ack.ItemID != message.ItemID || ack.QueueID != message.QueueID {
+				t.Fatal("wrong legacy correlation")
+			}
+			saved++
+			if i == 0 {
+				_, notice := zcReceive(t, viewer, "run.completed")
+				if notice.RunID != f.RunID || notice.ItemID != message.ItemID {
+					t.Fatal("duplicate completion")
+				}
+				completed++
+			} else if i == 1 && legacyFirst {
+				_, notice := zcReceive(t, viewer, "queue.metadata")
+				if notice.RunID != f.RunID || notice.ItemID != f.ItemID || notice.OccurredAt != f.OccurredAt {
+					t.Fatal("missing queue enrichment")
+				}
+				metadata++
+			}
+		}
+		legacy.Status = "failed"
+		zcSend(t, host, legacy)
+		if _, rejected := zcReceive(t, host, "error"); rejected.Code != "QUEUE_CONFLICT" {
+			t.Fatal("conflicting legacy outcome")
+		}
+		conflicts++
+	}
+	app.notify("u", map[string]any{"type": "fixture.barrier"})
+	zcReceive(t, viewer, "fixture.barrier")
+	app.store.View(func(st State) {
+		receipts = len(st.RunLedger)
+		for _, r := range st.RunLedger {
+			if r.Status != "succeeded" || r.Queue == "" || r.Item == "" {
+				t.Fatal("lost queue identity")
+			}
+		}
+	})
+	zcEvidence(t, "passed", map[string]int{"completed": completed, "metadata": metadata, "receipts": receipts, "saved": saved, "conflicts": conflicts})
 }

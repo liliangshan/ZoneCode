@@ -162,7 +162,7 @@ pub(crate) fn step_id(item: &Value) -> Result<Option<String>> {
 pub(crate) fn read_only(name: &str) -> bool {
     matches!(
         name,
-        "Read" | "Grep" | "Glob" | "AskUserQuestion" | "TodoWrite"
+        "Read" | "Grep" | "Glob" | "AskUserQuestion" | "TodoWrite" | crate::http_tool::LIST_NAME
     ) || matches!(name.strip_prefix(PREFIX), Some(UPDATE | CREATE))
 }
 
@@ -175,6 +175,7 @@ pub(crate) fn effect_by_name(name: &str) -> bool {
 pub(super) fn needs_review(item: &Value, stream: &super::stream::Stream) -> bool {
     use super::{Output, Resolution};
     if stream.flow_review
+        || !stream.http.unsettled.is_empty()
         || stream.external_uncertain()
         || stream.task_delivery.is_some()
         || stream.trace.conflict

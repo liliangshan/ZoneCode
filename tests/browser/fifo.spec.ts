@@ -31,7 +31,7 @@ test('FIFO activity: local time, no table refresh, stale scopes, midnight and ha
   });
   await expect(stamp).toHaveText('09:08:07');
   await expect(stamp).toHaveAttribute('datetime','09:08:07');
-  expect(await stamp.evaluate(el => [el.previousElementSibling?.textContent,el.parentElement?.nextElementSibling?.className])).toEqual(['执行中','task-queue__text']);
+  expect(await stamp.evaluate(el => [el.parentElement?.querySelector('.task-queue__badge')?.textContent,el.previousElementSibling?.className])).toEqual(['执行中','task-queue__text']);
   await expect.poll(async () => (await counters()).polls).toBeGreaterThan(before.polls);
   await expect(stamp).toHaveText('09:08:07');
   expect(await editor.evaluate(()=>Reflect.get(window,'observeTiming').timeWrites)).toBe(1);
@@ -116,6 +116,32 @@ for (const text of ['/review', '/team:plan details']) {
   });
 }
 
+test('FIFO: a queue that waits for a phone says why it stays paused and takes one click at a time', async ({ page }, info) => {
+  const { errors, queue, chat, action, calls, send, finish } = await desktopQueue(page);
+  await send('A：整理测试结果'); await send('B：来自手机的任务');
+  await action('pause').click(); await finish('succeeded');
+  await expect(action('pause')).toHaveText('继续'); await expect(action('stop')).toHaveCount(0);
+  await page.evaluate(() => {
+    const fifo = Reflect.get(window, 'fifo');
+    fifo.phone = () => new Promise((_, refuse) => { fifo.refuse = refuse; });
+  });
+  const toast = chat.locator('[data-role=chat-toast]');
+  const continued = async () => (await calls()).filter(c => c.command === 'change_queue' && c.change.action === 'resume').length;
+  for (const [n, message] of ['此任务来自手机，连接手机后才能继续。', '未及时收到手机连接的确认，队列仍暂停。请重试。'].entries()) {
+    await action('pause').click(); await action('pause').click();
+    await expect.poll(continued).toBe(n + 1);
+    if (n) await page.setViewportSize({ width: 320, height: 710 });
+    await page.evaluate(text => Reflect.get(window, 'fifo').refuse(text), message);
+    await expect(toast).toHaveText(message); await expect(toast).toHaveCSS('opacity', '1');
+    await expect(action('pause')).toHaveText('继续'); await expect(queue.locator('li')).toHaveAttribute('data-state', 'waiting');
+    expect(await chat.locator('body').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    if (info.project.name === 'chromium') await page.screenshot({ path: info.outputPath(`phone-${n}.png`) });
+  }
+  await page.evaluate(() => { Reflect.get(window, 'fifo').phone = undefined; });
+  await action('pause').click(); await expect(queue.locator('[data-state=running]')).toContainText('B：来自手机的任务');
+  expect(await continued()).toBe(3); expect(errors).toEqual([]);
+});
+
 test('FIFO: running Enter, edit across terminal, stale save, pause, remove and narrow controls', async ({ page }, info) => {
   const { errors, input, queue, chat, action, calls, send, finish } = await desktopQueue(page);
   await send('A：整理测试结果'); await send('B：核对窄屏布局'); await send('C：检查导航');
@@ -154,6 +180,25 @@ test('FIFO: running Enter, edit across terminal, stale save, pause, remove and n
   expect(errors).toEqual([]);
 });
 
+test('FIFO: a confirmed stop hands off to the queued message without another submit', async ({page}) => {
+  const { send, calls, errors, action, input, queue, finish } = await desktopQueue(page, true);
+  await send('正在执行的任务'); await send('排队的下一项'); await input.fill('未发送的草稿');
+  await action('stop').click();
+  await expect(queue.locator('[data-state=waiting]')).toContainText('排队的下一项');
+  await finish('cancelled');
+  await expect(queue.locator('[data-state=running]')).toContainText('排队的下一项');
+  await expect(action('stop')).toBeEnabled();
+  await expect.poll(async () => (await calls()).filter(c=>c.command==='watch_execution').length).toBe(2);
+  const log = await calls();
+  const watches = log.filter(c=>c.command==='watch_execution');
+  expect(watches[0].execution.executionId).not.toBe(watches[1].execution.executionId);
+  expect(log.filter(c=>c.command==='stop_execution').map(c=>c.execution)).toEqual([watches[0].execution]);
+  expect(log.filter(c=>c.command==='submit_execution').map(c=>c.input.text)).toEqual(['正在执行的任务','排队的下一项']);
+  expect(log.filter(c=>['change_queue','retry_runtime'].includes(c.command))).toHaveLength(0);
+  await finish('succeeded'); await expect(queue).toBeHidden(); await expect(input).toHaveValue('未发送的草稿');
+  expect(errors).toEqual([]);
+});
+
 test('FIFO: fast turn saved before watch is recovered once without another submission', async ({ page }) => {
   const { input, chat, queue, calls, errors } = await desktopQueue(page);
   await page.evaluate(() => Reflect.get(window, 'fifo').miss());
@@ -176,6 +221,70 @@ test('FIFO: timed out submit queries the original ID once and leaves the new dra
   expect(errors).toEqual([]);
 });
 
+for (const [language, label, prompt] of [
+  ['en', 'Force continue', 'Continue'], ['zh-cn', '强制继续', '继续'], ['zh-tw', '強制繼續', '繼續'],
+  ['ja', '強制続行', '続けてください'], ['ko', '강제 계속', '계속해 주세요'],
+  ['fr', 'Forcer la reprise', 'Continuez'], ['de', 'Fortsetzen erzwingen', 'Bitte fortfahren'],
+] as const) test(`FIFO: force continue uses the active UI language (${language})`, async ({page}, info) => {
+  const { send, calls, errors, action, input, queue, chat, finish } = await desktopQueue(page, true, {language});
+  await send('Original request'); await input.fill('Unsaved draft'); await finish('unknown');
+  const force = action('hold');
+  await expect(force).toHaveAccessibleName(label); await force.hover();
+  expect(await force.getAttribute('title')).toContain(prompt);
+  await page.setViewportSize({width:320,height:800}); await page.emulateMedia({colorScheme:'light'});
+  await expect(force).toBeInViewport(); await force.press('Enter');
+  await expect(queue.locator('[data-state=running]')).toContainText(prompt);
+  await expect(chat.locator('[data-role=user]').last().getByText(prompt,{exact:true})).toBeVisible();
+  await expect(input).toHaveValue('Unsaved draft');
+  expect(await queue.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  const changes = (await calls()).filter(c=>c.command==='change_queue').map(c=>c.change);
+  expect(changes).toEqual([expect.objectContaining({action:'forceContinue',language})]);
+  expect(changes[0]).not.toHaveProperty('text'); expect(changes[0]).not.toHaveProperty('attachments');
+  if (language==='en') await page.screenshot({path:info.outputPath('force-english.png')});
+  expect(errors).toEqual([]);
+});
+
+test('FIFO: force continue follows a language switch while review is open', async ({page}) => {
+  const { send, finish, action, chat, calls, errors } = await desktopQueue(page, true, {language:'zh-cn'});
+  await send('Original request'); await finish('unknown');
+  await expect(action('hold')).toHaveText('强制继续');
+  await page.locator('.gear-anchor > button').click(); await page.locator('[data-menu=settings]').click();
+  await page.locator('[data-preference=language]').selectOption('en');
+  await page.locator('.settings-segments').last().locator('button').last().click();
+  await page.keyboard.press('Escape');
+  await expect(action('hold')).toHaveText('Force continue');
+  await expect(action('hold')).toHaveAttribute('title', /“Continue”/);
+  await action('hold').click();
+  await expect(chat.locator('[data-role=user]').last().getByText('Continue',{exact:true})).toBeVisible();
+  expect((await calls()).filter(c=>c.command==='change_queue').map(c=>c.change.language)).toEqual(['en']);
+  expect(errors).toEqual([]);
+});
+
+test('FIFO: force continue sends a single fixed follow-up ahead of waiting items, leaving the draft alone', async ({page}, info) => {
+  const { send, calls, errors, action, input, queue, finish } = await desktopQueue(page, true);
+  await send('只应出现一次的原文'); await send('第二个任务'); await input.fill('还没提交的草稿');
+  await finish('unknown');
+  const force = queue.getByRole('button', {name:'强制继续', exact:true});
+  await expect(action('pause')).toHaveText('已核对，跳过该项并继续');
+  await expect(force).toBeVisible(); await force.hover();
+  await page.screenshot({path:info.outputPath('force.png')});
+  await page.setViewportSize({width:320,height:800}); await page.emulateMedia({colorScheme:'light'});
+  await expect(force).toBeInViewport(); await expect(action('pause')).toBeInViewport();
+  expect(await queue.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('force-narrow.png')});
+  await force.evaluate((node:HTMLButtonElement) => { node.click(); node.click(); });
+  await expect(queue.locator('[data-state=running]')).toContainText('继续');
+  await expect(queue.locator('[data-state=waiting]')).toContainText('第二个任务');
+  await expect(input).toHaveValue('还没提交的草稿');
+  await expect.poll(async () => (await calls()).filter(c=>c.command==='watch_execution').length).toBe(2);
+  await finish('succeeded'); await expect(queue.locator('[data-state=running]')).toContainText('第二个任务');
+  const log = await calls();
+  expect(log.filter(c=>c.command==='change_queue').map(c=>c.change.action)).toEqual(['forceContinue']);
+  expect(log.filter(c=>c.command==='submit_execution').map(c=>c.input.text)).toEqual(['只应出现一次的原文','第二个任务']);
+  expect(log.find(c=>c.change)?.change).not.toHaveProperty('attachments');
+  expect(errors).toEqual([]);
+});
+
 test('FIFO: navigation releases an edit lease; explicit unknown review does not masquerade as a normal resume', async ({ page }, info) => {
   const { send, calls, errors, action, queue, finish } = await desktopQueue(page);
   await send('A'); await send('B'); await action('begin').click(); await queue.locator('textarea').fill('未保存');
@@ -188,9 +297,10 @@ test('FIFO: navigation releases an edit lease; explicit unknown review does not 
   expect(await queue.locator('.task-queue__title').evaluate(el => el.getBoundingClientRect().height)).toBeLessThan(25);
   expect(await queue.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   if (info.project.name === 'chromium') await page.screenshot({ path: info.outputPath('fifo-review.png') });
-  await action('hold').click(); await expect(action('pause')).toHaveText('继续'); await expect(queue.locator('li')).toHaveCount(1);
+  await action('pause').click(); await expect(queue.locator('[data-state=running]')).toContainText('B'); await expect(queue.locator('li')).toHaveCount(1);
   const rows = await calls();
   expect(rows.find(c => c.change?.action === 'detach').change.editorId).toBe(rows.find(c => c.change?.action === 'begin').change.editorId);
-  expect(rows.find(c => c.change?.action === 'review').change.keepPaused).toBe(true);
+  expect(rows.find(c => c.change?.action === 'review').change.keepPaused).toBe(false);
+  expect(rows.some(c => c.change?.action === 'forceContinue')).toBe(false);
   expect(errors).toEqual([]);
 });

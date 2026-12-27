@@ -116,7 +116,13 @@ impl Runtimes {
             return Err(Error::StaleRevision.into());
         }
         let q = store.read_active_queue(key.0, key.1, &area.cwd, |s| s.request_queue())?;
-        if old.current.is_some() || q.head.is_some() || !q.items.is_empty() {
+        // Reset advances the remote slot. Do not strand an earlier result on a
+        // target that will never be registered again.
+        if old.current.is_some()
+            || q.head.is_some()
+            || !q.items.is_empty()
+            || !q.pending_reports.is_empty()
+        {
             return Err(ResetError::Busy);
         }
         if old.state.recovery_pending || !old.can_send_direct() || old.driver.is_some() {

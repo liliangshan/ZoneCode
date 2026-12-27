@@ -10,6 +10,17 @@
         ko: ['작업 기록','이전','다음','불러오는 중…','작업 기록 없음','읽기 실패','다시 시도','검증 실패','기록 없음','세부 정보 없음','확인 후 건너뜀, 결과 알 수 없음','원래 작업','첨부 파일','중간 응답','최종 답변','최종 답변 없음','일부 내용 생략','저장된 부분 복사','기본','병렬','완료','실패','취소','건너뜀','첨부 작업','닫기','시간 초과'],
         ja: ['タスク履歴','前へ','次へ','読み込み中…','履歴なし','読み込み失敗','再試行','検証に失敗しました','記録がありません','詳細なし','確認済み・スキップ、結果不明','元のタスク','添付ファイル','途中の応答','最終回答','最終回答なし','一部省略','保存部分をコピー','メイン','並列','完了','失敗','キャンセル','スキップ','添付タスク','閉じる','タイムアウト']
     };
+    // This line describes a local decision, never an acknowledgement or the task's outcome.
+    const reasons = ['moved','identity','target','revoked','unclear','signedOut','otherAccount','unproven','unknown'];
+    const ended = {
+        'zh-cn':['已结束补报','目录已交由其他应用或电脑管理','电脑已重新登记','目录或会话已更换','远程授权已解除','目录归属有冲突','当时未登录','由其他账号发起','无法核实原账号','原因不明'],
+        'zh-tw':['已結束補報','目錄已交由其他應用程式或電腦管理','電腦已重新登記','目錄或對話已更換','遠端授權已解除','目錄歸屬有衝突','當時未登入','由其他帳號發起','無法核實原帳號','原因不明'],
+        en:['Reporting ended','Another app or computer took over the folder','Computer registered again','Folder or chat changed','Access revoked','Conflicting folder ownership','Signed out at the time','Started by another account','Original account unverified','Reason unknown'],
+        de:['Nachmeldung beendet','Ein anderes Programm oder ein anderer Computer hat den Ordner übernommen','Computer neu registriert','Ordner oder Chat gewechselt','Zugriff widerrufen','Unklare Ordnerzuordnung','Damals abgemeldet','Von einem anderen Konto gestartet','Ursprüngliches Konto nicht bestätigt','Grund unbekannt'],
+        fr:['Envoi arrêté','Dossier repris par une autre application ou un autre ordinateur','Ordinateur réenregistré','Dossier ou conversation modifié','Accès révoqué','Propriété du dossier contestée','Session déconnectée','Lancé par un autre compte','Compte initial non vérifié','Motif inconnu'],
+        ja:['再送を終了','別のアプリまたは PC がフォルダーを管理','PC を再登録','フォルダーまたは会話を変更','アクセス許可を解除','フォルダーの管理元が競合','当時は未ログイン','別のアカウントで開始','元のアカウントを確認できません','理由不明'],
+        ko:['재전송 종료','다른 앱 또는 컴퓨터로 폴더 관리 이전','컴퓨터 재등록','폴더 또는 대화 변경','원격 권한 해제','폴더 소유권 충돌','당시 로그아웃 상태','다른 계정에서 시작','원래 계정 미확인','이유 알 수 없음']
+    };
     function node(tag, cls, text) {
         const el = document.createElement(tag);
         el.className = cls;
@@ -144,6 +155,11 @@
                 const meta=node('span','task-history__meta');
                 meta.append(node('span','',source),node('time','',time));
                 view.append(title,node('span','task-queue__badge',word(({succeeded:20,failed:21,cancelled:22,skipped:23})[r.outcome])),meta);
+                if (r.endedReason) {
+                    const copy=ended[language()] || ended.en;
+                    const reason=reasons.indexOf(r.endedReason);
+                    view.append(node('span','task-history__delivery',copy[0]+' · '+copy[reason<0 ? reasons.length : reason+1]));
+                }
                 el.append(view);return el;
             }
             function navigate(index) {

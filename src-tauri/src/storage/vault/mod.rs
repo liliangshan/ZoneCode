@@ -203,7 +203,7 @@ fn bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn publish(path: &Path, data: &[u8], create: bool) -> Result<()> {
+pub(super) fn publish(path: &Path, data: &[u8], create: bool) -> Result<()> {
     let staged = atomic::stage(path, |file| {
         #[cfg(windows)]
         super::system::platform::protect(file)?;
@@ -480,6 +480,10 @@ impl Store {
     }
     pub fn close_vault(&self) {
         self.vault.io.close();
+        self.credential_references
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.vault.closed.notify_waiters();
         let mut state = self.vault.state.lock().unwrap_or_else(|p| p.into_inner());
         if let State::Opening(attempt) = std::mem::replace(&mut *state, State::Closed) {
@@ -530,7 +534,18 @@ impl Store {
     /// A key for workspace MCP files, derived from the master so no second OS entry or prompt
     /// is needed. The vault ID tells files from another computer apart from damaged ones.
     pub(crate) fn mcp_key(&self) -> Result<(Uuid, Zeroizing<[u8; 32]>)> {
+        self.derive_file_key(&[b"zonecode/mcp/servers/v1"])
+    }
+    /// A separate purpose and a fixed-length, native project identity. No prompt or new OS entry.
+    pub(super) fn project_credential_key(
+        &self,
+        project: Uuid,
+    ) -> Result<(Uuid, Zeroizing<[u8; 32]>)> {
+        self.derive_file_key(&[b"zonecode/project-credentials/v1", project.as_bytes()])
+    }
+    fn derive_file_key(&self, info: &[&[u8]]) -> Result<(Uuid, Zeroizing<[u8; 32]>)> {
         use ring::hkdf::{HKDF_SHA256, Salt};
+        self.vault_open()?;
         let state = lock(&self.vault.state)?;
         let State::Ready(session) = &*state else {
             return Err(Error::KeyStore);
@@ -538,7 +553,7 @@ impl Store {
         let mut key = Zeroizing::new([0; 32]);
         Salt::new(HKDF_SHA256, session.id.as_bytes())
             .extract(&session.key)
-            .expand(&[b"zonecode/mcp/servers/v1"], HKDF_SHA256)
+            .expand(info, HKDF_SHA256)
             .and_then(|okm| okm.fill(&mut *key))
             .map_err(|_| Error::KeyStore)?;
         Ok((session.id, key))

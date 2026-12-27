@@ -371,6 +371,38 @@ async fn z65_resumed_short_writes_finish_exactly_once() {
 }
 
 #[tokio::test]
+async fn local_disconnect_during_stop_needs_cli_confirmation() {
+    for action in [Action::ReadEof, Action::Broken] {
+        for confirmed in [false, true] {
+            let h = Held::new(Anthropic, false).await;
+            let gate = Gate::default();
+            let mut script = Script::new(&h.slot, &gate, HEADER.len(), action);
+            let run = drive(&h, &mut script, &gate, action, async || {
+                locked(&h.slot).interrupt = Some((Uuid::new_v4(), confirmed));
+            });
+            timeout(LIMIT, run).await.unwrap();
+            assert_eq!(script.wire.bytes, HEADER);
+            let mut area = locked(&h.slot);
+            let session = area.process.as_ref().unwrap().session;
+            let stream = area.stream.as_mut().unwrap();
+            assert!(stream.interrupted_relay && !stream.transport_lost && !stream.rejected);
+            assert!(stream.relay_issue.is_none());
+            assert_eq!(stream.trace.requests[0].state, RequestState::Incomplete);
+            stream.interrupted = true;
+            area.apply(&json!({"type":"result", "uuid":Uuid::new_v4(), "session_id":session,
+                "executionId":h.owner.execution_id, "subtype":"error_during_execution", "is_error":true}))
+                .unwrap();
+            let expected = if confirmed {
+                TurnOutcome::Cancelled
+            } else {
+                TurnOutcome::Unknown
+            };
+            assert_eq!(area.state.outcome, Some(expected));
+        }
+    }
+}
+
+#[tokio::test]
 async fn z65_partial_delivery_cannot_certify_a_cli_result() {
     let mut accepted = 0;
     for at in [0, 9, HEADER.len(), HEADER.len() + 12] {

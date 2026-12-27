@@ -7,11 +7,14 @@ pub use context::{ResetError, history_markdown, save_markdown};
 pub(crate) use context::{filtered_text, safe_text};
 pub use conversations::AreaChange;
 mod closing;
+mod credentials;
 pub use closing::{ClosePlan, WaitKind};
+pub use credentials::{FillDecision, FillRequest};
 pub mod environment;
 mod exit;
 mod external_mcp;
 pub use exit::ExitPrompt;
+mod http_mcp;
 mod image_delivery;
 pub use image_delivery::keep_image;
 mod image_mcp;
@@ -34,12 +37,15 @@ mod stream;
 mod todos;
 pub use todos::Snapshot as NativeTodos;
 pub(crate) mod timing;
+mod transcript;
+mod wakeups;
 pub use timing::Activity;
 mod flow_delay;
 mod submission;
 pub(crate) mod task_mcp;
 pub(crate) mod workflow;
-pub use queue::{QueueAction, QueueTarget};
+pub(crate) use process::Outline;
+pub use queue::{FollowUpLanguage, QueueAction, QueueTarget};
 pub use stream::{
     ControlDecision, ControlReceipt, Execution, Output, Packet, QuestionReply, Resolution,
     TurnOutcome,
@@ -139,6 +145,9 @@ pub struct State {
     /// The CLI remains running; this presentation hint exposes neither arguments nor response rights.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<WaitKind>,
+    /// The saved conversation could not be read, so the CLI started without it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_lost: bool,
     /// Last message usage in this CLI context, never a sum of successive model calls.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
@@ -201,6 +210,7 @@ struct Instance {
     image_binding: Option<crate::providers::images::Binding>,
     /// Present only when this CLI was started with the third-party tool server.
     external: Option<external_mcp::External>,
+    browsers: Arc<crate::browser_tool::Browsers>,
     request: Option<Arc<crate::providers::BoundRequest>>,
     last_result: Option<(Uuid, &'static str)>,
     wait: Option<WaitKind>,
@@ -231,6 +241,7 @@ impl Instance {
                 waiting_for: None,
                 context_tokens: None,
                 context_limit: crate::storage::ModelSettings::default().context_length,
+                context_lost: false,
                 compact_at: crate::storage::ModelSettings::default().compact_at(),
             },
             slot: std::sync::Weak::new(),
@@ -270,6 +281,7 @@ impl Instance {
             agents: Default::default(),
             image_binding: None,
             external: None,
+            browsers: Default::default(),
             request: None,
             last_result: None,
             wait: None,
@@ -494,6 +506,8 @@ pub struct Runtimes {
     external: bool,
     /// Runs third-party tool calls for all projects and outlives any single CLI.
     manager: Arc<crate::mcp::manager::Manager>,
+    /// The built-in browser, shared by the chat areas and the panel beside them.
+    browsers: Arc<crate::browser_tool::Browsers>,
 }
 
 impl Default for Runtimes {
@@ -505,11 +519,16 @@ impl Default for Runtimes {
             timeout: Duration::from_secs(20),
             external: true,
             manager: Arc::default(),
+            browsers: Arc::default(),
         }
     }
 }
 
 impl Runtimes {
+    pub fn browsers(&self) -> Arc<crate::browser_tool::Browsers> {
+        self.browsers.clone()
+    }
+
     /// Start both slots of every recovered open project immediately, without awaiting either handshake.
     pub fn restore(&self, store: &Store, startup: &Startup) {
         for &key in startup.areas.keys() {
@@ -534,6 +553,103 @@ impl Runtimes {
         generation: u64,
     ) -> Option<State> {
         self.ensure(store, startup, (id, area), Some(generation))
+    }
+
+    /// Restart one idle CLI generation in place, keeping the same conversation, context and queue.
+    pub fn restart_area(
+        &self,
+        store: &Store,
+        recovery: &std::sync::RwLock<crate::storage::Result<Startup>>,
+        id: Uuid,
+        area: Area,
+        generation: u64,
+    ) -> Option<crate::storage::Result<State>> {
+        let reserved = {
+            let mut cache = recovery.write().ok()?;
+            self.reserve_restart(store, cache.as_mut().ok()?, (id, area), generation)
+        };
+        Some(reserved.and_then(|job| {
+            self.finish_replacement(store, job, Some(recovery))?
+                .ok_or(crate::storage::Error::ProjectBusy)
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restart(
+        &self,
+        store: &Store,
+        startup: &mut Startup,
+        id: Uuid,
+        area: Area,
+        generation: u64,
+    ) -> crate::storage::Result<State> {
+        let job = self.reserve_restart(store, startup, (id, area), generation)?;
+        self.finish_replacement(store, job, None)?
+            .ok_or(crate::storage::Error::ProjectBusy)
+    }
+
+    fn reserve_restart(
+        &self,
+        store: &Store,
+        startup: &mut Startup,
+        key: Key,
+        generation: u64,
+    ) -> crate::storage::Result<Replacement<'_>> {
+        use crate::storage::Error;
+        let mut registry = locked(&self.registry);
+        if registry.closed
+            || registry.exiting
+            || registry.closing.contains_key(&key.0)
+            || registry.starting.contains_key(&key)
+        {
+            return Err(Error::ProjectBusy);
+        }
+        registry.check_retired(key).ok_or(Error::ProjectBusy)?;
+        let slot = registry
+            .slots
+            .get(&key)
+            .cloned()
+            .ok_or(Error::UnknownProject)?;
+        let mut old = checked(&slot)?;
+        if old.state.generation != generation {
+            return Err(Error::StaleRevision);
+        }
+        if matches!(old.state.status, Status::Starting | Status::Running)
+            || old.draining()
+            || old.state.recovery_pending
+            || old.state.failure.is_some()
+            || old.current.is_some()
+            || old.interrupt.is_some()
+            || old.driver.is_some()
+            || old.writing.is_some()
+            || old.state.outcome == Some(TurnOutcome::Unknown)
+            || old.process.as_ref().is_some_and(|p| p.changing_mode())
+        {
+            return Err(Error::ProjectBusy);
+        }
+        let area = startup
+            .areas
+            .get_mut(&key)
+            .ok_or(Error::UnknownProject)?
+            .as_mut()
+            .map_err(|e| *e)?;
+        if (area.project_id, area.chat_area) != key
+            || old.state.conversation_id != Some(area.queue_id)
+        {
+            return Err(Error::StaleRevision);
+        }
+        area.queue_version = area.queue_version.max(old.state.queue_version);
+        let next = queue::increment(registry.next)?;
+        old.state.generation = 0;
+        old.state.execution_ready = false;
+        old.state.status = Status::Failed;
+        old.retiring = true;
+        let child = old.take_process();
+        old.relay.take();
+        drop(old);
+        let fresh = Instance::new(key, next);
+        let prepared = startup.areas.get(&key).and_then(|r| r.as_ref().ok());
+        Ok(self.reserve_replacement(store, registry, fresh, prepared, child, Ok(())))
     }
 
     /// Reserve and start exactly one generation, leaving all other slots and persisted queue versions alone.
@@ -822,6 +938,7 @@ impl Runtimes {
             .map(|(tools, program)| {
                 external_mcp::External::new(tools, self.manager.clone(), program.clone())
             });
+        instance.browsers = self.browsers.clone();
         instance.slot = Arc::downgrade(slot);
         instance.state.queue_version = queue.version;
         instance.state.conversation_id = Some(queue.queue_id);
@@ -834,6 +951,10 @@ impl Runtimes {
             .filter(|c| c.generation == context.generation);
         instance.state.context_tokens = saved.and_then(|c| c.tokens);
         let prior_session = saved.map(|c| c.session);
+        // Versions before 0.1.36 saved no session unless a task succeeded.
+        let latest = (saved.is_none() && context.generation == 0)
+            .then(|| transcript::latest_execution(&queue))
+            .flatten();
         instance.queue = Some(queue);
         instance.state.context_limit = settings.context_length;
         instance.state.compact_at = settings.compact_at();
@@ -843,7 +964,19 @@ impl Runtimes {
             .map(Uuid::parse_str)
             .transpose()
             .map_err(|_| Failure::Handshake)?;
-        let resume = prior_session.or(resume);
+        let mut resume = prior_session.or(resume);
+        // The CLI refuses to start with a conversation that it cannot read.
+        if program.is_some() {
+            if let Some(session) = resume {
+                if !transcript::readable(&profile, &cwd, session) {
+                    resume = None;
+                    instance.state.context_tokens = None;
+                    instance.state.context_lost = true;
+                }
+            } else if let Some(execution) = latest {
+                resume = transcript::with_execution(&profile, &cwd, execution);
+            }
+        }
         let plan = Launch {
             program,
             permission,
@@ -867,13 +1000,18 @@ impl Runtimes {
             );
             // The SDK transport runs inside ZoneCode over the existing private pipes. No
             // executable, user MCP config, image URL or key is supplied to the child.
-            // --allowedTools preauthorizes only the two checked SDK workflow tools;
+            // --allowedTools preauthorizes only the two checked SDK workflow tools and the
+            // wake-up tools that start nothing;
             // it does not select or grant the CLI's built-in tools.
             // Keep definitions inline: the relay filters the actual schemas per turn,
             // including paid image tools and subagents, before forwarding them.
+            // Pages are read by the built-in http_fetch, so the CLI's own WebFetch is not offered.
+            // Its timers cannot start a turn here. The built-in wake-ups take their place.
             cmd.env("ENABLE_TOOL_SEARCH", "false")
+                .arg("--disallowedTools")
+                .arg(format!("WebFetch,{}", crate::wakeup_tool::REPLACED))
                 .arg("--allowedTools")
-                .arg("mcp__llsccaiTask__create_llsccai_task_workflow,mcp__llsccaiTask__update_llsccai_task_workflow")
+                .arg("mcp__llsccaiTask__create_llsccai_task_workflow,mcp__llsccaiTask__update_llsccai_task_workflow,mcp__llsccaiWakeup__lls-ccai-list-wakeups,mcp__llsccaiWakeup__lls-ccai-cancel-wakeup")
                 .arg("--mcp-config")
                 .arg(external_mcp::servers(instance.external.is_some()));
         }
@@ -911,8 +1049,11 @@ impl Runtimes {
         queue: &crate::storage::recovery::QueueView,
     ) -> Option<Activity> {
         let head = queue.items.first()?;
-        let registry = locked(&self.registry);
-        let instance = registry.observed_slot((project, area))?.lock().ok()?;
+        // Wait for a busy area without the registry, which everybody else needs meanwhile.
+        let slot = locked(&self.registry)
+            .observed_slot((project, area))?
+            .clone();
+        let instance = slot.lock().ok()?;
         if instance.retiring {
             return None;
         }
@@ -988,4 +1129,4 @@ impl Drop for Runtimes {
 }
 
 #[cfg(test)]
-pub(crate) use relay::admission_view;
+pub(crate) use relay::{admission_view, instruction_layout};

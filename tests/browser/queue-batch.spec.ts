@@ -1,6 +1,66 @@
 import { test, expect } from '@playwright/test';
 import { desktopQueue } from './desktopQueue';
 
+test('queue batch: compare the checklist with native todos in the same chat', async ({page},info) => {
+  const {queue,chat,action,send,finish,errors} = await desktopQueue(page,true);
+  const titles = ['检查项目环境和测试条件','搭建本地测试环境','连接并显示远程画面','保存连接凭据','传输文件并显示进度','核对多窗口行为','检查长文件名：'+'report-'.repeat(12)];
+  await page.evaluate(titles => {
+    const ipc = Reflect.get(window,'__TAURI_INTERNALS__'), invoke = ipc.invoke.bind(ipc);
+    Reflect.get(window,'fifo').withBatch = true;
+    ipc.invoke = async (cmd:string,args:any) => {
+      const view = await invoke(cmd,args);
+      if (cmd==='load_area' && view.queue.batch?.completed === 1) {
+        view.nativeTodos = {format:1,projectId:view.projectId,queueId:view.queue.queueId,revision:1,contextGeneration:0,truncated:false,
+          todos:titles.map((content,n)=>({content,status:n===0?'completed':n===1?'in_progress':'pending'}))};
+      }
+      return view;
+    };
+  }, titles);
+  await page.setViewportSize({width:1550,height:930}); await page.emulateMedia({colorScheme:'light'});
+  for (const title of titles) await send(title);
+  await finish('succeeded');
+  const todo = chat.locator('[data-role=claude-todo-panel]'), first = queue.locator('li').first();
+  await expect(todo).toContainText('1/7'); await expect(queue.locator('.task-queue__count')).toHaveText('1/7');
+  await expect(queue.locator('.task-queue__heading')).toHaveText('任务队列(1/7)');
+  await expect(first.locator('.task-queue__text')).toHaveCSS('text-decoration-line','line-through');
+  await expect(queue.locator('[data-state=running] .task-queue__dot')).toHaveCSS('animation-name','taskFlowTodoSpinner_07S1Yg');
+  await expect(queue.locator('[data-state=waiting] .task-queue__dot').first()).toBeEmpty();
+  const compare = () => queue.evaluate(el => {
+    const reference = el.ownerDocument.querySelector('[data-role=claude-todo-panel]')!;
+    const measure = (panel: Element, title: string, row: string, dot: string, text: string) => {
+      const position = (selector:string) => Math.round(panel.querySelector(selector)!.getBoundingClientRect().left - panel.getBoundingClientRect().left);
+      const line = getComputedStyle(panel.querySelector(row)!);
+      return [position(title),position(dot),position(text),line.fontSize,line.lineHeight,line.minHeight,
+        getComputedStyle(panel.querySelector(dot)!).width,getComputedStyle(panel).borderRadius];
+    };
+    return [measure(el,'.task-queue__title','li','.task-queue__dot','.task-queue__text'),
+      measure(reference,'.claudeTodoTitle_07S1Yg','[role=listitem]','[role=img]','.claudeTodoItemTitle_07S1Yg')];
+  });
+  const [wide, reference] = await compare(); expect(wide).toEqual(reference);
+  await page.screenshot({path:info.outputPath('compare.png')});
+  await page.evaluate(()=>Reflect.get(window,'fifo').tick(new Date(2026,11,16,9,8,7).getTime(),1,8100));
+  await expect(queue.locator('time')).toHaveText('09:08:07');
+  const textLeft = await queue.locator('.task-queue__text').evaluateAll(rows=>rows.slice(0,3).map(el=>el.getBoundingClientRect().left));
+  expect(new Set(textLeft).size).toBe(1);
+  await first.hover(); await expect(first.locator('.task-queue__actions')).toHaveCSS('opacity','1');
+  await page.screenshot({path:info.outputPath('compare-hover.png')});
+  await expect(action('detail').first()).toHaveAttribute('title',/已处理/);
+  await action('detail').first().focus(); await page.mouse.move(0,0);
+  await expect(first.locator('.task-queue__actions')).toHaveCSS('opacity','1');
+  await action('toggle').press('Space'); await expect(queue.locator('ol')).toBeHidden();
+  await expect(todo.locator('[role=list]')).toBeVisible();
+  await action('toggle').press('Enter'); await todo.getByRole('button').click();
+  await expect(queue.locator('ol')).toBeVisible(); await expect(todo.locator('[role=list]')).toHaveCount(0);
+  await todo.getByRole('button').click();
+  await page.setViewportSize({width:320,height:850}); await page.emulateMedia({colorScheme:'dark'});
+  const [narrow, narrowReference] = await compare(); expect(narrow).toEqual(narrowReference);
+  const last = queue.locator('li').last(); await last.hover();
+  await expect(last.locator('.task-queue__text')).toHaveAttribute('title',titles.at(-1)!);
+  expect(await queue.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('compare-narrow.png')});
+  expect(errors).toEqual([]);
+});
+
 test('queue batch: desktop retains a finished batch through a rejected save and remount', async ({page},info)=>{
   const {input,queue,chat,action,calls,errors,send,finish}=await desktopQueue(page);
   await page.evaluate(()=>{Reflect.get(window,'fifo').withBatch=true;});

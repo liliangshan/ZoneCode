@@ -1,0 +1,21 @@
+[
+  {
+    "type": "workspace.sync", "epoch": "epoch-a", "requestId": "fixture-request-0001", "syncId": "fixture-snapshot-001", "part": 1, "parts": 2,
+    "items": [{
+      "bindingId": "binding-a", "ownerRevision": 7, "mountId": "10", "requestId": "fixture-mount-00001",
+      "computerId": "a", "workspacePath": "file:///c%3A/work",
+      "targets": [
+        {"chatArea":"main","conversationId":"main","target":"target-main","targetVersion":1},
+        {"chatArea":"parallel","conversationId":"fixture-parallel","target":"target-parallel","targetVersion":2}
+      ]
+    }]
+  },
+  {
+    "type": "workspace.heartbeat", "epoch": "epoch-a", "requestId": "fixture-request-0002", "syncId": "fixture-snapshot-002", "part": 1, "parts": 1,
+    "items": [{
+      "bindingId": "binding-a", "ownerRevision": 7, "mountId": "10", "requestId": "fixture-renew-00001",
+      "computerId": "a", "workspacePath": "file:///c%3A/work", "chatArea": "main", "conversationId": "main",
+      "target": "target-main", "targetVersion": 1, "seq": 104, "queueVersion": 42, "sessionId": "session-fixture"
+    }]
+  }
+]

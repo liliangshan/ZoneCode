@@ -7,18 +7,32 @@ use crate::{
         shared::{Access, Origin, Photos},
     },
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    future::poll_fn,
+    pin::Pin as Pinned,
+    task::Poll,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
 
+mod approvals;
 mod deadlines;
+mod mounts;
 mod receipts;
 mod stop;
 
 const LIMIT: Duration = Duration::from_secs(2);
+/// Withdrawing a recorded grant names the record, not the directory.
+const WITHDRAW: &str = "POST /workspace/api/v1/computers/a/host/revoke ";
+
+/// Let `f` run until it waits for something.
+async fn poll_once<F: Future>(mut f: Pinned<&mut F>) -> Poll<F::Output> {
+    tokio::task::unconstrained(poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx)))).await
+}
 
 struct Lab {
     reg: Registration,
@@ -82,19 +96,8 @@ async fn reply(mut stream: TcpStream, body: Value) {
     .unwrap();
 }
 
-fn catalog(store: &Store, project: Uuid, online: bool) -> Value {
-    let path = store.office_directory(project).unwrap();
-    let parallel = store.office_conversation(project).unwrap();
-    let items = [Binding::main(project), Binding::parallel(project, parallel)].map(|b| {
-        json!({
-        "computerId":"a","computerName":"a","workspacePath":path,"chatArea":b.area,
-        "target":b.target,"targetVersion":b.version,"conversationId":b.conversation,
-        "directoryBinding":true,"online":online,"statusEpoch":"current"})
-    });
-    json!({"items":items,"nextAfter":""})
-}
-fn presence() -> Value {
-    json!({"items":[{"id":"a","identityVersion":4,"name":"a","online":false}],"nextAfter":""})
+fn catalog(store: &Store, project: Uuid) -> Value {
+    json!({"items":listed(store, project, "binding-a", 7),"nextAfter":""})
 }
 async fn revoke(office: &Office, store: &Store, listener: &TcpListener, project: Uuid) {
     let revision = timeout(LIMIT, office.snapshot())
@@ -111,16 +114,12 @@ async fn revoke(office: &Office, store: &Store, listener: &TcpListener, project:
                 }
             ),
             async {
-                reply(
-                    accept(listener, "GET ").await.0,
-                    catalog(store, project, false),
-                )
-                .await;
+                reply(accept(listener, "GET ").await.0, catalog(store, project)).await;
                 reply(accept(listener, "GET ").await.0, presence()).await;
-                let (pending, len) = accept(listener, "DELETE ").await;
+                let (pending, len) = accept(listener, WITHDRAW).await;
                 assert!(len > 0);
                 assert!(office.registration(store, project).await.is_err());
-                reply(pending, json!({"ok":true})).await;
+                reply(pending, json!({"state":"committed"})).await;
                 reply(
                     accept(listener, "GET ").await.0,
                     json!({"items":[],"nextAfter":""}),
@@ -143,45 +142,16 @@ impl Lab {
         let folder = root.path().join("project");
         std::fs::create_dir(&folder).unwrap();
         let id = store.register(&folder).unwrap().project_id;
-        let provider = Uuid::new_v4();
-        let rows = store
-            .write_provider(
-                crate::storage::ProviderEdit {
-                    id: provider,
-                    name: "Local".into(),
-                    protocol: crate::storage::Protocol::Anthropic,
-                    models: vec!["fixture".into()],
-                    base_url: Some("http://127.0.0.1:1".into()),
-                    enabled: Some(true),
-                    revision: None,
-                },
-                true,
-                None,
-            )
-            .unwrap();
-        store
-            .choose_default(provider, "fixture", rows[0].revision)
-            .unwrap();
+        offer_model(&store);
         let (r, target) = Runtimes::control_fixture(&store, id);
+        // Both chats are there before anything is asked of them, however busy the computer is.
+        r.control_target((id, Area::Parallel));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut office = Office::isolated_registration(listener.local_addr().unwrap().port());
-        let state = std::sync::Arc::get_mut(&mut office.session)
-            .unwrap()
-            .get_mut();
-        state.grants.insert(id, Grant::Authorized);
-        state.machine.as_mut().unwrap().identity_version = 4;
-        let mut reg = office.registration(&store, id).await.unwrap();
-        let socket = reg.begin();
-        reg.hello(socket, &greeting(true, true)).unwrap();
-        let (checked, ()) = tokio::join!(reg.reconcile(socket, &office, &store), async {
-            reply(
-                accept(&listener, "GET ").await.0,
-                catalog(&store, id, false),
-            )
-            .await;
-            reply(accept(&listener, "GET ").await.0, presence()).await;
-        });
-        checked.unwrap();
+        office.seed_grant(id);
+        let reg = office.registration(&store, id).await.unwrap();
+        let link = link(&reg, true, true);
+        let socket = open(&reg, &link);
         let mut lab = Self {
             reg,
             office,
@@ -210,24 +180,24 @@ impl Lab {
         self.frame_for(Area::Main, kind, queue)
     }
     fn frame_for(&self, area: Area, kind: &str, queue: Value) -> Value {
-        let p = &self.reg.probes[&area].receipt;
-        json!({"type":kind,"computerId":p.computer_id,"workspacePath":p.workspace_path,
-            "chatArea":p.chat_area,"conversationId":p.conversation_id,"target":p.target,
-            "targetVersion":p.target_version,"epoch":p.epoch,"identityVersion":4,
-            "browserId":"viewer-0000000001","requestId":Uuid::new_v4(),"relayId":"a".repeat(48),
-            "deadline":now()+20000,"queue":queue})
+        let (proof, route, _) = self.reg.proof_of(area);
+        let mut frame = envelope(kind, &proof, &route);
+        frame["identityVersion"] = json!(4);
+        frame["browserId"] = json!("viewer-0000000001");
+        frame["requestId"] = json!(Uuid::new_v4());
+        frame["relayId"] = json!("a".repeat(48));
+        frame["deadline"] = json!(now() + 20000);
+        frame["queue"] = queue;
+        frame
     }
     fn access(&self) -> Access {
         self.access_for(self.target)
     }
     fn access_for(&self, target: QueueTarget) -> Access {
-        let probe = &self.reg.probes[&target.chat_area];
+        let state = self.office.session.try_write().unwrap();
         Access {
             target,
-            lease: self
-                .reg
-                .lease(&self.office.session.try_lock().unwrap(), target, probe.sent)
-                .unwrap(),
+            lease: self.reg.lease(self.socket, &state, target).unwrap(),
             viewer: "viewer-0000000001".into(),
             socket: self.socket,
             deadline: Instant::now() + Duration::from_secs(20),
@@ -268,6 +238,9 @@ impl Lab {
     // A child can emit its question before the input worker records the
     // flush. Only the original claim may advance while the fixture waits.
     async fn written_question(&self) -> crate::runtime::Execution {
+        self.written_control(WaitKind::Question).await
+    }
+    async fn written_control(&self, kind: WaitKind) -> crate::runtime::Execution {
         timeout(LIMIT, async {
             let owner = loop {
                 let state = self
@@ -275,7 +248,7 @@ impl Lab {
                     .registration_state(&self.store, self.target)
                     .unwrap()
                     .0;
-                if state.waiting_for == Some(WaitKind::Question) {
+                if state.waiting_for == Some(kind) {
                     break state.execution.unwrap();
                 }
                 tokio::task::yield_now().await;
@@ -316,8 +289,12 @@ impl Lab {
     }
     fn answer(&self, status: &Value) -> Value {
         let mut frame = self.frame("question.answer", Value::Null);
+        for unused in ["queue", "relayId", "identityVersion"] {
+            frame.as_object_mut().unwrap().remove(unused);
+        }
         frame["questionId"] = status["questions"][0]["id"].clone();
         frame["selections"] = json!([{"selected":[0]}]);
+        frame["notes"] = json!("");
         frame
     }
     fn preview(&mut self) -> (Vec<u8>, usize, Access) {
@@ -427,13 +404,13 @@ async fn preview_revision_change(during_lock: bool) {
             }
             // Both branches are polled on this task. A FIFO handoff (try_lock fails
             // immediately after unlock) proves the 204 handler reached its last await.
-            let mut held = lab.office.session.try_lock().unwrap();
+            let mut held = lab.office.session.try_write().unwrap();
             reply(stream, Value::Null).await;
             timeout(LIMIT, async {
                 loop {
                     tokio::task::yield_now().await;
                     drop(held);
-                    let Ok(guard) = lab.office.session.try_lock() else {
+                    let Ok(guard) = lab.office.session.try_write() else {
                         break;
                     };
                     held = guard;
@@ -450,32 +427,51 @@ async fn preview_revision_change(during_lock: bool) {
     lab.no_more().await;
 }
 
+/// A later status is answered, but not the one of the click. That shows that the phone is there and nothing about whether
+/// the click was in time.
 #[tokio::test]
-async fn z31_continue_already_stale_revision_never_requests_catalog() {
+async fn z31_another_answer_does_not_stand_in_for_the_click() {
     let mut lab = Lab::new().await;
+    lab.pause();
+    lab.send(Photos::default());
+    let version = lab.version();
+    let (_, intent) = lab
+        .reg
+        .click(lab.socket, &lab.store, &lab.r, lab.target, version)
+        .unwrap();
+    lab.heartbeat();
+    assert!(lab.reg.confirmed(lab.socket, lab.target, version));
+    let out = lab
+        .reg
+        .continue_desktop(intent, &lab.office, &lab.store, &lab.r)
+        .await;
+    assert_eq!(out, Err(Issue::Stale));
+    assert_eq!(lab.version(), version);
+    assert_eq!(lab.r.control_counts(lab.target, None)[0], 0);
+    // The confirmation is still there for everything else.
+    assert!(lab.reg.confirmed(lab.socket, lab.target, version));
+}
+
+#[tokio::test]
+async fn z31_continue_already_stale_revision_never_starts() {
+    let lab = Lab::new().await;
     lab.pause();
     lab.send(Photos::default());
     let version = lab.version();
     let (status, intent) = lab
         .reg
-        .resume_probe(lab.socket, &lab.store, &lab.r, lab.target, version, true)
+        .click(lab.socket, &lab.store, &lab.r, lab.target, version)
         .unwrap();
     lab.reg
         .registered(lab.socket, &serde_json::to_vec(&receipt(&status)).unwrap())
         .unwrap();
     lab.send(Photos::default());
-    let (out, ()) = tokio::join!(
-        lab.reg
-            .continue_desktop(intent, &lab.office, &lab.store, &lab.r),
-        async {
-            assert!(
-                timeout(Duration::from_millis(100), lab.listener.accept())
-                    .await
-                    .is_err()
-            );
-        }
-    );
+    let out = lab
+        .reg
+        .continue_desktop(intent, &lab.office, &lab.store, &lab.r)
+        .await;
     assert_eq!(out, Err(Issue::Stale));
+    lab.no_more().await;
     assert_eq!(lab.version(), version + 1);
     assert_eq!(lab.r.control_counts(lab.target, None)[0], 0);
 }
@@ -492,11 +488,11 @@ async fn z31_office_write_is_serial_without_holding_session_or_regranting_on_exp
         async {
             reply(
                 accept(&lab.listener, "GET ").await.0,
-                catalog(&lab.store, id, false),
+                catalog(&lab.store, id),
             )
             .await;
             reply(accept(&lab.listener, "GET ").await.0, presence()).await;
-            let pending = accept(&lab.listener, "DELETE ").await.0;
+            let pending = accept(&lab.listener, WITHDRAW).await.0;
             let snap = timeout(LIMIT, lab.office.snapshot())
                 .await
                 .expect("write held session");
@@ -516,13 +512,13 @@ async fn z31_office_write_is_serial_without_holding_session_or_regranting_on_exp
             );
             lab.office
                 .session
-                .lock()
+                .write()
                 .await
                 .user
                 .as_mut()
                 .unwrap()
                 .expires_at = now();
-            reply(pending, json!({"ok":true})).await;
+            reply(pending, json!({"state":"committed"})).await;
         }
     );
     assert_eq!(out.problem, Some(Issue::Expired));
@@ -530,9 +526,11 @@ async fn z31_office_write_is_serial_without_holding_session_or_regranting_on_exp
     lab.no_more().await;
 }
 
+/// A list that cannot be read says nothing about a grant. The controller itself closes a directory whose grant it took
+/// away, so a hiccup of the list does not cut off work that goes on.
 #[tokio::test]
-async fn z31_office_failed_refresh_cannot_reissue_a_lease_on_old_registration() {
-    let mut lab = Lab::new().await;
+async fn z31_office_failed_refresh_leaves_open_directories_alone() {
+    let lab = Lab::new().await;
     let access = lab.access();
     let id = lab.target.project_id;
     let revision = lab.office.snapshot().await.revision();
@@ -543,17 +541,58 @@ async fn z31_office_failed_refresh_cannot_reissue_a_lease_on_old_registration() 
         }
     );
     assert_eq!(out.problem, Some(Issue::Invalid));
-    assert!(!access.lease.live());
-    assert!(
-        lab.reg
-            .status(lab.socket, &lab.store, &lab.r, lab.target, true)
-            .is_err()
-    );
-    assert_eq!(
-        lab.office.snapshot().await.grants.get(&id),
-        Some(&Grant::Authorized)
-    );
+    assert!(!out.checked && access.lease.live());
+    assert_eq!(out.grants.get(&id), Some(&Grant::Authorized));
+    let status = lab
+        .reg
+        .status(lab.socket, &lab.store, &lab.r, lab.target, true);
+    assert!(status.is_ok());
     lab.no_more().await;
+}
+
+/// D02 and D04, desktop side. Withdrawing one directory ends it before the request is sent, and nothing else.
+#[tokio::test]
+async fn withdrawing_one_directory_leaves_the_other_one_open() {
+    let lab = Lab::new().await;
+    let id = lab.target.project_id;
+    let folder = lab._root.path().join("second");
+    std::fs::create_dir(&folder).unwrap();
+    let second = lab.store.register(&folder).unwrap().project_id;
+    {
+        let mut state = lab.office.session.write().await;
+        state.managed.insert(second, ("binding-a".into(), 7));
+        state.set_grant(second, Grant::Authorized);
+    }
+    let other = lab.office.registration(&lab.store, second).await.unwrap();
+    let access = lab.access();
+    let both = || {
+        let mut rows = catalog(&lab.store, id);
+        let more = catalog(&lab.store, second);
+        let items = rows["items"].as_array_mut().unwrap();
+        items.extend(more["items"].as_array().unwrap().clone());
+        rows
+    };
+    let revision = lab.office.snapshot().await.revision();
+    let (out, ()) = tokio::join!(
+        lab.office
+            .act(&lab.store, revision, Action::Revoke { project_id: id }),
+        async {
+            reply(accept(&lab.listener, "GET ").await.0, both()).await;
+            reply(accept(&lab.listener, "GET ").await.0, presence()).await;
+            let pending = accept(&lab.listener, WITHDRAW).await.0;
+            assert!(!access.lease.live() && other.can_publish(lab.socket).is_ok());
+            reply(pending, json!({"state":"committed"})).await;
+            let rest = catalog(&lab.store, second);
+            reply(accept(&lab.listener, "GET ").await.0, rest).await;
+        }
+    );
+    assert_eq!(out.problem, None);
+    let grants = [id, second].map(|p| out.grants[&p]);
+    assert_eq!(grants, [Grant::Unauthorized, Grant::Authorized]);
+    assert!(lab.reg.can_publish(lab.socket).is_err());
+    assert!(other.can_publish(lab.socket).is_ok());
+    let state = lab.office.session.write().await;
+    assert!(other.original(&lab.store, &state).is_ok());
 }
 
 #[tokio::test]
@@ -574,7 +613,7 @@ async fn z31_superseded_refresh_never_opens_an_unbounded_read_lane() {
             .await
             .expect("read lane repeated");
             assert_eq!(concurrent.problem, Some(Issue::Stale));
-            reply(slow, catalog(&lab.store, id, false)).await;
+            reply(slow, catalog(&lab.store, id)).await;
         }
     );
     assert_eq!(late.problem, Some(Issue::Stale));
@@ -597,7 +636,7 @@ async fn z31_late_refresh_cannot_restore_an_explicit_revoke() {
                     if more {
                         json!({"items":[],"nextAfter":"second"})
                     } else {
-                        catalog(&lab.store, id, false)
+                        catalog(&lab.store, id)
                     },
                 )
                 .await;
@@ -610,62 +649,35 @@ async fn z31_late_refresh_cannot_restore_an_explicit_revoke() {
     }
 }
 
-#[tokio::test]
-async fn z31_reconcile_rechecks_before_presence_and_on_completion() {
-    for at_presence in [false, true] {
-        let mut lab = Lab::new().await;
-        let id = lab.target.project_id;
-        let (result, ()) = tokio::join!(
-            lab.reg.reconcile(lab.socket, &lab.office, &lab.store),
-            async {
-                let mut pending = accept(&lab.listener, "GET ").await.0;
-                if at_presence {
-                    reply(pending, catalog(&lab.store, id, false)).await;
-                    pending = accept(&lab.listener, "GET ").await.0;
-                }
-                revoke(&lab.office, &lab.store, &lab.listener, id).await;
-                reply(
-                    pending,
-                    if at_presence {
-                        presence()
-                    } else {
-                        catalog(&lab.store, id, false)
-                    },
-                )
-                .await;
-            }
-        );
-        assert!(result.is_err() && !lab.reg.checked);
-        lab.no_more().await;
-    }
-}
-
+/// The answer to a click arrives, and the grant is withdrawn before the queue is continued.
 #[tokio::test]
 async fn z31_continue_rechecks_authority_before_unpausing() {
     for revoked in [false, true] {
-        let mut lab = Lab::new().await;
+        let lab = Lab::new().await;
         let id = lab.target.project_id;
         lab.pause();
         lab.send(Photos::default());
         let version = lab.version();
         let (status, intent) = lab
             .reg
-            .resume_probe(lab.socket, &lab.store, &lab.r, lab.target, version, true)
+            .click(lab.socket, &lab.store, &lab.r, lab.target, version)
             .unwrap();
         lab.reg
             .registered(lab.socket, &serde_json::to_vec(&receipt(&status)).unwrap())
             .unwrap();
-        let (result, ()) = tokio::join!(
+        // The click waits for the login, which somebody else is using.
+        let held = lab.office.session.write().await;
+        let mut go_on = Box::pin(
             lab.reg
                 .continue_desktop(intent, &lab.office, &lab.store, &lab.r),
-            async {
-                let pending = accept(&lab.listener, "GET ").await.0;
-                if revoked {
-                    revoke(&lab.office, &lab.store, &lab.listener, id).await;
-                }
-                reply(pending, catalog(&lab.store, id, true)).await;
-            }
         );
+        assert!(poll_once(go_on.as_mut()).await.is_pending());
+        let mut held = held;
+        if revoked {
+            held.set_grant(id, Grant::Unauthorized);
+        }
+        drop(held);
+        let result = go_on.await;
         assert_eq!(result.is_err(), revoked);
         assert!(!lab.reg.confirmed(lab.socket, lab.target, version));
         if revoked {
@@ -688,7 +700,7 @@ async fn z31_continue_rechecks_authority_before_unpausing() {
 #[tokio::test]
 async fn z31_preview_late_epoch_expiry_and_duplicates() {
     for case in 0..4 {
-        let mut lab = Lab::new().await;
+        let lab = Lab::new().await;
         let frame = lab.frame("queue.preview", json!({"op":"preview"}));
         let raw = serde_json::to_vec(&frame).unwrap();
         let (result, ()) = tokio::join!(
@@ -697,19 +709,21 @@ async fn z31_preview_late_epoch_expiry_and_duplicates() {
             async {
                 let (stream, len) = accept(&lab.listener, "POST ").await;
                 assert_eq!(len, 0);
-                let mut state = timeout(LIMIT, lab.office.session.lock()).await.unwrap();
+                let mut state = timeout(LIMIT, lab.office.session.write()).await.unwrap();
                 match case {
-                    1 => state.authority = std::sync::Arc::new(()),
+                    1 => state.fence(),
                     2 => state.user.as_mut().unwrap().expires_at = now(),
-                    3 => state.revision = Uuid::new_v4(),
+                    // The window shows something else now. That takes nothing away from this directory.
+                    3 => state.revise(),
                     _ => (),
                 }
                 drop(state);
                 reply(stream, Value::Null).await;
             }
         );
-        assert_eq!(result.is_err(), case != 0);
-        if case == 0 {
+        let ended = matches!(case, 1 | 2);
+        assert_eq!(result.is_err(), ended, "{case}");
+        if !ended {
             assert!(
                 lab.reg
                     .handle(lab.socket, &lab.office, &lab.store, &lab.r, &raw)
@@ -718,9 +732,57 @@ async fn z31_preview_late_epoch_expiry_and_duplicates() {
                     .is_none()
             );
         } else {
-            assert!(!lab.reg.checked);
+            assert!(!lab.reg.is_open(lab.socket));
         }
         lab.no_more().await;
+    }
+}
+
+/// D20: poll both decisions against the same pending question in both orders.
+/// The writer owns the area mutex; never block a second caller behind a test gate.
+#[tokio::test]
+async fn exactly_one_of_desktop_and_phone_can_answer() {
+    for desktop_first in [true, false] {
+        let mut l = Lab::new().await;
+        let status = l.question().await;
+        let owner =
+            l.r.registration_state(&l.store, l.target)
+                .unwrap()
+                .0
+                .execution
+                .unwrap();
+        let raw = serde_json::to_vec(&l.answer(&status)).unwrap();
+        let before = l.r.control_counts(l.target, None);
+        let phone = l.reg.handle(l.socket, &l.office, &l.store, &l.r, &raw);
+        let decision = crate::runtime::ControlDecision::Respond {
+            replies: vec![crate::runtime::QuestionReply {
+                index: 0,
+                choices: vec![0],
+                custom: String::new(),
+            }],
+        };
+        let desktop = l.r.answer_confirmed(owner, "q", decision);
+        let (local, remote) = timeout(LIMIT, async {
+            if desktop_first {
+                tokio::join!(biased; desktop, phone)
+            } else {
+                let (remote, local) = tokio::join!(biased; phone, desktop);
+                (local, remote)
+            }
+        })
+        .await
+        .unwrap();
+        let remote = remote.unwrap().unwrap();
+        assert_eq!(local.is_some(), desktop_first);
+        assert_eq!(
+            remote["code"],
+            if desktop_first {
+                "QUESTION_EXPIRED"
+            } else {
+                ""
+            }
+        );
+        assert_eq!(l.r.control_counts(l.target, None)[2], before[2] + 1);
     }
 }
 
@@ -777,8 +839,8 @@ async fn z31_stop_late_terminal_is_not_an_authorized_reply() {
             lab.reg.handle(lab.socket,&lab.office,&lab.store,&lab.r,&raw),async {
                 if revoked {
                     stop::written(&lab.r, lab.target).await;
-                    let mut state=lab.office.session.try_lock().expect("stop held session");
-                    state.authority=std::sync::Arc::new(());
+                    let mut state=lab.office.session.try_write().expect("stop held session");
+                    state.fence();
                     drop(state);
                     stop::release(lab._root.path());
                 }
@@ -808,7 +870,7 @@ async fn z31_native_stop_consumed_signal_never_confirms_after_revocation() {
     let (out, ()) = tokio::join!(biased;
         lab.r.shared_stop(&lab.store,&access,version,run.execution_id,lab.reg.stop_session(&lab.office)),async {
             stop::written(&lab.r, lab.target).await;
-            lab.office.session.lock().await.authority=std::sync::Arc::new(());
+            lab.office.session.write().await.fence();
             stop::release(lab._root.path());
     });
     assert!(out.is_err());
@@ -845,10 +907,104 @@ async fn z31_native_late_answer_checkpoint_not_returned_to_revoked_viewer() {
                 assert!(Instant::now()<end);
                 std::thread::yield_now();
             }
-            lab.office.session.try_lock().unwrap().authority=std::sync::Arc::new(());
+            lab.office.session.try_write().unwrap().fence();
     });
     assert!(out.is_err());
     assert_eq!(lab.r.control_counts(lab.target, None), [1, 1, 1]);
+}
+
+/// Test the shipping handshake rather than the answer-writer fixture's special grant.
+#[tokio::test]
+async fn unnegotiated_answers_never_reach_the_child() {
+    for waits in [false, true] {
+        let mut lab = Lab::new().await;
+        let mut hello: Value = serde_json::from_slice(&greeting(true, true)).unwrap();
+        hello["desktopWaitV1"] = json!(waits);
+        hello["remoteQuestionsV1"] = json!(!waits);
+        let hello = Negotiated::from_hello(&serde_json::to_vec(&hello).unwrap()).unwrap();
+        let link = Arc::new(Link::new(lab.reg.pin.identity.clone(), hello));
+        lab.socket = open(&lab.reg, &link);
+        lab.heartbeat();
+        lab.send(Photos::default());
+        let owner = lab.written_question().await;
+        let status = lab.heartbeat();
+        assert_eq!(status["runId"], json!(owner.execution_id));
+        assert_eq!(status["waitingApproval"], false);
+        assert_eq!(
+            status.get("waitReason").and_then(Value::as_str),
+            waits.then_some("desktopQuestion")
+        );
+        assert!(status.get("questions").is_none());
+        let old = lab.answer(&json!({"questions":[{"id":"a".repeat(64)}]}));
+        let raw = serde_json::to_vec(&old).unwrap();
+        let response = lab
+            .reg
+            .handle(lab.socket, &lab.office, &lab.store, &lab.r, &raw)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response["code"], "QUESTION_EXPIRED");
+        assert_eq!(lab.r.control_counts(lab.target, None), [1, 1, 0]);
+        assert_eq!(
+            lab.r.stop_execution(owner).await,
+            Some(TurnOutcome::Cancelled)
+        );
+    }
+}
+
+#[tokio::test]
+async fn reset_waits_for_the_original_result_without_moving_the_slot() {
+    let l = Lab::new().await;
+    let t = l.target;
+    let mut startup = l.store.recover_open().unwrap();
+    let from = l.reg.provenance(t.chat_area);
+    let slot = l.store.office_slot(t.project_id, t.chat_area).unwrap();
+    let scope = l.reg.scope(t);
+    assert_eq!(l.store.fixture_from(t, &scope, Some(&from), 1), 1);
+    let session = l.store.session(t.project_id, t.chat_area).unwrap();
+    let q = session.request_queue().unwrap();
+    assert!(matches!(
+        l.r.reset_context(&l.store, &mut startup, t, q.version),
+        Err(crate::storage::Error::ProjectBusy)
+    ));
+    assert_eq!(
+        l.store.office_slot(t.project_id, t.chat_area).unwrap(),
+        slot
+    );
+    assert_eq!(
+        session.request_queue().unwrap().pending_reports,
+        q.pending_reports
+    );
+}
+
+/// D20: an expired decision never rides a live registration. The controller
+/// can keep displaying the question after the native lease has ended.
+#[tokio::test]
+async fn question_deadline_and_status_clock_are_independent() {
+    let mut l = Lab::new().await;
+    l.question().await;
+    tokio::time::pause();
+    let status = l.heartbeat();
+    let lease = l.access().lease;
+    let mut elapsed = 0;
+    for age in [89, 90, 299, 300] {
+        tokio::time::advance(Duration::from_secs(age - elapsed)).await;
+        elapsed = age;
+        assert_eq!(lease.live(), age < 90);
+        let mut f = l.answer(&status);
+        if age == 89 {
+            f["deadline"] = json!(now());
+        }
+        let raw = serde_json::to_vec(&f).unwrap();
+        let result = l
+            .reg
+            .handle(l.socket, &l.office, &l.store, &l.r, &raw)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["code"], "QUESTION_EXPIRED");
+        assert_eq!(l.r.control_counts(l.target, None)[2], 0);
+    }
 }
 
 #[tokio::test]

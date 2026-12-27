@@ -36,10 +36,12 @@ async function desktop(page: Page) {
     switch (cmd) {
       case 'list_projects': return { setup: { finished: true }, projects: [first, second].map((projectId, i) => ({ projectId,
         displayName: '网站', state: 'open', path: `/workspace/${i}/site` })) };
+      case 'list_files': return [];
       case 'load_preferences': return null;
       case 'list_providers': return rows;
       case 'load_area': return { ...args, ...area(args.projectId, args.chatArea), state: 'open', messages: [],
         draft: { text: `草稿 ${args.chatArea}`, attachments: [] }, queue: { queueId: args.chatArea, items: [], paused: null, version: 0 } };
+      case 'preview_selection': return { token: 'selection-review', changes: [{provider: '并行服务', model: 'shared', before: 512000, after: 2000000, references: 1, shared: 2, maxTokens: 0}] };
       case 'select_models': {
         if (args.revision !== rows[0]?.revision) throw '供应商配置已变化，请重新加载后重试。';
         writes.push(`${args.projectId}:${args.chatArea}:models`);
@@ -131,11 +133,110 @@ test('model scope: separate toolbar choices, defaults and restored project areas
   expect(area(second, 'main').selection.normal).toBeNull(); expect(errors).toEqual([]);
 });
 
+test('model scope: model choices use a custom dropdown with keyboard and a readable menu', async ({ page }, info) => {
+  const { chat, normal, ordinary, save, errors } = await desktop(page);
+  const trigger = (role: string) => chat.locator(`[data-role=model-picker-${role}-trigger]`);
+  const normalTrigger = trigger('normal');
+  const menu = chat.locator('.model-picker__menu:not([hidden])');
+  await normal.click();
+  await expect(normalTrigger).toBeVisible();
+  await expect(normalTrigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(normalTrigger).toContainText('shared');
+  // The native control stays in the DOM as the value source, but not as the visible choice.
+  await expect(chat.locator('[data-role=model-picker-normal-select]')).toHaveCSS('opacity', '0');
+  const native = ordinary.locator('option');
+  const optionCount = await native.count();
+
+  await normalTrigger.click();
+  await expect(menu).toBeVisible();
+  await expect(normalTrigger).toHaveAttribute('aria-expanded', 'true');
+  const options = menu.locator('[role=option]');
+  await expect(options).toHaveCount(optionCount);
+  await menu.locator(`[data-value="${regular}/daily"]`).hover();
+  await expect(menu.locator(`[data-value="${regular}/daily"]`)).toHaveAttribute('data-active', 'true');
+  await expect(menu.locator(`[data-value="${regular}/daily"]`)).toHaveAttribute('aria-selected', 'false');
+  if (info.project.name === 'chromium') await page.screenshot({ path: info.outputPath('dropdown-open.png') });
+  await menu.locator(`[data-value="${regular}/daily"]`).click();
+  await expect(menu).toBeHidden();
+  await expect(normalTrigger).toContainText('daily');
+  await expect(ordinary).toHaveValue(`${regular}/daily`);
+  // A click elsewhere in the dialog only closes the menu.
+  await normalTrigger.click(); await expect(menu).toBeVisible();
+  await chat.locator('.model-picker__header').click(); await expect(menu).toBeHidden();
+  await expect(chat.locator('[data-role=model-picker]')).toBeVisible();
+
+  // Keyboard: open, move to the last enabled option, choose. Escape closes only the menu first.
+  const last = await ordinary.locator('option:not(:disabled)').last().getAttribute('value');
+  await normalTrigger.focus();
+  await normalTrigger.press('ArrowDown');
+  await expect(menu).toBeVisible();
+  await normalTrigger.press('End');
+  await normalTrigger.press('Enter');
+  await expect(menu).toBeHidden();
+  await expect(ordinary).toHaveValue(last!);
+  await normalTrigger.press('ArrowDown'); await expect(menu).toBeVisible();
+  await normalTrigger.press('Escape'); await expect(menu).toBeHidden();
+  await expect(chat.locator('[data-role=model-picker]')).toBeVisible();
+  await trigger('taskflow').click();
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('[role=option]').first()).toContainText('未配置');
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+
+  // Light and 320px: the trigger truncates and the menu stays inside the viewport.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize({ width: 320, height: 690 });
+  await normalTrigger.click();
+  await expect(menu).toBeVisible();
+  const box = await menu.boundingBox();
+  expect(box).not.toBeNull();
+  if (box) {
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(690);
+  }
+  for (const item of [normalTrigger, menu]) {
+    expect(await item.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  if (info.project.name === 'chromium') await page.screenshot({ path: info.outputPath('dropdown-narrow-light.png') });
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  // A dropdown near the bottom of a short dialog opens upward, still inside the viewport.
+  await trigger('compaction').scrollIntoViewIfNeeded();
+  await trigger('compaction').click();
+  await expect(menu).toBeVisible();
+  const up = await menu.boundingBox();
+  expect(up).not.toBeNull();
+  if (up) {
+    expect(up.y).toBeGreaterThanOrEqual(0);
+    expect(up.y + up.height).toBeLessThanOrEqual(690);
+  }
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1120, height: 740 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await trigger('compaction').click();
+  await expect(menu).toBeVisible();
+  await menu.locator(`[data-value="${regular}/shared"]`).click();
+  await expect(trigger('compaction')).toContainText('shared');
+  await save.click();
+  await expect(chat.locator('[data-role=model-picker]')).not.toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('model scope: a retired provider requires explicit re-selection, even with identical model names', async ({ page }, info) => {
   const { normal, ordinary, task, compression, note, save, area, writes, errors } = await desktop(page);
   await normal.click();
   await ordinary.selectOption(`${backup}/shared`); await task.selectOption(`${backup}/flow`); await compression.selectOption(`${backup}/shared`);
-  await save.click(); await expect(normal).toHaveAttribute('title', new RegExp(backup));
+  await save.click();
+  const review = page.getByRole('dialog', {name:'确认上下文变更'});
+  await expect(review).toContainText('512000 → 2000000');
+  await review.getByRole('button',{name:'取消'}).press('Escape');
+  await expect(review).toHaveCount(0); expect(writes).toHaveLength(0);
+  await normal.click(); await ordinary.selectOption(`${backup}/shared`); await task.selectOption(`${backup}/flow`); await compression.selectOption(`${backup}/shared`);
+  await save.click(); await review.locator('.filled').hover();
+  await review.screenshot({path:info.outputPath('context-impact.png')});
+  await review.locator('.filled').click(); await expect(normal).toHaveAttribute('title', new RegExp(backup));
   await page.locator('.gear-anchor > button').click(); await page.locator('[data-menu=settings]').click();
   await page.locator('[data-category=providers]').click(); await page.locator(`[data-launch="${backup}"]`).click();
   const enabled = page.getByRole('switch', { name: '启用供应商', exact: true });
@@ -150,7 +251,7 @@ test('model scope: a retired provider requires explicit re-selection, even with 
   await ordinary.selectOption(`${regular}/shared`); await expect(save).toBeDisabled();
   await task.selectOption(''); await expect(save).toBeDisabled(); await compression.selectOption(''); await expect(save).toBeEnabled();
   expect(writes).toHaveLength(1); expect(area(first, 'main').selection.normal?.providerId).toBe(backup);
-  await save.click(); await expect(note).toHaveText('下次请求生效');
+  await save.click(); await review.locator('.filled').click(); await expect(note).toHaveText('下次请求生效');
   expect(area(first, 'main').selection).toEqual({ normal: { providerId: regular, modelId: 'shared' }, taskFlow: null, compaction: null });
   expect(errors).toEqual([]);
 });

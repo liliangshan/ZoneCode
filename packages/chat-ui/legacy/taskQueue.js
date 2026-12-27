@@ -1,5 +1,5 @@
 /** Local task queue panel; renders host snapshots only, never schedules a send or interprets CLI state. */
-window.createChatQueuePanel = function (root, post, language, stopLabel, copyText, attachmentUI, choices = new Map(), history) {
+window.createChatQueuePanel = function (root, post, language, stopLabel, copyText, attachmentUI, choices = new Map(), history, restartLabel) {
     let snap, expanded = true, running = false, renderedLanguage, picked, preview, pendingPreview;
     const list = document.createElement('ol');
     list.id = 'task-queue-items';
@@ -24,6 +24,15 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
         ko:['작업 대기열','대기','일시 정지','계속','확인한 작업 건너뛰기','편집','제거','저장','취소','대기열에 추가','실행 중','확인 필요','일시 정지','실패','중지됨','편집 중'],
         fr:['File','en attente','Pause','Reprendre','Ignorer après vérification','Modifier','Retirer','Enregistrer','Annuler','Ajouter à la file','En cours','À vérifier','En pause','Échec','Arrêté','Modification'],
         de:['Warteschlange','wartend','Pausieren','Fortsetzen','Geprüft: überspringen','Bearbeiten','Entfernen','Speichern','Abbrechen','Einreihen','Läuft','Zu prüfen','Pausiert','Fehlgeschlagen','Gestoppt','In Bearbeitung']
+    };
+    const followUp = {
+        zh:['强制继续','只在原会话发送一次「继续」，不重发原文或附件。'],
+        tw:['強制繼續','只在原對話中傳送一次「繼續」，不重送原文或附件。'],
+        en:['Force continue','Send “Continue” once in this chat, without resending the original message or attachments.'],
+        ja:['強制続行','元のメッセージや添付ファイルを再送せず、この会話で「続けてください」を一度だけ送信します。'],
+        ko:['강제 계속','기존 메시지나 첨부 파일을 다시 보내지 않고 이 대화에 “계속해 주세요”만 한 번 보냅니다.'],
+        fr:['Forcer la reprise','Envoyer « Continuez » une seule fois dans cette conversation, sans renvoyer le message ni les pièces jointes.'],
+        de:['Fortsetzen erzwingen','„Bitte fortfahren“ einmal in diesem Chat senden, ohne die ursprüngliche Nachricht oder Anhänge erneut zu senden.']
     };
     const reasons = {
     "zh": {
@@ -210,16 +219,26 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
         receivedAt = performance.now();
         return true;
     }
+    // Match the adjacent todo list for ordinary states. An outstanding question
+    // or permission needs a visible label instead of a busy spinner.
+    function setStatus(status, kind, text) {
+        if (status.dataset.kind === kind) return;
+        status.dataset.kind = kind;
+        const mark = {succeeded:'✓', failed:'×', cancelled:'−', skipped:'−', editing:'…', unread:'?', unknown:'!', permission:'!', question:'?'};
+        status.querySelector('.task-queue__dot').textContent = mark[kind] || '';
+        status.querySelector('.task-queue__badge').textContent = text;
+        status.title = status.querySelector('.task-queue__sequence').textContent + ' · ' + text;
+    }
     function showTime() {
         if (!statusNode || !latest) return;
         const names = timingLabels[locale()] || timingLabels.en;
-        const badge = statusNode.querySelector('.task-queue__badge');
         const state = latest.waitingFor === 'permission' ? names[4] : latest.waitingFor === 'question' ? names[5] : words()[10];
-        if (badge.textContent !== state) badge.textContent = state;
+        setStatus(statusNode, latest.waitingFor || 'running', state);
         if (latest.lastModelResponseAtMs == null) return;
         const date = new Date(latest.lastModelResponseAtMs);
         const value = [date.getHours(),date.getMinutes(),date.getSeconds()].map(n => String(n).padStart(2,'0')).join(':');
-        const time = statusNode.querySelector('time') || document.createElement('time');
+        const row = statusNode.parentElement;
+        const time = row.querySelector(':scope > time') || document.createElement('time');
         if (time.dateTime === value) return;
         time.className = 'task-queue__time';
         // The implicit time role does not accept an accessible name. Name this
@@ -229,7 +248,7 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
         time.dateTime = time.textContent = value;
         time.title = names[0] + ': ' + value;
         time.setAttribute('aria-label', time.title);
-        if (!time.parentNode) statusNode.append(time);
+        if (!time.parentNode) row.querySelector(':scope > .task-queue__text')?.after(time);
     }
     function stopTimer() {
         if (timer !== undefined) clearTimeout(timer);
@@ -291,8 +310,6 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
     }
     function resultControls(row, i, state, actions, names) {
         const summary = i.result ? i.result + (i.truncated ? '…' : '') : '';
-        const previewLine = label('task-queue__result',summary);
-        previewLine.title = summary;
         if (i.attachmentCount) row.append(label('task-queue__files',names[7].replace('{n}',i.attachmentCount)));
         if (i.canReadDetail) {
             const detail = document.createElement('div');
@@ -319,9 +336,9 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
                 if (event.key === 'Escape' && opened?.row === row) { event.preventDefault(); closeResult(true); }
             };
             view.setAttribute('aria-controls',detail.id);
+            if (summary) view.title = summary;
             function sync() {
                 detail.hidden = !row.detailOpen;
-                previewLine.hidden = !!row.detailOpen;
                 view.setAttribute('aria-expanded',String(!!row.detailOpen));
             }
             sync(); actions.append(view);
@@ -330,8 +347,11 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
                 copy.title = names[6]; copy.setAttribute('aria-label',names[6]); actions.append(copy);
             }
             row.append(actions,detail);
+        } else if (summary) {
+            const preview = label('task-queue__result',summary);
+            preview.title = summary;
+            row.append(preview);
         }
-        if (summary) row.append(previewLine);
     }
     /** Keep the list and each surviving row connected, including the IME composition target. */
     function render() {
@@ -370,7 +390,9 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
         toggle.className = 'task-queue__toggle';
         const chevron = label('task-queue__chevron', '›'); chevron.setAttribute('aria-hidden', 'true');
         const count = batch ? batch.completed+'/'+batch.total : waiting.length + ' ' + w[1];
-        toggle.append(chevron, label('task-queue__title', w[0]), label('task-queue__count', count));
+        const heading = label('task-queue__heading', '');
+        heading.append(label('task-queue__title', w[0]), '(', label('task-queue__count', count), ')');
+        toggle.append(chevron, heading);
         if (batch) {
             const failures = batch.rows.filter(r => r.state === 'failed').length;
             const phase = batch.phase === 'succeeded' ? names[1] : batch.phase === 'review' ? w[11] : batch.phase === 'ended'
@@ -398,6 +420,11 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
                 if (snap === s) post({type:'queue/read'});
             }, 'reconnect'));
         }
+        if (readOnly && restartLabel && s?.canRestartCli && s.paused && !running && !s.reconnect) {
+            actions.append(button(restartLabel(), () => {
+                if (snap === s) post({type:'cli/restart', queueId:s.queueId, generation:s.generation, version:s.version});
+            }, 'restart'));
+        }
         if (!readOnly && !s?.reviewOnly && s?.paused !== 'attachment' && (items.length || s?.paused)) {
             // CC resume prepares an owner-bound draft. A generic Resume must
             // never reset the step budget or accept a review implicitly.
@@ -415,8 +442,16 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
         const held = !running && items.find(i => i.state === (s?.unknownId ? 'unknown' : 'running'));
         if (held && (s.unknownId || s.idleId)) {
             const executionId = s.unknownId || s.idleId;
-            actions.append(button(reason.stop, () => post({type:s.unknownId?'queue/reviewStop':'queue/stopItem',
-                queueId:s.queueId,version:s.version,itemId:held.itemId,revision:held.revision,executionId}), 'hold'));
+            const force = s.unknownId && s.canForceContinue === true;
+            const [text, hint] = followUp[locale()] || followUp.en;
+            const action = button(force ? text : reason.stop, () => {
+                if (snap !== s || !action.isConnected) return;
+                post({type:force ? 'queue/continueItem' : s.unknownId ? 'queue/reviewStop' : 'queue/stopItem',
+                    queueId:s.queueId, version:s.version, itemId:held.itemId, revision:held.revision, executionId,
+                    ...(force ? {generation:s.generation} : {})});
+            }, 'hold');
+            if (force) action.title = hint;
+            actions.append(action);
         }
         const owner = items[0];
         const active = owner && (owner.state === 'running' || owner.state === 'dispatching') ? owner : null;
@@ -453,7 +488,8 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
         const auto = s?.paused === 'manual' && owner?.taskFlow && owner.failureReason === 'autoContinue';
         const interruption = {zh:'自动继续未启动，请检查后继续。',tw:'自動繼續未啟動，請檢查後繼續。',en:'Automatic continuation did not start. Check before resuming.',ja:'自動続行できませんでした。確認後に再開してください。',ko:'자동으로 이어지지 않았습니다. 확인 후 계속하세요.',fr:'La suite automatique n’a pas démarré. Vérifiez avant de reprendre.',de:'Die automatische Fortsetzung ist nicht gestartet. Vor dem Fortsetzen prüfen.'};
         const pauseText = auto ? interruption[locale()] || interruption.en : s?.paused === 'attachment' ? s.attachmentReason : Object.hasOwn(reason, s?.paused) && reason[s.paused];
-        if (s?.paused && !readOnly && pauseText) {
+        const reviewShown = s?.paused === 'unknown' && (batch?.phase === 'review' || (expanded && owner?.state === 'unknown'));
+        if (s?.paused && !readOnly && pauseText && !reviewShown) {
             const note = label('task-queue__reason', pauseText);
             note.setAttribute('role','status');
             if (auto) note.dataset.autoContinue = 'true';
@@ -491,7 +527,10 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
                 i.state === 'succeeded' ? names[0] : i.state === 'skipped' ? names[4] :
                 i.state === 'editing' ? w[15] : i.state === 'waiting' ? w[1] : i.state === 'unknown' ? w[11] : i.state === 'failed' ? w[13] : i.state === 'cancelled' ? w[14] : w[10];
             const status = document.createElement('span'); status.className = 'task-queue__status';
-            status.append(label('task-queue__sequence', '#' + i.sequence), label('task-queue__badge', state));
+            const dot = label('task-queue__dot', '');
+            dot.setAttribute('aria-hidden', 'true');
+            status.append(dot, label('task-queue__sequence', '#' + i.sequence), label('task-queue__badge', ''));
+            setStatus(status, row.dataset.state, state);
             if (active && i.itemId === active.itemId) statusNode = status;
             row.prepend(status);
             const action = (action, text, attachments) => post({type:'queue/edit',queueId:s.queueId,action,itemId:i.itemId,revision:i.revision,text,attachments});
@@ -586,6 +625,7 @@ window.createChatQueuePanel = function (root, post, language, stopLabel, copyTex
             running = active;
             render();
         },
+        get skippedLabel() { return (batchLabels[locale()] || batchLabels.en)[4]; },
         get state() { return snap; }
     };
 };

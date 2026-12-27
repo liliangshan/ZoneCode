@@ -2,6 +2,28 @@
 
 2026-12-16，macOS arm64，Rust 1.99.1、Node 25.8.1。对应[实施文档 Z03](../chat-execution-task-flow-implementation.md#z03)。验证在 ZoneCode 仓库内进行，使用临时项目、受控子进程、本机回环模型和浏览器 IPC 夹具。没有向在线模型发送请求，没有修改已安装扩展、真实会话或中控，未推送、发布。
 
+## 0.1.81 补验：强制继续跟随当前界面语言（2026-12-27）
+
+macOS arm64，Rust 1.99.1、Node 25.8.1，独立副本和临时会话。用户截图是问题现状：英文界面仍在用户气泡和队列显示「继续」。参照同页普通发送的气泡、运行项以及原简体中文「强制继续」按钮，不改变队列样式。
+
+- [桌面桥](../../src/bridge/execution.ts)在点击时取得界面语言，[原生队列](../../src-tauri/src/runtime/queue.rs)只接受七种语言标识，不接受自定义正文或附件。简中、繁中、英、日、韩、法、德分别发送 `继续`、`繼續`、`Continue`、`続けてください`、`계속해 주세요`、`Continuez`、`Bitte fortfahren`。不改已发送的历史。
+- `cargo test --offline --locked --lib -- --test-threads=1 force_continue_once_before_tail transport_lost_error_result_keeps_cli_idle_for_force_continue review_is_explicit restart_review_skips_only_original_head protocol::`：16/16。[七语用例](../../src-tauri/src/runtime/tests/fifo.rs)核对子进程实际输入和队列标题，拒绝未支持的语言及附带正文；并发点击只生成一条消息，仍排在已有待办前。
+- `cargo test --offline --locked --lib -- --ignored --test-threads=1 installed_cli_force_continue installed_cli_stop_advances_ordinary_queue`：2/2。[真实 CLI 2.1.352](../../src-tauri/src/runtime/tests/transcript.rs)连接本机回环模型，断线后强制继续的最后一条用户消息只含一次 `Continue`，不含「继续」。重开后英文消息仍在原会话；正常停止也能接续。
+- [浏览器验收](../../tests/browser/fifo.spec.ts)：在 Chromium、WebKit 逐一悬停核对七语按钮提示，从 1120 px 深色切至 320 px 浅色后按 Enter。新气泡和运行项文字相同，队列无横向溢出，草稿未清空。在待核对时从简中切到英文并选择大字号，原按钮变为 `Force continue`，点击后发送 `Continue`。关于页参照原说明段落，德语 320 px 文字正常换行。模拟 IPC 测试与原生 CLI 回环分开验证，未调用在线模型、打包或安装。
+
+- `playwright test tests/browser/{fifo.spec.ts,execution-process.spec.ts,execution-blocked.spec.ts,releases.spec.ts,queue-batch.spec.ts,runtime.spec.ts} --workers=3`：196/196。首轮 190/194，运行时夹具将当前项目根目录的 `list_files` 误报为意外调用，按相邻夹具补空目录响应后加入动态语言切换用例重跑。`cargo test --locked --offline --bin zonecode -- --test-threads=1` 17/17，`npm test` 55/55；`npm run typecheck`、`npm run typecheck:chat`、`npm run version:check` 和 `git diff --check` 通过。`rustfmt --check` 在 `tests/fifo.rs` 的既有重启用例仍报两处排版差异，比对改动前副本无新增，未改该用例。
+
+## 0.1.80 补验：主动停止普通任务（2026-12-27）
+
+macOS arm64，Rust 1.99.1、Node 25.8.1，独立工作副本、临时项目和本机回环模型。旧版复现：本地工具已完成，停止下一次模型请求时，CLI 先关闭本机连接，随后才确认停止。中转误记 `ZC_NETWORK`，导致队首变为 `unknown` 并暂停。现在只对原执行停止期间的本地断开或主动中止等待 CLI 终态；不清除已记录的真实故障，也不自动处理旧的待核对队首。
+
+- [真实 CLI](../../src-tauri/src/runtime/tests/transcript.rs)：2.1.352，分别在已有部分输出且后面排着一项、尚未收到响应且无后继时停止。两轮都记为 `cancelled`，队列未暂停；后继或新消息各执行一次并成功，PID 未变，无额外请求。`cargo test --offline --locked --lib -- --ignored --test-threads=1 installed_stream_and_interrupt installed_cli_stop_advances_ordinary_queue installed_cli_goes_on_after_failed_interrupted_and_lost_tasks installed_cli_force_continue installed_relay_failures`：5/5。忽略项清单与编译后用例一致，新场景只登记一次。
+- [中转写入](../../src-tauri/src/runtime/tests/streaming/compaction/delivery.rs)与[取消保护](../../src-tauri/src/runtime/tests/toolbar/cc_flow/guards/settlement/cancellation.rs)：`cargo test --offline --locked --lib -- --test-threads=1 local_disconnect_during_stop stop_during_relay z11_normal_cancel z11_cancel_after_loss z11_close_first_lost z54_ detach_and_late_stop streaming::compaction streaming::request_trace streaming::relay_write::ownership events_and_original_controls terminal_evidence_and_no_resend z65_only_actual_writes withdrawal_and_stop interrupted_consent`：64/64。读到 EOF 或写入失败都不能单独证明已停止；缺少确认、独立发生的断线和手动暂停仍受原规则保护。
+- [队列交接与恢复](../../src-tauri/src/runtime/tests/fifo.rs)：`cargo test --offline --locked --lib -- --test-threads=1 fifo::failure_pause_cancel_and_remove fifo::restart_review_skips_only_original_head fifo::close_prompt_defers_successor fifo::force_continue_once_before_tail fifo::review_is_explicit fifo::transport_lost_error_result_keeps_cli_idle_for_force_continue fifo::restart_replaces_idle_cli_and_rejects_running stop_and_resume_one_step z29_stop_only_the_original_turn z69_close_again_after_acknowledged_stop_and_drain`：10/10。
+- [聊天](../../tests/browser/execution-process.spec.ts)与[队列](../../tests/browser/fifo.spec.ts)：参照同页「已完成」过程按钮。1120 px 深色，点击停止后到回执前保持展开，确认后自动收起为「已停止，用时 2 秒」，没有断线提示或伪造的最终答复。悬停后切到 320 px 浅色，Enter 展开长文件名，换行无横向溢出；发新消息仍保留手动展开的选择。排队用例重复投递旧终态，只订阅一次后继，未发送的草稿不变。设置 → 关于参照原说明段落，德语大字号 320 px 键盘展开后文字正常换行。
+- `node tests/chat-probe/build.mjs` 后运行 `playwright test tests/browser/{execution-process.spec.ts,execution.spec.ts,execution-blocked.spec.ts,fifo.spec.ts,queue-batch.spec.ts,chat-probe.spec.mjs,releases.spec.ts} --workers=3`：Chromium + WebKit 264/264。初测误要求空输入时发送按钮可用，已改为输入后验证可发送且收到新订阅；共享探针初测缺少本地构建产物，构建后重跑通过。浏览器使用模拟 IPC，不能替代上述真实 CLI 测试。
+- `npm test` 55/55，`npm run typecheck`、`npm run typecheck:chat`、`npm run version:check`、本批 7 个 Rust 文件的 `rustfmt --check` 和 `git diff --check` 通过。初次全量类型检查用的旧副本报 `task-history.spec.ts` 三处 TS2345，同步工作树已有的元组类型修正后通过。未测试在线模型、其他操作系统或安装包。
+
 ## 展示依据
 
 - [队列认领和结算](../../src-tauri/src/runtime/queue.rs)为同一任务保留首次结构化执行的展示锚点。`cli-user-<anchor>` 只记原始用户输入一次；物理记录仍是 `cli-reply-<executionId>`。执行 ID 决定停止和交互权限，展示别名没有操作权限。

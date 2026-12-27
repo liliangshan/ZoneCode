@@ -34,7 +34,7 @@ pub(super) fn bind(
         ..Default::default()
     };
     stream.observe_request(stream.owner, request, None, false, RequestSignal::Sending);
-    stream.bind_calls(request, &answer.calls, store, enabled);
+    stream.bind_calls(request, &answer.calls, store, enabled, None);
     stream.observe_request(
         stream.owner,
         request,

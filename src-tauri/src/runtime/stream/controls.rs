@@ -4,7 +4,21 @@ use super::{
     Execution, Failure, HashMap, HashSet, Instance, Output, Runtimes, Status, Stream, Value, id,
     json, locked,
 };
-use crate::runtime::shared::Lease;
+use crate::browser_tool::{
+    UPLOAD_NAME,
+    upload::{self, Consent},
+};
+use crate::runtime::shared::{
+    Access, Lease, Until,
+    approvals::{Approval, Permit},
+    steady,
+};
+
+enum Authority<'a> {
+    Local,
+    RemoteQuestion(&'a Access),
+    RemoteApproval(&'a Access, Permit),
+}
 use crate::storage::{Error, digest};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -60,6 +74,8 @@ pub(super) struct Pending {
     tool_id: Option<String>,
     input: Value,
     flight: Option<Flight>,
+    // The original prompt starts this clock, not a reconnect or heartbeat.
+    approval_window: Option<(u64, Until)>,
 }
 
 /// Remote answers still belong to their original viewer until the pipe writer admits them.
@@ -70,6 +86,7 @@ struct AnswerGrant {
     queue: uuid::Uuid,
     item: uuid::Uuid,
     revision: u64,
+    permit: Option<Permit>,
 }
 impl AnswerGrant {
     fn permits(&self, area: &Instance, owner: Execution) -> bool {
@@ -87,8 +104,40 @@ impl AnswerGrant {
             && q.items
                 .first()
                 .is_some_and(|head| head["revision"] == self.revision)
+            && self.permit.as_ref().is_none_or(|permit| {
+                let p = &permit.approval;
+                let hash = digest(p.key.as_bytes());
+                permit.life.strong_count() > 0
+                    && area.early_result.is_none()
+                    && p.owner == owner
+                    && area
+                        .stream
+                        .as_ref()
+                        .and_then(|stream| stream.approval(store, &p.key, true))
+                        .as_ref()
+                        == Some(p)
+                    && q.submissions
+                        .iter()
+                        .filter(|s| {
+                            s["itemId"] == self.item.to_string() && s["execution"] == json!(owner)
+                        })
+                        .filter_map(|s| s["controls"].as_array())
+                        .flatten()
+                        .filter(|r| {
+                            r["requestHash"] == hash
+                                && r["state"] == "pending"
+                                && r["kind"] == "permission"
+                        })
+                        .count()
+                        == 1
+                    && permit.life.strong_count() > 0
+                    && std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .is_ok_and(|t| t.as_millis() < u128::from(permit.deadline_ms))
+                    && !p.until.past()
+            })
             && self.lease.confirms_run(area, &q, owner)
-            && std::time::Instant::now() < self.deadline
+            && steady() < self.deadline
     }
 }
 enum Flight {
@@ -234,11 +283,81 @@ impl Pending {
 }
 
 impl Stream {
+    // Do not approximate a shell command, an arbitrary path, or a tool offered
+    // by a plug-in with a generic "allow" button. A single, named top-level
+    // project document is the entire scope the remote UI can describe.
+    fn approval(
+        &self,
+        store: &crate::storage::Store,
+        key: &str,
+        reserved: bool,
+    ) -> Option<Approval> {
+        let pending = self.controls.get(key)?;
+        if self.full_access
+            || self.fill.is_some()
+            || self.controls.len() != 1
+            || pending.flight.is_some() != reserved
+        {
+            return None;
+        }
+        let call = pending.tool_id.as_deref()?;
+        let (model, original) = self.remote_calls.get(call)?;
+        if !self.current_call(call, *model) {
+            return None;
+        }
+        let input = &pending.input;
+        let (tool, bytes) = match pending.name.as_str() {
+            "Read" if input.as_object()?.len() == 1 => ("Read", 0),
+            "Write" if input.as_object()?.len() == 2 => ("Write", input["content"].as_str()?.len()),
+            _ => return None,
+        };
+        if bytes > 65536 {
+            return None;
+        }
+        let document = match std::path::Path::new(input["file_path"].as_str()?)
+            .file_name()?
+            .to_str()?
+        {
+            "README.md" => "README.md",
+            "CHANGELOG.md" => "CHANGELOG.md",
+            "NOTES.md" => "NOTES.md",
+            _ => return None,
+        };
+        let fingerprint = crate::runtime::shared::approvals::fingerprint(tool, input);
+        if *original != fingerprint {
+            return None;
+        }
+        let (expires, until) = pending.approval_window?;
+        let p = Approval {
+            owner: self.owner,
+            key: key.to_owned(),
+            call: call.to_owned(),
+            model: *model,
+            fingerprint,
+            tool,
+            document,
+            bytes,
+            expires,
+            until,
+        };
+        p.eligible(store, input).then_some(p)
+    }
+
     /// Only an outstanding, unanswered prompt can request cancellation of its enclosing turn.
     pub(super) fn can_stop_from(&self, key: &str) -> bool {
         self.controls
             .get(key)
             .is_some_and(|pending| pending.flight.is_none())
+    }
+
+    /// The user has allowed this upload. The CLI can react to the answer before it is recorded as written.
+    pub(in crate::runtime) fn approved_upload(&mut self, call: &str) -> bool {
+        self.http.approved(call)
+            || self.controls.values().any(|pending| {
+                pending.name == UPLOAD_NAME
+                    && pending.tool_id.as_deref() == Some(call)
+                    && matches!(pending.flight, Some(Flight::User(Resolution::Allowed, ..)))
+            })
     }
 
     /// Block an early terminal until every reserved reply has passed the pipe's flush barrier.
@@ -338,15 +457,23 @@ impl Instance {
         // A cancellation names only the pending request. Check its routing
         // before it can revoke a permission or reserve another control's ID.
         let external = request["tool_name"].as_str().is_some_and(crate::mcp::owns);
-        if (paid || external || event["type"] == "control_cancel_request")
+        let credential = request["tool_name"].as_str().is_some_and(|name| {
+            crate::http_tool::protected(name, &request["input"])
+                || (name.starts_with(crate::http_tool::PREFIX) && name != crate::http_tool::NAME)
+        });
+        if (paid || external || credential || event["type"] == "control_cancel_request")
             && !self.owns_callback(event)
         {
             return Ok(());
+        }
+        if event["type"] == "control_cancel_request" {
+            self.withdraw_fill(&event["request_id"], false);
         }
         let stream = self.stream.as_mut().ok_or(Failure::Protocol)?;
         if event["type"] == "control_cancel_request" {
             stream.seen.insert(request_id.clone());
             stream.withdraw_external(|call| call.request == request_id);
+            stream.http.withdraw(&event["request_id"], None);
             if !stream.controls.contains_key(&request_id) {
                 return Ok(());
             }
@@ -367,19 +494,29 @@ impl Instance {
         // A CLI can still request a decision for an SDK tool in bypass mode.
         // Do not synthesize a user answer or grant unrelated MCP tools.
         let tool_id = request["tool_use_id"].as_str();
-        let unbound =
-            paid && !tool_id.is_some_and(|call| stream.matches_image_call(call, &name, &input));
-        if unbound || (paid && self.flow_closing) {
+        let refusal = if credential {
+            tool_id
+                .filter(|_| crate::http_tool::protected(&name, &input))
+                .ok_or(crate::runtime::credentials::DENIED)
+                .and_then(|id| self.prompt_credentials(&request_id, id, &name, &input))
+                .err()
+        } else {
+            (paid && !tool_id.is_some_and(|call| stream.matches_image_call(call, &name, &input)))
+                .then_some("IMAGE_NOT_AUTHORIZED")
+        };
+        let stream = self.stream.as_mut().ok_or(Failure::Protocol)?;
+        if refusal.is_some() || (paid && self.flow_closing) {
             if paid
-                && !unbound
+                && refusal.is_none()
                 && let Some(call) = tool_id
             {
                 stream.image_grants.remove(call);
             }
             // A stale or inconsistent permission prompt is not a user decision.
             // Fail closed rather than leaving the SDK waiting on an invisible prompt.
+            let reason = refusal.unwrap_or("IMAGE_NOT_AUTHORIZED");
             let frame = json!({"type":"control_response","response":{"request_id":request_id,
-                "subtype":"success","response":{"behavior":"deny","message":"IMAGE_NOT_AUTHORIZED"}}});
+                "subtype":"success","response":{"behavior":"deny","message":reason}}});
             self.process
                 .as_ref()
                 .ok_or(Failure::Exited)?
@@ -387,6 +524,7 @@ impl Instance {
             stream.controls.insert(
                 request_id,
                 Pending {
+                    approval_window: None,
                     name,
                     tool_id: None,
                     input: Value::Null,
@@ -421,6 +559,7 @@ impl Instance {
             stream.controls.insert(
                 request_id,
                 Pending {
+                    approval_window: None,
                     name,
                     tool_id: Some(call.to_owned()),
                     input,
@@ -454,6 +593,7 @@ impl Instance {
             stream.controls.insert(
                 request_id,
                 Pending {
+                    approval_window: None,
                     name,
                     tool_id,
                     input,
@@ -462,11 +602,57 @@ impl Instance {
             );
             return Ok(());
         }
+        // Some checks of the CLI, such as the one for `rm`, ask even with full access. The user has
+        // already answered that by choosing it. Questions still wait, and paid calls keep their own rule.
+        // An upload asks in both access modes, and the settings say when the user is needed.
+        let consent = (name == UPLOAD_NAME).then(|| match &self.driver {
+            Some(store) => upload::consent(store, stream.owner.project_id, &input),
+            None => Consent::User,
+        });
+        let automatic = match consent {
+            None | Some(Consent::Access) => stream.full_access,
+            Some(consent) => consent == Consent::Given,
+        };
+        if automatic
+            && !question
+            && !paid
+            && !self.flow_closing
+            && self.state.status == Status::Running
+        {
+            let frame = json!({"type":"control_response","response":{"request_id":request_id,
+                "subtype":"success","response":{"behavior":"allow","updatedInput":input}}});
+            self.process
+                .as_ref()
+                .ok_or(Failure::Exited)?
+                .respond(stream.owner, frame)?;
+            stream.controls.insert(
+                request_id,
+                Pending {
+                    approval_window: None,
+                    name,
+                    tool_id: tool_id.map(str::to_owned),
+                    input,
+                    flight: Some(Flight::Automatic(Resolution::Allowed)),
+                },
+            );
+            return Ok(());
+        }
         self.checkpoint_control(&request_id, None, question)?;
+        let approval_window = (matches!(name.as_str(), "Read" | "Write")
+            && self.owns_callback(event)
+            && request["subtype"] == "can_use_tool")
+            .then(|| {
+                let lifetime = std::time::Duration::from_secs(60);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                ((now + lifetime).as_millis() as u64, Until::after(lifetime))
+            });
         let stream = self.stream.as_mut().ok_or(Failure::Protocol)?;
         stream.controls.insert(
             request_id.clone(),
             Pending {
+                approval_window,
                 name: name.clone(),
                 tool_id: event["request"]["tool_use_id"].as_str().map(str::to_owned),
                 input: input.clone(),
@@ -481,7 +667,21 @@ impl Instance {
         } else {
             Output::Permission {
                 request_id,
-                input: if name == "TodoWrite" {
+                input: if credential
+                    && matches!(
+                        name.as_str(),
+                        crate::http_tool::NAME | crate::http_tool::UPDATE_NAME
+                    ) {
+                    stream
+                        .http
+                        .credential(tool_id.ok_or(Failure::Protocol)?)
+                        .and_then(|p| p.display(&input))
+                        .ok_or(Failure::Protocol)?
+                } else if name == crate::http_tool::CREATE_NAME && input.get("reference").is_some()
+                {
+                    crate::runtime::credentials::reference::display(&input)
+                        .ok_or(Failure::Protocol)?
+                } else if matches!(name.as_str(), "TodoWrite" | crate::http_tool::CREATE_NAME) {
                     Value::Null
                 } else {
                     input
@@ -491,6 +691,18 @@ impl Instance {
         });
         self.wait = stream.wait_kind();
         Ok(())
+    }
+
+    pub(in crate::runtime) fn pending_approval(
+        &self,
+        store: &crate::storage::Store,
+        owner: Execution,
+    ) -> Option<Approval> {
+        let stream = self.stream.as_ref()?;
+        if !self.matches(owner) || stream.owner != owner || self.state.status != Status::Running {
+            return None;
+        }
+        stream.approval(store, stream.controls.keys().next()?, false)
     }
 
     /// Never forward an approval queued before the close gate won the slot.
@@ -506,12 +718,89 @@ impl Instance {
         if !self.may_write_control(owner, frame) {
             return false;
         }
-        if frame["response"]["response"]["behavior"] != "allow" {
-            return true;
-        }
         let Some(key) = frame["response"]["request_id"].as_str() else {
             return false;
         };
+        // A denial is a decision too. Check both dispositions before the local
+        // fast path, and reconstruct the expected bytes from the frozen request.
+        if let Some(pending) = self.stream.as_ref().and_then(|s| s.controls.get(key))
+            && let Some(Flight::User(_, _, Some(grant))) = &pending.flight
+            && let Some(permit) = &grant.permit
+        {
+            #[cfg(test)]
+            if let Some(gate) = self.write_gate.take() {
+                let _ = gate.recv_timeout(std::time::Duration::from_secs(5));
+            }
+            let decision = if permit.allow {
+                ControlDecision::Allow
+            } else {
+                ControlDecision::Deny
+            };
+            if permit.approval.key == key
+                && frame["response"]["subtype"] == "success"
+                && pending
+                    .response(decision)
+                    .is_some_and(|(_, expected)| frame["response"]["response"] == expected)
+                && grant.permits(self, owner)
+            {
+                return true;
+            }
+            if let Some(stream) = self.stream.as_mut() {
+                if let Some(p) = stream.controls.get_mut(key) {
+                    p.flight = None;
+                }
+                if !stream.has_reply_in_flight()
+                    && self.writing.is_none()
+                    && let Some(result) = self.early_result.take()
+                {
+                    self.receive(self.state.generation, Ok(result));
+                }
+            }
+            return false;
+        }
+        if frame["response"]["response"]["behavior"] != "allow" {
+            return true;
+        }
+        let credential = self
+            .stream
+            .as_ref()
+            .and_then(|s| s.controls.get(key))
+            .filter(|p| crate::http_tool::protected(&p.name, &p.input))
+            .map(|p| {
+                let local = matches!(p.flight, Some(Flight::User(Resolution::Allowed, _, None)))
+                    || (self.stream.as_ref().is_some_and(|s| s.full_access)
+                        && matches!(p.flight, Some(Flight::Automatic(Resolution::Allowed))));
+                (
+                    p.tool_id.clone(),
+                    local && p.input == frame["response"]["response"]["updatedInput"],
+                )
+            });
+        if let Some((id, exact)) = credential {
+            if exact
+                && id.is_some_and(|id| {
+                    self.writing_credentials(
+                        key,
+                        &id,
+                        &frame["response"]["response"]["updatedInput"],
+                    )
+                })
+            {
+                return true;
+            }
+            if let Some(flight) = self
+                .stream
+                .as_mut()
+                .and_then(|s| s.controls.get_mut(key))
+                .and_then(|p| p.flight.as_mut())
+            {
+                match flight {
+                    Flight::User(kind, ..) | Flight::Automatic(kind) => *kind = Resolution::Denied,
+                }
+            }
+            frame["response"]["response"] =
+                json!({"behavior":"deny","message":crate::runtime::credentials::DENIED});
+            return true;
+        }
         let grant = self
             .stream
             .as_ref()
@@ -598,6 +887,11 @@ impl Instance {
                 .interrupt
                 .is_some_and(|(id, _)| frame["request_id"] == id.to_string());
         }
+        // A deferred SDK response is not an approval. It can only go back to the live
+        // turn that owned the form, even when a later turn uses the same CLI process.
+        if frame["response"]["response"]["mcp_response"].is_object() {
+            return self.interrupt.is_none() && self.state.execution == Some(owner);
+        }
         self.interrupt.is_none()
             && frame["response"]["request_id"]
                 .as_str()
@@ -611,7 +905,7 @@ impl Instance {
         owner: Execution,
         frame: &Value,
     ) -> Result<(), Failure> {
-        if !self.owns_turn(owner) {
+        if !self.owns_turn(owner) || frame["response"]["response"]["mcp_response"].is_object() {
             return Ok(());
         }
         let key = id(&frame["response"]["request_id"])?;
@@ -626,6 +920,15 @@ impl Instance {
         let resolution = match flight {
             Flight::User(kind, ..) | Flight::Automatic(kind) => *kind,
         };
+        if resolution == Resolution::Allowed
+            && let Some(pending) = self.stream.as_ref().and_then(|s| s.controls.get(key))
+            && crate::http_tool::protected(&pending.name, &pending.input)
+            && (frame["response"]["subtype"] != "success"
+                || frame["response"]["response"]["behavior"] != "allow"
+                || frame["response"]["response"]["updatedInput"] != pending.input)
+        {
+            return Err(Failure::Protocol);
+        }
         self.close_control(key.to_owned(), resolution)
     }
 
@@ -644,6 +947,24 @@ impl Instance {
             .controls
             .remove(&request_id)
             .ok_or(Failure::Protocol)?;
+        // One verified call can back at most one remote control, including
+        // cancellation and a subsequent CLI prompt with a different request ID.
+        if pending.approval_window.is_some()
+            && let Some(call) = &pending.tool_id
+        {
+            stream.remote_calls.remove(call);
+        }
+        if crate::http_tool::protected(&pending.name, &pending.input)
+            && let Some(call) = &pending.tool_id
+        {
+            self.settle_credentials(
+                &request_id,
+                call,
+                &pending.input,
+                resolution == Resolution::Allowed,
+            )?;
+        }
+        let stream = self.stream.as_mut().ok_or(Failure::Protocol)?;
         // A flushed user decision can only approve the provider's existing
         // candidate. Never construct a fresh grant from CLI-controlled input.
         if !automatic
@@ -663,6 +984,13 @@ impl Instance {
             && let Some(grant) = stream.image_grants.get_mut(call)
         {
             grant.approved = true;
+        }
+        if !automatic
+            && resolution == Resolution::Allowed
+            && pending.name == UPLOAD_NAME
+            && let Some(call) = &pending.tool_id
+        {
+            stream.http.approve(call);
         }
         if resolution != Resolution::Allowed
             && let Some(call) = &pending.tool_id
@@ -722,6 +1050,49 @@ impl Runtimes {
         decision: ControlDecision,
         shared: Option<&crate::runtime::shared::Access>,
     ) -> Option<oneshot::Receiver<ControlReceipt>> {
+        if shared.is_some() && !matches!(decision, ControlDecision::Respond { .. }) {
+            return None;
+        }
+        self.reserve_control(
+            owner,
+            key,
+            decision,
+            shared.map_or(Authority::Local, Authority::RemoteQuestion),
+        )
+    }
+
+    pub(in crate::runtime) fn reserve_remote_decision(
+        &self,
+        owner: Execution,
+        key: &str,
+        access: &Access,
+        permit: Permit,
+    ) -> Option<oneshot::Receiver<ControlReceipt>> {
+        let decision = if permit.allow {
+            ControlDecision::Allow
+        } else {
+            ControlDecision::Deny
+        };
+        self.reserve_control(
+            owner,
+            key,
+            decision,
+            Authority::RemoteApproval(access, permit),
+        )
+    }
+
+    fn reserve_control(
+        &self,
+        owner: Execution,
+        key: &str,
+        decision: ControlDecision,
+        authority: Authority<'_>,
+    ) -> Option<oneshot::Receiver<ControlReceipt>> {
+        let (shared, permit) = match authority {
+            Authority::Local => (None, None),
+            Authority::RemoteQuestion(access) => (Some(access), None),
+            Authority::RemoteApproval(access, permit) => (Some(access), Some(permit)),
+        };
         let registry = locked(&self.registry);
         if registry.closed || registry.exiting || registry.closing.contains_key(&owner.project_id) {
             return None;
@@ -737,6 +1108,13 @@ impl Runtimes {
         let stream = area.stream.as_ref()?;
         let pending = stream.controls.get(key)?;
         if pending.flight.is_some() {
+            return None;
+        }
+        if crate::http_tool::protected(&pending.name, &pending.input)
+            && (shared.is_some()
+                || (matches!(decision, ControlDecision::Allow)
+                    && !area.credential_pending(key, pending.tool_id.as_deref()?, &pending.input)))
+        {
             return None;
         }
         // Consent for an earlier prompt must not outlive the main model call.
@@ -774,14 +1152,24 @@ impl Runtimes {
                 return None;
             }
             if let Some(access) = shared {
-                if !matches!(decision, ControlDecision::Respond { .. })
+                if let Some(p) = &permit
+                    && (p.life.strong_count() == 0
+                        || p.approval.owner != owner
+                        || p.approval.key != key
+                        || stream.approval(store, key, false).as_ref() != Some(&p.approval)
+                        || !access.lease.confirms_run(&area, &queue, owner))
+                {
+                    return None;
+                }
+                if permit.is_none() && !matches!(decision, ControlDecision::Respond { .. })
                     || queue.queue_id != access.target.queue_id
                     || !access.lease.permits(&head["sharedScope"])
-                    || std::time::Instant::now() >= access.deadline
+                    || steady() >= access.deadline
                 {
                     return None;
                 }
                 grant = Some(AnswerGrant {
+                    permit,
                     lease: access.lease.clone(),
                     deadline: access.deadline,
                     queue: queue.queue_id,

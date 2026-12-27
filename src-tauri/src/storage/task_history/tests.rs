@@ -89,6 +89,59 @@ fn entry(store: &Store, project: Uuid) -> Target {
     }
 }
 #[test]
+fn ended_delivery_is_local_history_not_an_ack_or_a_new_task() {
+    let (_tmp, store, [project, _]) = fixture();
+    let project = project.project_id;
+    seed(&store, project, Area::Main, 0..2);
+    let session = store.session(project, Area::Main).unwrap();
+    let mut q = session.queue().unwrap();
+    let scope = "a".repeat(64);
+    q.submissions[0]["displaySource"] = json!("shared");
+    q.submissions[0]["sharedScope"] = json!(scope);
+    q.results[0]["sharedScope"] = json!(scope);
+    q.results[0]["createdAt"] = json!(1000);
+    let run = &q.results[0]["executionId"];
+    let report = json!({"projectId": project, "chatArea":"main", "queueId":q.queue_id, "itemId":q.results[0]["itemId"],
+        "executionId":run, "runId":run, "status":"succeeded", "occurredAt":1000, "sharedScope":scope});
+    q.pending_reports.push(report.clone());
+    let file = store
+        .conversation_dir(project, Location::Original(Area::Main))
+        .unwrap()
+        .join("queue.json");
+    write(&file, &q).unwrap();
+    let history = || {
+        store
+            .list_task_history(project, Uuid::new_v4(), None)
+            .unwrap()
+    };
+    assert!(history().rows.iter().all(|r| r.ended_reason.is_none()));
+    session.retire_report(&report, "moved", None).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    let page = history();
+    let row = page.rows.iter().find(|r| r.ended_reason.is_some()).unwrap();
+    assert_eq!(row.ended_reason, Some("moved"));
+    assert_eq!(row.outcome, "succeeded");
+    assert_eq!(
+        page.rows
+            .iter()
+            .filter(|r| r.ended_reason.is_some())
+            .count(),
+        1
+    );
+    let serialized = json!(page).to_string();
+    assert!(!serialized.contains(&scope) && !serialized.contains("sharedProvenance"));
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    let after = session.queue().unwrap();
+    assert!(after.pending_reports.is_empty() && after.items.is_empty());
+    assert_eq!(after.version, q.version);
+    assert_eq!(after.results.len(), 2);
+    assert_eq!(
+        ended_reason(&json!({"undelivered":{"reason":"untrusted"}})),
+        Some("unknown")
+    );
+}
+
+#[test]
 fn same_name_two_chats_snapshot_pagination_and_expiry() {
     let (_tmp, store, [a, b]) = fixture();
     let project = a.project_id;

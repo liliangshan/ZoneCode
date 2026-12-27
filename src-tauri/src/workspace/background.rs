@@ -197,6 +197,12 @@ pub(super) fn set_language(app: &AppHandle, language: &str) -> tauri::Result<()>
     Ok(())
 }
 
+/// Position in the list above. English until the page has told its language.
+pub(super) fn language(app: &AppHandle) -> usize {
+    let tray = app.state::<Background>();
+    *tray.language.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Bring the very same webview back, including its draft, selection, subscriptions and scroll position.
 pub(super) fn show(app: &AppHandle) {
     if let Some(window) = app.get_window("main") {
@@ -262,6 +268,8 @@ fn settle(app: &AppHandle, index: usize) -> Result<bool> {
     let runtimes = app.state::<Runtimes>();
     let recovery = app.state::<Recovery>();
     runtimes.settle_exit(owner.inner(), recovery.inner(), |prompt| {
+        // No directory takes anything new while the user decides, and the phone hears that at once.
+        app.state::<zonecode::remote::Office>().recheck();
         let (action, description) = prompt_text(index, prompt);
         #[cfg(any(target_os = "macos", windows))]
         {
@@ -299,12 +307,17 @@ fn request_quit(app: &AppHandle) {
         if bg.exit.finish(
             settle(&app, index),
             || {
+                // Only a confirmed exit ends the remote connection. A hidden window or a cancelled exit keeps it.
+                let office = app.state::<zonecode::remote::Office>();
+                tauri::async_runtime::block_on(office.close_hub());
                 if let Ok(store) = app.state::<Owner>().inner() {
                     zonecode::providers::images::shutdown(store);
                 }
                 app.state::<zonecode::mcp::manage::Services>().shutdown();
             },
             |failed| {
+                // The exit was called off, so what is open is offered again.
+                app.state::<zonecode::remote::Office>().recheck();
                 show(&app);
                 if failed {
                     #[cfg(any(target_os = "macos", windows))]
@@ -432,6 +445,17 @@ mod tests {
         }
         assert_eq!(errors, 3);
         assert!(!gate.prevent_exit() && !gate.begin());
+    }
+
+    /// The exit is settled on a blocking thread of the runtime that also drives the connection. Waiting for the goodbye there
+    /// must not count as starting a runtime within a runtime.
+    #[test]
+    fn the_exit_may_wait_for_the_goodbye_of_the_connection() {
+        let exit = tauri::async_runtime::spawn_blocking(|| {
+            let office = zonecode::remote::Office::new(true);
+            tauri::async_runtime::block_on(office.close_hub());
+        });
+        tauri::async_runtime::block_on(exit).unwrap();
     }
 
     #[test]

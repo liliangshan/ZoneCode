@@ -311,9 +311,72 @@ for (const fast of ['saved','missing']) test(`task process: watch missed, ${fast
   expect(errors).toEqual([]);
 });
 
+test('process timestamps: each request keeps its own time through usage revisions and history', async ({page},info)=>{
+  const {chat,submit,push,errors}=await desktop(page);
+  const start=await page.evaluate(()=>{
+    const submittedAtMs=new Date(2026,11,28,9,7,0).getTime();
+    Object.assign(Reflect.get(window,'probe'),{structured:true,submittedAtMs});
+    return submittedAtMs;
+  });
+  await submit();
+  const executionId=await page.evaluate(()=>Reflect.get(window,'probe').owner.executionId);
+  const elapsed=[2000,5000,72000];
+  const receipt=(n:number,rev=1)=>push({type:'request',modelRequestId:`m${n}`,request:{
+    executionId,modelRequestId:`m${n}`,ordinal:n,origin:'main',state:'completed',usageRevision:rev,
+    completedAtMs:start+elapsed[n]!,elapsedMs:elapsed[n],usage:{input:1557,output:rev,cached:8443,cacheWrite:0},
+  }});
+  const reply=chat.locator('[data-role=assistant]'), process=reply.locator('.task-process__body');
+  const rows=process.locator('.assistantUsageFooter_07S1Yg');
+  for(const n of [0,1,2]){
+    await receipt(n);
+    await push({type:'text',segment:n,modelRequestId:`m${n}`,delta:n===2?'完成':'检查文件'});
+  }
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last().locator('time')).toHaveAttribute('data-local','2026-12-28 09:08:12');
+  await expect(rows.last().locator('time')).toHaveAttribute('data-elapsed','1 分 12 秒');
+  await expect(rows.first().locator('time')).toHaveAttribute('data-elapsed','2 秒');
+  await receipt(0,2);
+  await expect(rows.first()).toContainText(/输出\s*2\s*·/);
+  await push({type:'finalParts',segments:[2]});
+  await push({type:'taskState',phase:'succeeded',completedAtMs:start+73000,elapsedMs:73000});
+  await push({type:'terminal',outcome:'succeeded'});
+  const toggle=reply.locator('.task-process__toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded','false');await toggle.click();
+  for(const restored of [false,true]){
+    if(restored){
+      await page.locator('[data-area=parallel]').click();await expect(reply).toHaveCount(0);
+      await page.locator('[data-area=main]').click();
+    }
+    await expect(rows).toHaveCount(2);
+    for(const n of [0,1]){
+      const row=rows.nth(n), time=row.locator(':scope > time.message-time');
+      await expect(row).toContainText('84.43%');
+      await expect(time).toBeVisible();
+      await expect(time).toHaveAttribute('data-local',`2026-12-28 09:07:0${n===0?2:5}`);
+      await expect(time).toHaveAttribute('data-elapsed',n===0?'2 秒':'5 秒');
+      expect(await time.evaluate(t=>getComputedStyle(t,'::after').content)).toContain(' · ');
+      expect(await time.evaluate(t=>t.previousSibling?.textContent?.endsWith('84.43%'))).toBe(true);
+    }
+    await expect(reply.locator('.task-answer time')).toHaveAttribute('data-local','2026-12-28 09:08:13');
+    await expect(reply.locator('.task-answer time')).toHaveAttribute('data-elapsed','1 分 13 秒');
+    await expect(chat.locator('[data-role=user] time[data-elapsed]')).toHaveCount(0);
+  }
+  await chat.locator('[data-role=messages]').screenshot({path:info.outputPath('process-times.png')});
+  await page.setViewportSize({width:320,height:740});
+  await expect.poll(()=>chat.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(320);
+  for(const row of [rows.first(),rows.last(),reply.locator('.task-answer .assistantUsageFooter_07S1Yg')]){
+    expect(await row.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await chat.locator('[data-role=messages]').screenshot({path:info.outputPath('process-times-narrow.png')});
+  expect(errors).toEqual([]);
+});
+
 for (const hit of [false,true]) test(`message copy: ${hit?'high':'low'} hit rate, user bubble and restored answer`,async({page},info)=>{
   const {chat,submit,push,calls,errors,input}=await desktop(page);
-  await page.evaluate(()=>Reflect.get(window,'probe').structured=true);
+  const completedAtMs=await page.evaluate(()=>{
+    Object.assign(Reflect.get(window,'probe'),{structured:true,submittedAtMs:new Date(2026,11,31,23,59,58).getTime()});
+    return new Date(2027,0,1,0,0,3).getTime();
+  });
   await submit();
   const executionId=await page.evaluate(()=>Reflect.get(window,'probe').owner.executionId);
   const usage={input:hit?1:36927,output:36,cached:hit?99:0,cacheWrite:0};
@@ -322,7 +385,8 @@ for (const hit of [false,true]) test(`message copy: ${hit?'high':'low'} hit rate
   await push({type:'request',modelRequestId:'only',request});
   await push({type:'text',segment:0,modelRequestId:'only',delta:answer});
   await push({type:'finalParts',segments:[0]});
-  await push({type:'taskState',phase:'succeeded'});await push({type:'terminal',outcome:'succeeded'});
+  await expect(chat.locator('[data-role=assistant] .message-time')).toHaveCount(0);
+  await push({type:'taskState',phase:'succeeded',completedAtMs});await push({type:'terminal',outcome:'succeeded'});
   const user=chat.locator('[data-role=user]'), reply=chat.locator('.task-answer');
   const foot=reply.locator('.assistantUsageFooter_07S1Yg'),copy=reply.locator('.task-final-copy');
   const userCopy=user.getByRole('button',{name:'复制',exact:true});
@@ -330,13 +394,19 @@ for (const hit of [false,true]) test(`message copy: ${hit?'high':'low'} hit rate
   await expect(copy).toBeVisible();await user.hover();
   await chat.locator('[data-role=messages]').screenshot({path:info.outputPath('messages.png')});
   await expect.soft(userCopy).toHaveCount(1);
-  await expect(foot.locator(':scope > .task-final-copy')).toHaveCount(1);
+  await expect(foot.locator(':scope > .task-reply-meta > .task-final-copy')).toHaveCount(1);
   for(const restored of [false,true]) {
     if(restored){
       await page.locator('[data-area=parallel]').click();await expect(reply).toHaveCount(0);
       await page.locator('[data-area=main]').click();
     }
     await expect(copy).toHaveCount(1);await expect(foot.locator('.task-final-copy')).toHaveCount(1);
+    const sent=user.locator('time.message-time'), done=foot.locator('.task-final-copy + time.message-time');
+    await expect(user.locator('time.message-time + .user-message-copy')).toBeVisible();
+    await expect(sent).toHaveAttribute('data-local','2026-12-31 23:59:58');
+    await expect(done).toHaveAttribute('data-local','2027-01-01 00:00:03');
+    await expect(done).toHaveAttribute('datetime',new Date(completedAtMs).toISOString());
+    await expect(reply.locator('time.message-time')).toHaveCount(1);
     await expect(foot).toContainText(hit?'99%':'0%');
     await expect(foot.locator('.assistantUsageFooter_07S1Yg__solution')).toHaveCount(hit?0:1);
     if(!hit){
@@ -350,6 +420,7 @@ for (const hit of [false,true]) test(`message copy: ${hit?'high':'low'} hit rate
       const colorScheme=width===320?'light':'dark';
       await page.setViewportSize({width:width===320?320:width+550,height:820});await page.emulateMedia({colorScheme});
       await expect(chat.locator('html')).toHaveAttribute('data-theme',colorScheme);
+      await expect(sent).toBeVisible();await expect(done).toBeVisible();
       await userCopy.hover();await userCopy.click();await expect.poll(copied).toBe('测试任务');
       expect(await user.evaluate(e=>{
         const b=e.querySelector('.userMessage_07S1Yg')!.getBoundingClientRect(), c=e.querySelector('button')!.getBoundingClientRect();
@@ -362,8 +433,11 @@ for (const hit of [false,true]) test(`message copy: ${hit?'high':'low'} hit rate
         const node=el.querySelector('.task-final-copy')!, r=node.getBoundingClientRect(), range=el.ownerDocument.createRange();
         range.selectNodeContents(el.querySelector('.assistantUsageFooter_07S1Yg__solution')||el.firstChild!);
         const prior=Array.from(range.getClientRects()).at(-1)!;
-        return {inline:r.left>=prior.right && r.top<prior.bottom && r.bottom>prior.top,overflow:el.scrollWidth-el.clientWidth};
+        const stamp=el.querySelector('.message-time')!.getBoundingClientRect();
+        return {inline:r.left>=prior.right && r.top<prior.bottom && r.bottom>prior.top,overflow:el.scrollWidth-el.clientWidth,
+          together:stamp.left>=r.right && stamp.top<r.bottom && stamp.bottom>r.top};
       });
+      expect(layout.together).toBe(true);
       if(width===760)expect(layout.inline).toBe(true);
       expect(layout.overflow).toBeLessThanOrEqual(1);
       if(!restored)await reply.screenshot({path:info.outputPath(`reply-${width}.png`)});
@@ -416,7 +490,7 @@ test('CC continuation: planning and numeric steps have one anchor, with only 3 p
     await expect.poll(async()=>(await calls()).filter(c=>c.command==='watch_execution').length).toBe(n+1);
     await push({type:'text',segment:0,delta:n?String(n):'计划已建立'});
     if(n===3) await push({type:'finalParts',segments:[0]});
-    await push({type:'taskState',phase:n===3?'succeeded':'betweenSteps',elapsedMs:(n+1)*1000});
+    await push({type:'taskState',phase:n===3?'succeeded':'betweenSteps',elapsedMs:(n+1)*1000,completedAtMs:Date.UTC(2026,11,28,8,0,n)});
     await push({type:'terminal',outcome:'succeeded'});
     if(n!==3) await expect(reply.locator('.task-answer')).toHaveCount(0);
   }
@@ -426,6 +500,8 @@ test('CC continuation: planning and numeric steps have one anchor, with only 3 p
     await expect(rows.locator('[data-role=user]')).toHaveCount(1);await expect(reply).toHaveCount(1);
     await expect(toggle).toHaveAttribute('aria-expanded','false');
     await expect(reply.locator('[data-final-part]')).toHaveText('3');
+    await expect(reply.locator('.task-answer > .task-reply-meta > .task-final-copy + time')).toHaveAttribute('datetime','2026-12-28T08:00:03.000Z');
+    await expect(reply.locator('.task-process__body .message-time')).toHaveCount(0);
     await expect(reply.getByText('3',{exact:true})).toHaveCount(1);
     await expect(reply.getByText('1',{exact:true})).toBeHidden();
     await toggle.click();
@@ -486,6 +562,39 @@ test('task process: three ordered executions share one anchor and no extra submi
   expect(errors).toEqual([]);
 });
 
+test('task process: a confirmed stop folds partial output once and the next message sends immediately',async({page},info)=>{
+  const {chat,submit,push,calls,errors,stop,input,send}=await desktop(page);
+  await page.evaluate(()=>Reflect.get(window,'probe').structured=true);
+  await submit();
+  const reply=chat.locator('[data-role=messages] [data-role=assistant]').first();
+  const toggle=reply.locator('.task-process__toggle');
+  const partial='中途停止的输出：' + 'long-file-name-'.repeat(12);
+  await push({type:'text',segment:0,delta:partial});
+  await expect(toggle).toHaveAttribute('aria-expanded','true');
+  await stop.click();
+  await expect(toggle).toHaveAttribute('aria-expanded','true');
+  await push({type:'taskState',phase:'cancelled',elapsedMs:2100});
+  await push({type:'terminal',outcome:'cancelled'});
+  await expect(toggle).toHaveAttribute('aria-expanded','false');
+  await expect(toggle).toContainText('已停止');
+  await expect(reply.locator('.task-answer,.task-notice')).toHaveCount(0);
+  await expect(stop).toHaveCount(0); await expect(input).toBeEditable();
+  await toggle.hover();await page.screenshot({path:info.outputPath('stopped.png')});
+  await page.setViewportSize({width:320,height:740});await page.emulateMedia({colorScheme:'light'});
+  await expect(chat.locator('html')).toHaveAttribute('data-theme','light');
+  await toggle.press('Enter');await expect(reply.getByText(partial,{exact:true})).toBeVisible();
+  expect(await reply.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('stopped-narrow.png')});
+  await input.fill('下一条直接发送');await expect(send).toBeEnabled();
+  await input.press('Enter');
+  await expect.poll(async()=>(await calls()).filter(c=>c.command==='watch_execution').length).toBe(2);
+  await expect(stop).toBeVisible();
+  const log=await calls();
+  expect(log.filter(c=>c.command==='submit_execution').map(c=>c.args.input.text)).toEqual(['测试任务','下一条直接发送']);
+  expect(log.map(c=>c.command)).toEqual(['submit_execution','watch_execution','stop_execution','submit_execution','watch_execution']);
+  await expect(toggle).toHaveAttribute('aria-expanded','true');expect(errors).toEqual([]);
+});
+
 for (const outcome of ['failed','unknown','cancelled'] as const) test(`task process: ${outcome} cannot turn progress into an answer or reopen a control`,async({page})=>{
   const {chat,submit,push,calls,errors}=await desktop(page);
   await page.evaluate(()=>Reflect.get(window,'probe').structured=true);
@@ -507,7 +616,10 @@ for (const outcome of ['failed','unknown','cancelled'] as const) test(`task proc
     await expect(reply).toHaveCount(1);
     await expect(reply.locator('.task-answer')).toHaveCount(0);
     await expect(reply).toContainText(outcome==='failed'?'失败':outcome==='unknown'?'待核对':'已停止');
-    if(outcome!=='cancelled') await expect(reply.getByText('只完成检查',{exact:true})).toBeVisible();
+    if (outcome === 'cancelled') {
+      await expect(reply.locator('.task-process__toggle')).toHaveAttribute('aria-expanded','false');
+      await expect(reply.getByText('只完成检查',{exact:true})).toBeHidden();
+    } else await expect(reply.getByText('只完成检查',{exact:true})).toBeVisible();
     if(outcome==='failed') await expect(reply.getByText('模型请求了本轮不可用的工具，已阻止调用。',{exact:true})).toHaveCount(1);
     await expect(chat.locator('.ask-modal')).toHaveCount(0);
     if(!check) {
@@ -855,4 +967,50 @@ test('Z12 unproven reread cannot unlock and a late answer cannot replace another
   await page.evaluate(()=>Reflect.get(window,'probe').releaseRead());await expect(again).toHaveCount(0);
   await expect(chat.locator('[data-role=assistant]')).toHaveCount(0);expect(await reads()).toBe(5);
   expect((await calls()).map(c=>c.command)).toEqual(['submit_execution','watch_execution']);expect(errors).toEqual([]);
+});
+
+test('task process: visible thinking opens while it runs, then folds and survives a remount', async ({page},info)=>{
+  const {chat,submit,push,calls,errors}=await desktop(page,'zh-cn');
+  await page.evaluate(()=>{Reflect.get(window,'probe').structured=true;});
+  await submit();
+  const reply=chat.locator('[data-id^="cli-reply-"]'), panels=reply.locator('.thinking-disclosure__panel'), open=(n:number)=>panels.nth(n).evaluate(e=>(e as HTMLDetailsElement).open);
+  const owner=await page.evaluate(()=>Reflect.get(window,'probe').owner.executionId);
+  const request=(id:string,ordinal:number)=>push({type:'request',modelRequestId:id,request:{executionId:owner,modelRequestId:id,ordinal,origin:'main',state:'open',usageRevision:0}});
+  await request('req1',0);
+  await push({type:'thinking',segment:0,modelRequestId:'req1',delta:'先看目录结构，'});
+  await expect(panels).toHaveCount(1); await expect(panels.first()).toContainText('正在思考…'); expect(await open(0)).toBe(true);
+  // A growing block stays the same element, so scrolling and selecting in it are not disturbed.
+  await panels.first().evaluate(e=>{(e as any).kept=true;});
+  await push({type:'thinking',segment:0,modelRequestId:'req1',delta:'再决定方案。\n'+'长内容'.repeat(80)});
+  await expect(panels.first()).toContainText('先看目录结构，再决定方案。');
+  expect(await panels.first().evaluate(e=>(e as any).kept)).toBe(true);
+  await page.screenshot({path:info.outputPath('thinking-live.png')});
+  await push({type:'tool',segment:1,id:'cmd',name:'Bash',input:{command:'ls'},modelRequestId:'req1'});
+  await expect.poll(()=>open(0)).toBe(false); await expect(panels.first()).toContainText('思考过程');
+  await push({type:'toolResult',segment:1,id:'cmd',failed:false,content:'ok',modelRequestId:'req1'});
+  await request('req2',1);
+  await push({type:'thinking',segment:2,modelRequestId:'req2',delta:'第二段思考'});
+  await expect(panels).toHaveCount(2); await expect.poll(()=>open(1)).toBe(true); expect(await open(0)).toBe(false);
+  // One block is opened by hand. It stays open, the others follow their own state.
+  await panels.first().locator('summary').click();
+  await push({type:'text',segment:3,modelRequestId:'req2',delta:'最终答案'});
+  await expect.poll(()=>open(1)).toBe(false); expect(await open(0)).toBe(true);
+  // Thinking keeps its place before the call that followed it.
+  expect(await reply.locator('.thinking-disclosure__anchor, .task-tool').evaluateAll(all=>all.map(e=>e.className.split(' ')[0]))).toEqual(['thinking-disclosure__anchor','task-tool','thinking-disclosure__anchor']);
+  await page.setViewportSize({width:420,height:900}); await page.emulateMedia({colorScheme:'light'});
+  expect(await panels.first().evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('thinking-narrow.png')});
+  await page.setViewportSize({width:1120,height:740}); await page.emulateMedia({colorScheme:'dark'});
+  await push({type:'finalParts',segments:[3]}); await push({type:'taskState',phase:'succeeded',elapsedMs:73000}); await push({type:'terminal',outcome:'succeeded'});
+  const answer=reply.locator('.task-answer'), toggle=reply.locator('.task-process__toggle');
+  await expect(answer).toContainText('最终答案'); await expect(answer).not.toContainText('思考');
+  await reply.locator('.task-final-copy').click();
+  await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'probe').copied)).toBe('最终答案');
+  await page.locator('[data-area=parallel]').click(); await expect(reply).toHaveCount(0);
+  await page.locator('[data-area=main]').click(); await expect(answer).toContainText('最终答案');
+  await toggle.click(); await expect(panels).toHaveCount(2);
+  expect(await open(1)).toBe(false); await panels.nth(1).locator('summary').click();
+  await expect(panels.nth(1)).toContainText('第二段思考'); await expect(panels.first()).toContainText('思考过程');
+  await page.screenshot({path:info.outputPath('thinking-restored.png')});
+  expect((await calls()).filter(c=>c.command==='submit_execution')).toHaveLength(1); expect(errors).toEqual([]);
 });

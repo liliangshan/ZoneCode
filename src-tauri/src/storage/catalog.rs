@@ -24,8 +24,14 @@ pub use management::{ModelChoices, ModelKey, ProviderEdit, ProviderRow};
 pub use model_settings::{
     CacheMode, CatalogAction, ModelRow, ModelSettings, ReasoningMode, SamplingMode,
 };
+#[path = "context_commit.rs"]
+mod context_commit;
+#[path = "context_groups.rs"]
+mod context_groups;
 #[path = "defaults.rs"]
 mod defaults;
+pub(super) use context_commit::recover as recover_context;
+pub use context_groups::{ContextGroup, ContextPreview, SelectionPreview};
 pub use defaults::WorkspaceDefaults;
 
 /// Wire protocol names are configuration, not a claim that an endpoint has been tested.
@@ -74,18 +80,24 @@ pub struct Model {
     /// Older disabled rows were tombstones. A user-disabled row stays in management only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
-    #[serde(default, skip_serializing_if = "ModelSettings::is_default")]
+    #[serde(
+        default = "ModelSettings::legacy",
+        skip_serializing_if = "ModelSettings::is_legacy"
+    )]
     pub settings: ModelSettings,
 }
 impl Model {
-    fn new(provider_id: Uuid, model_id: String) -> Self {
+    fn new(provider_id: Uuid, model_id: String, context_length: u32) -> Self {
         Self {
             id: Uuid::new_v4(),
             provider_id,
             model_id,
             enabled: true,
             disabled: false,
-            settings: ModelSettings::default(),
+            settings: ModelSettings {
+                context_length,
+                ..Default::default()
+            },
         }
     }
 }
@@ -96,6 +108,18 @@ pub struct Catalog {
     pub providers: Vec<Provider>,
     pub models: Vec<Model>,
     pub default_model_id: Option<Uuid>,
+    default_context_length: Option<u32>,
+    default_compaction_context_length: Option<u32>,
+}
+
+/// One catalog snapshot, including the revision even before the first provider exists.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogView {
+    pub revision: Uuid,
+    pub default_context_length: u32,
+    pub default_compaction_context_length: u32,
+    pub providers: Vec<ProviderRow>,
 }
 
 /// The provider half of a catalog revision. No free-form options or credential bytes.
@@ -115,6 +139,10 @@ struct Models {
     revision: Uuid,
     models: Vec<Model>,
     default_model_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_context_length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_compaction_context_length: Option<u32>,
 }
 
 impl Provider {
@@ -123,8 +151,27 @@ impl Provider {
     }
 }
 impl Catalog {
+    pub fn default_context_length(&self) -> u32 {
+        self.default_context_length
+            .unwrap_or_else(|| ModelSettings::default().context_length)
+    }
+
+    fn view(&self, revision: Uuid) -> CatalogView {
+        CatalogView {
+            revision,
+            default_compaction_context_length: self.default_compaction_context_length(),
+            default_context_length: self.default_context_length(),
+            providers: self.rows(revision),
+        }
+    }
+
     /// Validate all foreign keys and uniqueness before returning or publishing either file.
     fn validate(&self) -> Result<()> {
+        if self.default_context_length == Some(0)
+            || self.default_compaction_context_length == Some(0)
+        {
+            return Err(Error::InvalidData);
+        }
         let mut providers = HashSet::new();
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
@@ -197,6 +244,8 @@ pub(super) fn initialize(dir: &Path) -> Result<()> {
             revision,
             models: vec![],
             default_model_id: None,
+            default_context_length: None,
+            default_compaction_context_length: None,
         },
     )?;
     let result = providers.create().and_then(|()| models.create());
@@ -218,6 +267,11 @@ fn previous(dir: &Path, pending: Uuid) -> PathBuf {
 
 /// A matching models revision commits the pair. Recover an interrupted first move under the catalog lock.
 fn load(dir: &Path) -> Result<(Uuid, Catalog)> {
+    context_commit::ready(dir)?;
+    load_pair(dir)
+}
+
+fn load_pair(dir: &Path) -> Result<(Uuid, Catalog)> {
     let path = dir.join("providers.json");
     let mut p: Providers = read(&path)?;
     let m: Models = read(&dir.join("models.json"))?;
@@ -232,6 +286,8 @@ fn load(dir: &Path) -> Result<(Uuid, Catalog)> {
         providers: p.providers,
         models: m.models,
         default_model_id: m.default_model_id,
+        default_context_length: m.default_context_length,
+        default_compaction_context_length: m.default_compaction_context_length,
     };
     data.validate()?;
     if let Some(saved) = recovery {
@@ -243,7 +299,9 @@ fn load(dir: &Path) -> Result<(Uuid, Catalog)> {
 /// Stage the entire edit and the previous provider bytes before touching either live name.
 /// Only a pre-commit failure rolls back the first half; a failed final barrier leaves a matched pair.
 fn publish(dir: &Path, data: Catalog) -> Result<()> {
-    let revision = Uuid::new_v4();
+    publish_at(dir, data, Uuid::new_v4())
+}
+fn publish_at(dir: &Path, data: Catalog, revision: Uuid) -> Result<()> {
     let path = dir.join("providers.json");
     let model = dir.join("models.json");
     let saved = previous(dir, revision);
@@ -262,6 +320,8 @@ fn publish(dir: &Path, data: Catalog) -> Result<()> {
             revision,
             models: data.models,
             default_model_id: data.default_model_id,
+            default_context_length: data.default_context_length,
+            default_compaction_context_length: data.default_compaction_context_length,
         },
     )?;
     atomic::stage(&saved, |out| {
@@ -302,6 +362,32 @@ impl Store {
         self.effective_catalog().map(|(_, data)| data)
     }
 
+    pub fn catalog_view(&self) -> Result<CatalogView> {
+        let _guard = lock(&self.catalog)?;
+        let (revision, data) = self.effective_catalog()?;
+        Ok(data.view(revision))
+    }
+
+    /// A scope is a one-time decision, not a persistent link to future edits.
+    pub fn set_default_context(
+        &self,
+        expected: Uuid,
+        length: u32,
+        sync_existing: bool,
+    ) -> Result<CatalogView> {
+        let group = ContextGroup::Normal;
+        let token = sync_existing
+            .then(|| self.preview_context(expected, group))
+            .transpose()?;
+        self.save_context(
+            expected,
+            group,
+            length,
+            sync_existing,
+            token.as_ref().map(|p| p.token.as_str()),
+        )
+    }
+
     /// Append one provider without rewriting its peers from a stale UI snapshot or probing the network.
     pub fn add_provider(&self, input: ProviderInput) -> Result<()> {
         let _guard = lock(&self.catalog)?;
@@ -316,11 +402,12 @@ impl Store {
             credential_ref: None,
             base_url: None,
         });
+        let context = data.default_context_length();
         data.models.extend(
             input
                 .models
                 .into_iter()
-                .map(|model_id| Model::new(input.id, model_id)),
+                .map(|model_id| Model::new(input.id, model_id, context)),
         );
         data.validate()?;
         publish(&dir, data)

@@ -59,6 +59,24 @@ impl Store {
     /// Resolve the exact registered open directory under the lifecycle writer. A renderer can
     /// identify an existing project, never supply the path sent to the remote service.
     pub(crate) fn office_directory(&self, id: Uuid) -> Result<String> {
+        self.office_root(id).map(|(_, uri)| uri)
+    }
+
+    /// The same directory with its verified local path, which only describes how its volume compares names.
+    pub(crate) fn office_root(&self, id: Uuid) -> Result<(PathBuf, String)> {
+        let (project, uri) = self.office_project(id)?;
+        Ok((project.path, uri))
+    }
+
+    /// The same directory with its parallel conversation, which the first remote write has pinned. This never creates one.
+    pub(crate) fn office_chats(&self, id: Uuid) -> Result<(String, Uuid)> {
+        let (project, uri) = self.office_project(id)?;
+        let parallel = project.parallel_conversation_id;
+        let parallel = parallel.filter(|parallel| !parallel.is_nil() && *parallel != id);
+        Ok((uri, parallel.ok_or(Error::InvalidReference)?))
+    }
+
+    fn office_project(&self, id: Uuid) -> Result<(Project, String)> {
         let _writer = lock(&self.projects)?;
         let project = self.project(id)?;
         if project.state != ProjectState::Open
@@ -73,7 +91,7 @@ impl Store {
         if uri.host_str().is_some() || uri.as_str().len() > 8192 {
             return Err(Error::InvalidDirectory);
         }
-        Ok(uri.into())
+        Ok((project, uri.into()))
     }
 
     /// Pin the parallel conversation before the first remote write. Reuse it on every later consent,
@@ -154,9 +172,11 @@ impl Store {
             (Archive, Open | Closed) => row.state = Archived,
             (Restore, Archived) | (Reopen, Closed) => {
                 self.check_reopen(&row)?;
+                self.fill_workspace_roles(&mut row)?;
                 row.state = Open;
             }
             (Remove, _) => {
+                self.detach_credentials(id)?;
                 if row.state == Open {
                     row.state = Closed;
                 }
@@ -165,7 +185,11 @@ impl Store {
             }
             _ => return Err(Error::InvalidReference),
         }
-        write(&self.dir("projects")?.join(format!("{id}.json")), &row)?;
+        if (row.state == Open) == (expected == Open)
+            || !self.publish_role_change(&row, row.state == Open)?
+        {
+            write(&self.dir("projects")?.join(format!("{id}.json")), &row)?;
+        }
         Ok(row)
     }
 }

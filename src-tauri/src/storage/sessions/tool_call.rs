@@ -85,6 +85,14 @@ fn search(path: &Path, call: &str) -> Result<Option<ToolCall>> {
                 };
                 if id == call || digest(id.as_bytes()) == call {
                     let id = id.to_owned();
+                    if part["name"] == crate::http_tool::CREATE_NAME
+                        || part["name"] == crate::http_tool::UPDATE_NAME
+                        || (part["name"] == crate::http_tool::NAME
+                            && part["input"].get("credential").is_some())
+                    {
+                        // Never hydrate a credential form or private HTTP arguments from history.
+                        return Ok(None);
+                    }
                     let mut input = part["input"].take();
                     shorten(&mut input);
                     let tool = ToolCall {
@@ -150,6 +158,10 @@ mod tests {
             json!({"type":"api-request-blob","text":"\"tool_use\" toolu_1"}),
             json!({"type":"assistant","message":{"content":[{"type":"text","text":"go"},
                 {"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}},
+                {"type":"tool_use","id":"toolu_private","name":crate::http_tool::NAME,"input":{"credential":"local"}},
+                {"type":"tool_use","id":"toolu_plain","name":crate::http_tool::NAME,"input":{"url":"https://example.invalid/"}},
+                {"type":"tool_use","id":"toolu_update","name":crate::http_tool::UPDATE_NAME,"input":{"reference":"hidden"}},
+                {"type":"tool_use","id":"toolu_fill","name":crate::http_tool::CREATE_NAME,"input":{"id":"form"}},
                 {"type":"tool_use","id":"toolu_2","name":"Write","input":{"content":long}}]}}),
             json!({"type":"user","message":{"content":"plain"}}),
             json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1",
@@ -171,7 +183,18 @@ mod tests {
         assert!(running.content.is_none());
         let kept = running.input["content"].as_str().unwrap();
         assert!(kept.len() < TEXT + 8 && kept.ends_with("数…"));
-        for call in ["toolu_3", "", "toolu"] {
+        assert!(main.tool_call("toolu_plain").unwrap().is_some());
+        for call in [
+            "toolu_3",
+            "",
+            "toolu",
+            "toolu_update",
+            &digest(b"toolu_update"),
+            "toolu_fill",
+            &digest(b"toolu_fill"),
+            "toolu_private",
+            &digest(b"toolu_private"),
+        ] {
             assert_eq!(main.tool_call(call).unwrap(), None);
         }
         let other = store.session(project, Area::Parallel).unwrap();

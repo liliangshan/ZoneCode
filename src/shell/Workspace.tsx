@@ -1,24 +1,25 @@
 import { translator, type Label } from '../i18n';
 import { VaultProvider } from '../settings/VaultNotice';
+import { CredentialRequest } from '../settings/CredentialRequest';
 import { desktopProject, mergeRuntimes, storageError, type Startup, type StoredProject } from '../bridge/storage';
 import { DisplayLanguage, useText } from '../i18n/context';
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { Onboarding } from '../settings/Onboarding';
-import { useSystemControls } from './systemControls';
+import { useBrowserOpened, useSystemControls } from './systemControls';
 import { SettingsDialog, type Category } from '../settings/SettingsDialog';
 import { RuntimeWatch, useRuntimeUpdates } from '../settings/runtimeUpdates';
 import { typography, usePreferences, type Provider } from '../settings/preferences';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { OfficeContext, useOfficeState } from '../bridge/office';
-import { createLayoutHost } from '../bridge/layoutHost';
+import { createLayoutHost, type SelectionPreview } from '../bridge/layoutHost';
 import type { Area } from '../../packages/chat-protocol/index.ts';
 import mark from '../mark.png?inline';
-import { details, newModel, previewProvider } from '../settings/modelSettings';
-import { FileInspector } from './FileInspector';
-import { PagePreview } from './PagePreview';
-import { RuntimeNotice } from './RuntimeNotice';
+import { DEFAULT_COMPACTION_CONTEXT, DEFAULT_CONTEXT, details, loadCatalog, newModel, previewProvider, type CatalogView } from '../settings/modelSettings';
+import { emptyDock, layout, open, type Dock, type Tab } from './dock/model';
+import { PreviewDock } from './dock/PreviewDock';
+import { release } from './dock/drag';
 import { ChatPane } from './ChatPane';
-import { ConversationControls } from './ConversationControls';
+import { ConversationControls, type ConversationActions } from './ConversationControls';
 import { Icon } from './Icon';
 import { PanelDialog, type Panel } from './PanelDialog';
 import { CloseDialog, type CloseRequest } from './CloseDialog';
@@ -27,13 +28,6 @@ import { ProjectList } from './ProjectList';
 import { ProjectDialog, type ProjectPrompt, type ProjectCommand } from './ProjectActions';
 import { ConversationHeading, ConversationTitleDialog, useConversationTitles, type TitleEdit } from './ConversationTitle';
 import { displayName, makeExample, targetKey, type Project, type RuntimeState, type Status, type Target } from './projects';
-
-const tools = [
-  { id: 'preview', label: '浏览器预览', icon: 'preview', empty: '尚未连接预览页面' },
-  { id: 'files', label: '文件目录', icon: 'folder', empty: '尚未读取项目文件' },
-  { id: 'changes', label: '本次修改', icon: 'changes', empty: '暂无修改记录' },
-] as const;
-type Tool = typeof tools[number]['id'];
 
 /** React to native window size and system appearance changes without replacing the chat. */
 function useMedia(query: string) {
@@ -49,29 +43,36 @@ function useMedia(query: string) {
   return matches;
 }
 
-/** Mount native reads only in the expanded section of an open project. Keep the existing preview separate. */
-function Inspector({ project, active, shown, toggle, close, openRuntime }: {
-  shown: boolean;
-  project: Project; active: Tool | null; toggle: (tool: Tool) => void; close: () => void; openRuntime: () => void;
-}) {
+/** Follow the window width: the right panel shares the room that the chat leaves. */
+function useWindowWidth() {
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const sync = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', sync);
+    sync();
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+  return width;
+}
+
+function SelectionConfirmation({ plan, decide }: { plan: SelectionPreview; decide: (ok: boolean) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const t = useText();
-  return <aside hidden={!shown} className="inspector" aria-label={t('项目工具')} id="inspector">
-    <div className="inspector-title"><strong className="truncate" title={project.path}>{project.name}</strong>
-      <button className="icon-button" onClick={close} title={t('关闭项目工具')} aria-label={t('关闭项目工具')}><Icon name="close" size={15} /></button>
+  useLayoutEffect(() => {
+    const el = dialog.current!; el.showModal(); return () => el.close();
+  }, []);
+  return <dialog className="panel-dialog model-editor context-editor" ref={dialog} aria-labelledby="selection-impact"
+    onCancel={e => { e.preventDefault(); decide(false); }} onKeyDown={e => e.stopPropagation()}>
+    <div className="provider-form"><h2 id="selection-impact">{t('确认上下文变更')}</h2>
+      {plan.changes.map((row, i) => <div key={i} className="context-impact">
+        <strong>{row.provider} / {row.model}</strong><span>{row.before} → {row.after} tokens</span>
+        <small>{t('使用区域 {total} 个，其中压缩引用 {count} 个', { total:row.shared, count:row.references })}</small>
+        {row.maxTokens > row.after && <small>{t('有 {count} 个模型的最大输出超过新长度，将一并调低至 {length}。', { count:1, length:row.after })}</small>}
+      </div>)}
+      <div className="settings-actions"><button onClick={() => decide(false)}>{t('取消')}</button>
+        <button className="filled" onClick={() => decide(true)}>{t('保存')}</button></div>
     </div>
-    <p className="path" title={project.path}>{project.path}</p>
-    <h2 className="section-label">{t('项目工具')}</h2>
-    {tools.map(tool => <div key={tool.id}>
-      <button className="nav-button" aria-expanded={active === tool.id} aria-controls={`tool-${tool.id}`}
-        onClick={() => toggle(tool.id)}><Icon name={tool.icon} />{t(tool.label)}<Icon name="chevron" size={13} /></button>
-      <div className="tool-content" id={`tool-${tool.id}`} hidden={active !== tool.id}>
-        {project.example || project.archived || project.closing || project.closed ? t(tool.empty)
-          : tool.id === 'preview' ? <PagePreview key={project.id} projectId={project.id} active={shown && active === 'preview'} />
-          : shown && active === tool.id && <FileInspector key={project.id} project={project} changes={tool.id === 'changes'} />}
-      </div>
-    </div>)}
-    <RuntimeNotice open={openRuntime} />
-  </aside>;
+  </dialog>;
 }
 
 /** Restore native project identities before mounting the chat. Navigation remains separate from selection. */
@@ -80,13 +81,21 @@ export function Workspace({ startup }: { startup: Startup }) {
   const { prefs } = preferences;
   const t = translator(prefs.language);
   const office = useOfficeState(startup.office);
-  const [providers, setProviders] = useState<Provider[] | null>(() => isTauri() ? null : []);
+  const [catalog, setCatalog] = useState<CatalogView | null>(() => isTauri() ? null : {providers: [], defaultContextLength: DEFAULT_CONTEXT});
+  const providers = catalog?.providers ?? null;
+  const contextDefault = { length: catalog?.defaultContextLength ?? DEFAULT_CONTEXT, compaction: catalog?.defaultCompactionContextLength ?? DEFAULT_COMPACTION_CONTEXT, revision: catalog?.revision };
+  function imported(next: Provider[] | CatalogView) {
+    setCatalog(old => Array.isArray(next)
+      ? { ...old, providers: next, revision: next[0]?.revision, defaultContextLength: old?.defaultContextLength ?? DEFAULT_CONTEXT }
+      : next);
+  }
   const [, refreshSampleTitles] = useReducer((n: number) => n + 1, 0);
-  const [host] = useState(() => createLayoutHost(prefs.language, (key, revision) => {
-    setProviders(rows => rows?.[0]?.revision === revision ? rows.map(row => ({
+  const [confirmation, confirm] = useState<{ plan: SelectionPreview; resolve: (ok: boolean) => void }>();
+  const [host] = useState(() => createLayoutHost(prefs.language, (key, revision, next) => {
+    setCatalog(current => current && current.revision === revision ? next ?? { ...current, providers: current.providers.map(row => ({
       ...row, defaultModel: row.id === key.providerId ? key.modelId : null,
-    })) : rows);
-  }, refreshSampleTitles));
+    })) } : current);
+  }, refreshSampleTitles, plan => new Promise(resolve => confirm({ plan, resolve }))));
   useLayoutEffect(() => {
     document.documentElement.lang = prefs.language;
     host.setLanguage(prefs.language);
@@ -101,6 +110,15 @@ export function Workspace({ startup }: { startup: Startup }) {
   const observed = projects.some(p => !!p.runtimes && !p.archived);
   const [runtimeWarning, setRuntimeWarning] = useState<Label>();
   const pendingRestarts = useRef(new Set<string>());
+  const [restartingKeys, setRestartingKeys] = useState<ReadonlySet<string>>(new Set());
+  function markRestarting(key: string, active: boolean) {
+    setRestartingKeys(previous => {
+      if (previous.has(key) === active) return previous;
+      const next = new Set(previous);
+      if (active) next.add(key); else next.delete(key);
+      return next;
+    });
+  }
   /** Refresh process facts without opening a chat, touching storage or scheduling another CLI. */
   function applyRuntime(rows: RuntimeState[]) {
     setProjects(previous => {
@@ -142,13 +160,37 @@ export function Workspace({ startup }: { startup: Startup }) {
     }
     if (!slot?.failure || project?.archived || pendingRestarts.current.has(key)) return;
     pendingRestarts.current.add(key);
+    markRestarting(key, true);
     try {
       const reply = await invoke<RuntimeState>('retry_runtime', { projectId, chatArea, generation: slot.generation });
       if (reply.projectId !== projectId || reply.chatArea !== chatArea) throw new Error('Foreign area');
       applyRuntime([reply]);
     } catch {
       applyRuntime([{ ...slot, failure: 'unavailable' }]);
-    } finally { pendingRestarts.current.delete(key); }
+    } finally { pendingRestarts.current.delete(key); markRestarting(key, false); }
+  }
+  /** Restart either a failed slot or an idle live CLI in place without losing the conversation. */
+  async function restartArea(projectId: string, chatArea: Area): Promise<Label | undefined> {
+    const project = projects.find(row => row.id === projectId);
+    if (!project || project.example || project.archived || project.closing || project.closed) return;
+    const slot = project.runtimes?.[chatArea];
+    const key = targetKey({ projectId, chatArea });
+    if (!slot || pendingRestarts.current.has(key)) return;
+    if (slot.failure) {
+      await retryArea(projectId, chatArea);
+      return;
+    }
+    if (slot.status !== 'idle' || slot.outcome === 'unknown' || slot.recoveryPending) return;
+    pendingRestarts.current.add(key);
+    markRestarting(key, true);
+    try {
+      const reply = await invoke<RuntimeState>('restart_runtime', { projectId, chatArea, generation: slot.generation });
+      if (reply.projectId !== projectId || reply.chatArea !== chatArea) throw new Error('Foreign area');
+      applyRuntime([reply]);
+      return undefined;
+    } catch (reason) {
+      return storageError(reason, '无法重启 CLI，请重试。');
+    } finally { pendingRestarts.current.delete(key); markRestarting(key, false); }
   }
   const [target, setTarget] = useState<Target | null>(() => guide ? null : startup.lastWorkspace ?? null);
   const pendingRestore = useRef(guide ? startup.lastWorkspace : null);
@@ -171,7 +213,7 @@ export function Workspace({ startup }: { startup: Startup }) {
   useEffect(() => {
     if (providers || catalogRequested.current || (panel !== 'settings' && !catalogTarget)) return;
     catalogRequested.current = true;
-    void invoke<Provider[]>('list_providers').then(rows => setProviders(previous => previous ?? rows), reason => {
+    void loadCatalog().then(snapshot => setCatalog(previous => previous ?? snapshot), reason => {
       setProviderError(storageError(reason, '模型配置读取失败。请检查供应商和模型文件，原文件未改动。'));
     });
   }, [panel, providers, catalogTarget]);
@@ -187,7 +229,11 @@ export function Workspace({ startup }: { startup: Startup }) {
   const [leftHidden, setLeftHidden] = useState(false);
   const [rightHidden, setRightHidden] = useState(false);
   const [drawer, setDrawer] = useState<'left' | 'right' | null>(null);
-  const [tool, setTool] = useState<Tool | null>(null);
+  // Tabs last for this run only. Each project keeps its own.
+  const [docks, setDocks] = useState<Readonly<Record<string, Dock>>>({});
+  const [rightWidth, setRightWidth] = useState<number>();
+  const [dragging, setDragging] = useState(false);
+  const chatPath = useRef<((path: string) => void) | undefined>(undefined);
   const busy = useRef(false);
   const systemDark = useMedia('(prefers-color-scheme: dark)');
   const dark = prefs.theme === 'system' ? systemDark : prefs.theme === 'dark';
@@ -201,8 +247,14 @@ export function Workspace({ startup }: { startup: Startup }) {
   const singleSide = useMedia('(max-width: 999px)');
   const current = projects.find(p => p.id === target?.projectId);
   const left = compact ? drawer === 'left' : !leftHidden;
-  const right = !!current && (singleSide ? drawer === 'right' : !rightHidden);
-  const overlay = (compact && left) || (singleSide && right);
+  const windowWidth = useWindowWidth();
+  const leftWidth = !compact && left ? 270 : 0;
+  const dock = (current && docks[current.id]) ?? emptyDock;
+  const rightLayout = layout(windowWidth, leftWidth, dock.tabs.length > 0, rightWidth);
+  // Whether tabs would need a drawer here, open or not.
+  const tight = layout(windowWidth, leftWidth, true).drawer;
+  const right = !!current && (rightLayout.drawer ? drawer === 'right' : !rightHidden);
+  const overlay = (compact && left) || (rightLayout.drawer && right);
   const runtime = target && current ? current.runtimes?.[target.chatArea] : undefined;
   const conversationId = target && current?.example ? host.sampleKey(target) : runtime?.conversationId;
   const titles = useConversationTitles(projects, host, !!startup.conversationTitles);
@@ -223,7 +275,7 @@ export function Workspace({ startup }: { startup: Startup }) {
     const timers = delays.current;
     return () => timers.forEach(id => window.clearTimeout(id));
   }, []);
-  useEffect(() => { setDrawer(null); }, [compact, singleSide]);
+  useEffect(() => { setDrawer(null); }, [compact, singleSide, tight]);
   useEffect(() => {
     if (!overlay || panel || prompt || closeRequest || guide) return;
     /** Escape closes the drawer without changing the chat destination. */
@@ -259,6 +311,11 @@ export function Workspace({ startup }: { startup: Startup }) {
   }
   /** Update one stable identity only after the native writer has committed the requested change. */
   function updateRow(row: Project, removed = false) {
+    const previous = projects.find(item => item.id === row.id);
+    if (isTauri() && catalog && !row.example && (removed || !previous || previous.closed !== row.closed || previous.archived !== row.archived)) {
+      void loadCatalog().then(next => setCatalog(current => current === catalog ? next : current),
+        () => setProviderError('供应商配置已变化，请重新加载后重试。'));
+    }
     setProjects(previous => {
       const index = previous.findIndex(p => p.id === row.id);
       const next = previous.slice();
@@ -289,6 +346,16 @@ export function Workspace({ startup }: { startup: Startup }) {
     setPanel(null);
     setPrompt(undefined);
   }
+  const viewEpoch = useRef(0);
+  useLayoutEffect(() => { viewEpoch.current++; }, [target, panel, prompt, closeRequest, guide, editing]);
+  /** A late folder result may update the list, but cannot take over a different view. */
+  function opened(row: StoredProject, epoch: number) {
+    const project = desktopProject(row);
+    if (epoch !== viewEpoch.current) { updateRow(project); return; }
+    openProjectRow(project);
+    if (row.detachedCredentials && row.state === 'open' && !row.removed && !row.closing &&
+        !row.pendingRelease && !row.pendingConfirmation) setPanel('credentials');
+  }
   /** Keep the dialog open after a failed save. Menu failures belong to the original project row. */
   async function command(project: Project, kind: ProjectCommand, name?: string) {
     if (busy.current || project.example) return;
@@ -300,6 +367,7 @@ export function Workspace({ startup }: { startup: Startup }) {
     }
     busy.current = true;
     setPicking(true);
+    const epoch = viewEpoch.current;
     try {
       const expected = project.archived ? 'archived' : project.closed ? 'closed' : 'open';
       const action = kind === 'rename' ? { kind, name } : { kind };
@@ -317,8 +385,8 @@ export function Workspace({ startup }: { startup: Startup }) {
         kind === 'restore' || kind === 'reopen' ? 'open' : expected;
       if (saved.projectId !== project.id || saved.path !== project.path || !!saved.removed !== (kind === 'remove')
         || (!saved.removed && saved.state !== state)) throw '项目状态已变化，请重新打开项目列表。';
+      if (kind === 'restore' || kind === 'reopen') { opened(saved, epoch); return; }
       const row = desktopProject(saved);
-      if (kind === 'restore' || kind === 'reopen') { openProjectRow(row); return; }
       updateRow(row, saved.removed);
       setPrompt(undefined);
       if (kind === 'close' || kind === 'archive' || kind === 'remove') {
@@ -400,30 +468,28 @@ export function Workspace({ startup }: { startup: Startup }) {
       const { id, name, protocol, models, revision, baseUrl, enabled } = provider;
       const edit = { id, name, protocol, models, ...(baseUrl ? { baseUrl } : {}), ...(editing ? { revision, enabled: enabled !== false } : {}) };
       const rows = await invoke<Provider[] | null>(editing ? 'edit_provider' : 'add_provider', { provider: edit, ...(key ? { apiKey: key } : {}) });
-      if (Array.isArray(rows)) { setProviders(rows); return; }
+      if (Array.isArray(rows)) { imported(rows); return; }
       if (startup.setup || editing) throw new Error('Invalid catalog receipt');
     }
-    setProviders(list => editing ? (list ?? []).map(p => {
-      if (p.id !== provider.id) return p;
-      const previous = new Map(details(p).map(m => [m.modelId, m]));
-      return previewProvider(provider, provider.models.map(id => previous.get(id) ?? newModel(id)));
-    }) : [...(list ?? []), provider]);
+    const previous = new Map((editing ? details(provider) : []).map(m => [m.modelId, m]));
+    const row = previewProvider(provider, provider.models.map(id => previous.get(id) ?? newModel(id, contextDefault.length)));
+    imported(editing ? (providers ?? []).map(p => p.id === provider.id ? row : p) : [...(providers ?? []), row]);
   }
   /** The renderer can request a single child name; only the native picker supplies the parent path. */
-  async function openProject(child?: string) {
+  async function openProject() {
     if (!isTauri()) { setPanel('samples'); return; }
     if (busy.current) return;
     busy.current = true;
     setPicking(true);
     setActionError(undefined);
     setPromptError(undefined);
+    const epoch = viewEpoch.current;
     try {
-      const row = await invoke<StoredProject | null>('choose_workspace', { language: prefs.language, ...(child ? { child } : {}) });
-      if (row) openProjectRow(desktopProject(row));
+      const row = await invoke<StoredProject | null>('choose_workspace', { language: prefs.language });
+      if (row) opened(row, epoch);
     } catch (reason) {
-      const label = storageError(reason, '无法访问所选目录，请检查文件夹是否存在和访问权限。');
-      if (child) setPromptError(label);
-      else { setError(t(label)); setPanel('error'); }
+      if (epoch !== viewEpoch.current) return;
+      setError(t(storageError(reason, '无法访问所选目录，请检查文件夹是否存在和访问权限。'))); setPanel('error');
     } finally {
       busy.current = false;
       setPicking(false);
@@ -441,14 +507,33 @@ export function Workspace({ startup }: { startup: Startup }) {
   }
   /** Secondary panes become overlays before the central composer would lose its minimum width. */
   function showInspector(show: boolean) {
-    if (singleSide) setDrawer(show ? 'right' : null);
+    if (rightLayout.drawer) setDrawer(show ? 'right' : null);
     else setRightHidden(!show);
+  }
+  /** A tab can turn the panel into a drawer. Open it in the form it will have. */
+  function changeDock(projectId: string, change: (dock: Dock) => Dock) {
+    const next = change(docks[projectId] ?? emptyDock);
+    const drawerNext = layout(windowWidth, leftWidth, next.tabs.length > 0, rightWidth).drawer;
+    setDocks(previous => ({ ...previous, [projectId]: next }));
+    if (drawerNext) setDrawer('right');
+    else { setDrawer(null); setRightHidden(false); }
+  }
+  function openTab(projectId: string, tab: Tab) { changeDock(projectId, dock => open(dock, tab)); }
+  /** Hide the drawer only after the browser has taken its picture of the dragged row. */
+  function drag(on: boolean) {
+    if (on) window.setTimeout(() => setDragging(true));
+    else { release(); window.setTimeout(() => setDragging(false)); }
   }
   /** The prompt only navigates. Installing still needs a click in settings. */
   function openRuntime() { setSettingsStart('runtime'); setPanel('settings'); }
   function closeSettings() { setSettingsStart(undefined); setPanel(null); }
-  /** The account, top bar, settings and composer all share a single remote panel. */
-  function remote() { setPanel('remote'); }
+  const conversationControls = useRef<ConversationActions>(null);
+  const conversationMenu: ConversationActions = {
+    create: () => conversationControls.current?.create(),
+    list: opener => conversationControls.current?.list(opener),
+  };
+  /** The account, the gear menu and settings start with this computer, the top bar and the composer with the open project. */
+  const device = () => setPanel('device'), remote = () => setPanel('remote');
 
   const systemWarning = useSystemControls(!!startup.systemEvents, {
     projects, current, target, select, settings: () => setPanel('settings'),
@@ -456,18 +541,23 @@ export function Workspace({ startup }: { startup: Startup }) {
     reveal: row => { if (left && !compact) setReveal({ id: row.id, archived: true, historyOnly: true }); },
     blocked: !!(panel || prompt || closeRequest || guide || picking || editing),
   });
+  // The page that the model opens belongs to one chat area. It never takes the user away from another one.
+  useBrowserOpened(!!startup.systemEvents, opened => {
+    if (!current || !target || targetKey(opened) !== targetKey(target)) return;
+    openTab(target.projectId, { id: 'browser' });
+  });
   const warning = preferences.warning || runtimeWarning || systemWarning || navigationWarning;
-  return <DisplayLanguage.Provider value={prefs.language}><VaultProvider initial={startup.vault}><OfficeContext.Provider value={office}><div className="workspace-shell" data-left={left} data-right={right}>
+  return <DisplayLanguage.Provider value={prefs.language}><VaultProvider initial={startup.vault}><OfficeContext.Provider value={office}><div className="workspace-shell" data-left={left} data-right={right} data-dragging={dragging}>
     <RuntimeWatch enabled={!!startup.setup && !guide} />
     {warning && panel !== 'settings' && !guide && <div className="language-warning" role="alert">{t(warning)}</div>}
     {overlay && <button className="drawer-shade" aria-label={t('收起浮层')} onClick={() => setDrawer(null)} />}
     {left && <ProjectList projects={projects} target={target} folded={folded} picking={picking} conversationTitle={titles.title}
       projectError={startup.projectError && t(startup.projectError)}
-      onOpen={() => openProject()} onCreate={() => { setPromptError(undefined); setPrompt({ kind: 'create' }); }}
+      onOpen={openProject}
       onCommand={command} onReview={reviewClose} reveal={reveal} onRevealed={() => setReveal(undefined)}
       actionError={actionError && { id: actionError.id, message: t(actionError.label) }}
-      onSelect={select} onFold={fold} onRetry={retryArea} onRemote={remote}
-      preferences={preferences} updates={!!updates.available && !(right && updates.prompt)} onSettings={setPanel} onHide={() => compact ? setDrawer(null) : setLeftHidden(true)} />}
+      onSelect={select} onFold={fold} onRetry={retryArea} onRemote={device}
+      preferences={preferences} updates={!!updates.available && !(right && !dock.active && updates.prompt)} onSettings={action => action === 'remote' ? device() : setPanel(action)} onHide={() => compact ? setDrawer(null) : setLeftHidden(true)} />}
     <div className="workbench">
       <header className="topbar">
         {!left && <button className="icon-button" aria-label={t('展开左栏')} title={t('展开左栏')} onClick={() => compact ? setDrawer('left') : setLeftHidden(false)}><Icon name="left" /></button>}
@@ -480,16 +570,18 @@ export function Workspace({ startup }: { startup: Startup }) {
         </div>
         <div className="toolbar">
           <button className="remote-button" aria-label={t('远程办公')} title={t('远程办公')} onClick={remote}><Icon name="office" /><span>{t('远程办公')}</span></button>
-          <ConversationControls key={target ? targetKey(target) : 'none'} runtime={runtime} sample={!!current?.example} host={host}
+          <ConversationControls key={target ? targetKey(target) : 'none'} actions={conversationControls} onRemote={remote} runtime={runtime} sample={!!current?.example} host={host}
+            areas={current?.runtimes}
             target={current && !current.archived && !current.closing && !current.closed ? target : null}
-            changed={state => { if (state) applyRuntime([state]); else setTarget(old => old && { ...old }); }} />
+            changed={state => { if (state) { applyRuntime([state]); if (current && state.chatArea !== target?.chatArea) select(current, state.chatArea); } else setTarget(old => old && { ...old }); }} />
+          {current && !right && <button className="icon-button" aria-label={t('展开右栏')} title={t('展开右栏')} onClick={() => showInspector(true)}><Icon name="right" /></button>}
         </div>
       </header>
       <div className="work-row">
         <main className="center">
           {current && target ? <>
             <ChatPane key={`${target.projectId}:${target.chatArea}:${conversationId ?? ''}:${!!current.archived}:${!!current.closing}`} host={host} providers={providers} target={target} prefs={prefs} dark={dark} onRemote={remote}
-              runtime={runtime} onReset={state => applyRuntime([state])} onInspector={!right && !current.archived && !current.closing ? () => showInspector(true) : undefined} onTools={() => setPanel('mcp')} mode={current.example ? 'example' : current.closing ? 'review' : current.archived ? 'archived' : 'open'} />
+              pathTarget={chatPath} runtime={runtime} restarting={restartingKeys.has(targetKey(target))} onRestart={() => retryArea(target.projectId, target.chatArea)} onRestartCli={() => restartArea(target.projectId, target.chatArea)} conversations={current.archived || current.closing || current.closed ? undefined : conversationMenu} onInspector={!right && !current.archived && !current.closing ? () => showInspector(true) : undefined} onTools={setPanel} mode={current.example ? 'example' : current.closing ? 'review' : current.archived ? 'archived' : 'open'} />
           </> : <div className="welcome">
             <img alt="" src={mark} width="52" height="52" />
             <h1>ZoneCode</h1>
@@ -497,18 +589,28 @@ export function Workspace({ startup }: { startup: Startup }) {
             <button className="primary" onClick={() => openProject()} disabled={picking}><Icon name="folder" size={17} />{t('打开项目')}</button>
           </div>}
         </main>
-        {current && <Inspector key={current.id} project={current} active={tool} shown={right} close={() => showInspector(false)} openRuntime={openRuntime}
-          toggle={id => setTool(tool === id ? null : id)} />}
+        {current && target && <PreviewDock key={current.id} project={current} area={target.chatArea} dock={dock} setDock={change => changeDock(current.id, change)}
+          shown={right} drawer={rightLayout.drawer} width={rightLayout.width} resize={setRightWidth} collapse={() => showInspector(false)} openRuntime={openRuntime} dragging={drag}
+          addPath={!current.archived && !current.closing && !current.closed && (current.example || runtime?.executionReady) ? path => chatPath.current?.(path) : undefined} />}
       </div>
     </div>
+    {isTauri() && startup.vault && current && target && runtime && conversationId && runtime.contextGeneration !== undefined &&
+      !current.example && !current.archived && !current.closed && !current.closing &&
+      !current.pendingConfirmation && !current.pendingRelease && <CredentialRequest
+        key={`${targetKey(target)}:${conversationId}:${runtime.generation}:${runtime.contextGeneration}`}
+        queueId={conversationId} generation={runtime.generation} contextGeneration={runtime.contextGeneration}
+        project={current.name} target={target} navigation={navigationWrite.current}
+        blocked={!!(panel || prompt || closeRequest || guide || picking || editing)}
+        switchArea={()=>select(current,target.chatArea==='main'?'parallel':'main')}/>}
     {editing && editingCurrent && <ConversationTitleDialog edit={editing} host={host} saved={titles.saved}
       close={() => setEditing(current => current === editing ? undefined : current)} />}
+    {confirmation && <SelectionConfirmation plan={confirmation.plan} decide={ok => { confirmation.resolve(ok); confirm(undefined); }} />}
     {closeRequest && <CloseDialog request={closeRequest} busy={picking} error={closeError} decide={decideClose} />}
     {prompt && <ProjectDialog prompt={prompt} busy={picking} error={promptError} cancel={() => setPrompt(undefined)}
-      submit={name => prompt.kind === 'create' ? openProject(name) : command(prompt.project, prompt.kind, name)} />}
+      submit={name => command(prompt.project, prompt.kind, name)} />}
     {guide && startup.setup && <Onboarding region={region} language={preferences.languageChoice}
       changeLanguage={preferences.changeLanguage} warning={preferences.warning} onRegion={setRegion}
-      providers={providers} addProvider={addProvider} imported={setProviders} done={states => {
+      providers={providers} addProvider={addProvider} imported={imported} contextDefault={contextDefault} done={states => {
         applyRuntime(states); setGuide(false);
         // A setup/repair screen must not mount a chat until native inheritance completes.
         if (pendingRestore.current) {
@@ -519,10 +621,10 @@ export function Workspace({ startup }: { startup: Startup }) {
         }
         firstProject.current = undefined;
       }} />}
-    {panel === 'settings' ? <SettingsDialog {...preferences} warning={warning} projects={projects} project={current} target={target} providers={providers}
+    {panel === 'settings' ? <SettingsDialog {...preferences} warning={warning} projects={projects} conversationTitle={titles.title} project={current} target={target} navigation={navigationWrite.current} providers={providers}
       initial={settingsStart} prepare={startup.setup ? () => { closeSettings(); setGuide(true); } : undefined}
-      providerError={providerError} imported={setProviders} addProvider={addProvider} onClose={closeSettings} /> :
-      panel && <PanelDialog panel={panel} project={current} target={target} error={error}
+      providerError={providerError} imported={imported} contextDefault={contextDefault} addProvider={addProvider} onClose={closeSettings} /> :
+      panel && <PanelDialog panel={panel} project={current} projects={projects} conversationTitle={titles.title} target={target} navigation={navigationWrite.current} error={error}
         onSample={sample => openProjectRow(projects.find(p => p.path === sample.path) ?? makeExample(sample))} onClose={() => setPanel(null)} />}
   </div></OfficeContext.Provider></VaultProvider></DisplayLanguage.Provider>;
 }

@@ -58,7 +58,6 @@ export const shell = {
   '展开右栏': ['Show right panel','展開右欄','右パネルを開く','오른쪽 패널 열기','Afficher le panneau droit','Rechte Leiste einblenden'],
   '收起浮层': ['Close overlay','關閉浮層','パネルを閉じる','패널 닫기','Fermer le volet','Einblendung schließen'],
   '项目工具': ['Project tools','專案工具','プロジェクトツール','프로젝트 도구','Outils du projet','Projektwerkzeuge'],
-  '关闭项目工具': ['Close project tools','關閉專案工具','プロジェクトツールを閉じる','프로젝트 도구 닫기','Fermer les outils du projet','Projektwerkzeuge schließen'],
   '预览': ['Preview','預覽','プレビュー','미리보기','Aperçu','Vorschau'],
   '浏览器预览': ['Browser preview','瀏覽器預覽','ブラウザープレビュー','브라우저 미리보기','Aperçu du navigateur','Browservorschau'],
   '尚未连接预览页面': ['No preview connected','尚未連接預覽頁面','プレビュー未接続','미리보기 연결 안 됨','Aucun aperçu connecté','Keine Vorschau verbunden'],

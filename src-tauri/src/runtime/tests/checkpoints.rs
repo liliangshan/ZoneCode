@@ -8,11 +8,13 @@ use crate::storage::{
     tests::{Fault, failing},
 };
 
-/// The two otherwise unobservable boundaries are test-only and cannot be selected via IPC.
+/// The otherwise unobservable boundaries are test-only and cannot be selected via IPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::runtime) enum Cut {
     Arm,
     BeforeSave,
+    /// The right of the phone ends while the request is prepared.
+    Prepared,
     Claimed,
     Written,
     Settled,
@@ -60,7 +62,7 @@ async fn interrupt(cut: Cut) {
     let initial = session.queue().unwrap().version;
     locked(&locked(&runtime.registry).slots[&key]).cut = Some(cut);
     match cut {
-        Cut::Arm => unreachable!("ticket creation uses the gated workflow fixture"),
+        Cut::Arm | Cut::Prepared => unreachable!("these have fixtures of their own"),
         Cut::BeforeSave => {
             let error = failing("queue.json", Fault::Replace, || {
                 runtime.submit_text(&store, request.clone())
@@ -146,7 +148,7 @@ async fn interrupt(cut: Cut) {
     assert_eq!(q.results, before.results);
     let lookup = r.lookup_submission(&store, t2, original).unwrap();
     match cut {
-        Cut::Arm => unreachable!("ticket creation uses the gated workflow fixture"),
+        Cut::Arm | Cut::Prepared => unreachable!("these have fixtures of their own"),
         Cut::BeforeSave => {
             assert!(
                 lookup.is_none() && q.items.is_empty() && q.head.is_none() && q.paused.is_none()

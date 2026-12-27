@@ -58,6 +58,8 @@ async function open(page: Page, voice = false, legacy = false) {
       async invoke(command: string, args: any) {
         if (command === 'list_projects') return { systemEvents: true, setup: { finished: true }, projects: [{ projectId, path: '/demo/site', displayName: '河畔网站', state: 'open', runtimes: structuredClone(states) }] };
         if (command === 'watch_system') { events = args.events; return; }
+        if (command === 'watch_browser') return;
+        if (command === 'list_files' && args.projectId === projectId && args.path === '') return [];
         if (command === 'image_config') return structuredClone(imageView);
         if (command === 'image_tasks') return structuredClone(pictures.filter(task => task.scope.queueId === args.scope.queueId));
         if (command === 'image_open') {
@@ -266,7 +268,7 @@ test('Z34 named context and recovery dialogs return to the keyboard trigger with
   expect(errors).toEqual([]);
 });
 
-test('Workflow progress, guarded resume, area usage and safe local code preview', async ({ page }, info) => {
+test('Workflow progress, guarded resume, area usage and file-only toolbar', async ({ page }, info) => {
   const { frame, control, dialog, input, calls, errors } = await open(page);
   await page.emulateMedia({colorScheme:'dark'}); await page.setViewportSize({width:1040,height:715});
   await input.fill('检查导航和手机端菜单');
@@ -313,14 +315,9 @@ test('Workflow progress, guarded resume, area usage and safe local code preview'
   await expect(control('token-meter-compact')).toBeDisabled();
   await page.setViewportSize({width:1340,height:840});
   await expect(control('code-preview-toggle')).toHaveCount(0);
-  await page.getByRole('button', { name: '浏览器预览', exact: true }).click(); await expect(page.locator('#tool-preview')).toBeVisible();
-  const code = '<script>throw new Error("never run")</script>\n<h1>River walks</h1>';
-  const picker = page.locator('.source-preview input');
-  await picker.setInputFiles({ name: 'site.html', mimeType: 'text/html', buffer: Buffer.from(code) });
-  await expect(page.locator('.source-preview pre')).toHaveText(code); await expect(page.locator('.source-preview script')).toHaveCount(0);
-  if (info.project.name === 'chromium') await page.screenshot({ path: info.outputPath('preview.png') });
-  await picker.setInputFiles({ name: 'binary.txt', mimeType: 'text/plain', buffer: Buffer.from([0xff,0xff]) });
-  await expect(page.locator('.source-preview [role=alert]')).toBeVisible();
+  await expect(page.locator('.dock-quick-tools')).not.toContainText('浏览器');
+  await expect(page.locator('#tool-preview, .source-preview')).toHaveCount(0);
+  await expect(page.locator('#tool-files')).toBeVisible();
   await page.locator('[data-area=parallel]').click(); await expect(flow).toHaveCount(0);
   await control('context-usage').click(); await expect(control('token-meter-threshold')).toContainText('尚无用量');
   await expect(control('token-meter-compact')).toBeDisabled(); await expect(control('token-meter-popover')).toHaveCSS('opacity','1');

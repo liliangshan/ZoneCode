@@ -173,6 +173,7 @@ async fn request_trace_three_protocols_three_posts_scoped_stats_and_replay() {
                 );
             }
         }
+        let completed = s.trace.requests[1].completed_at_ms.unwrap();
         let late = json!({"type":"assistant","message":{"id":messages[1],"content":[],"usage":{"input_tokens":777,"output_tokens":9}}});
         ingest(&mut s, late.clone());
         ingest(&mut s, late);
@@ -192,6 +193,8 @@ async fn request_trace_three_protocols_three_posts_scoped_stats_and_replay() {
             })
         );
         assert_eq!(rows[1].usage_revision, 2);
+        assert_eq!(rows[1].completed_at_ms, Some(completed));
+        assert!(rows.iter().all(|row| row.completed_at_ms.is_some()));
         assert_eq!(
             rows[1].usage,
             Some(Usage {
@@ -226,6 +229,15 @@ async fn request_trace_three_protocols_three_posts_scoped_stats_and_replay() {
         let id = format!("cli-reply-{}", owner.execution_id);
         let loaded = SavedTrace::restore(trace.clone(), &id, &body, true).unwrap();
         assert_eq!(loaded.final_segments, [5]);
+        assert_eq!(loaded.requests[1].completed_at_ms, Some(completed));
+        let mut legacy = trace.clone();
+        legacy["requests"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("completedAtMs");
+        let legacy = SavedTrace::restore(legacy, &id, &body, true).unwrap();
+        assert_eq!(legacy.requests[1].completed_at_ms, None);
+        assert_eq!(legacy.final_segments, [5]);
         assert_eq!(json!(loaded)["spans"][2]["text"], FINAL);
         assert!(
             SavedTrace::restore(trace.clone(), &id, &body, false)
@@ -537,7 +549,7 @@ fn task_projection_never_persists_calls_or_promotes_uncommitted_text() {
     record(&mut s, "msg-2", "终稿", None, None);
     ingest(
         &mut s,
-        json!({"type":"assistant","message":{"id":"msg-2","content":[{"type":"thinking","thinking":"PRIVATE_reason"},{"type":"text","text":"终稿"}]}}),
+        json!({"type":"assistant","message":{"id":"msg-2","content":[{"type":"thinking","thinking":"先核对目录"},{"type":"text","text":"终稿"}]}}),
     );
     ingest(&mut s, success("终稿"));
     let body = visible(&s.events);
@@ -546,6 +558,10 @@ fn task_projection_never_persists_calls_or_promotes_uncommitted_text() {
     let mut raw = json!(trace);
     assert!(!raw.to_string().contains("PRIVATE"));
     assert_eq!(raw["task"]["tools"][0]["status"], "failed");
+    // Displayed thinking is kept beside the reply, never in the text that details and reports read.
+    assert_eq!(raw["task"]["thinking"].as_array().unwrap().len(), 1);
+    assert_eq!(raw["task"]["thinking"][0]["text"], "先核对目录");
+    assert!(!body.contains("先核对目录") && !raw["spans"].to_string().contains("先核对"));
     let id = format!("cli-reply-{exec}");
     raw["task"]["phase"] = json!("succeeded");
     let mut restored = SavedTrace::restore(raw.clone(), &id, &body, false).unwrap();
@@ -571,6 +587,13 @@ fn task_projection_never_persists_calls_or_promotes_uncommitted_text() {
     let mut bad = raw.clone();
     bad["task"]["tools"][0]["input"] = json!({"raw":"PRIVATE"});
     assert!(SavedTrace::restore(bad, &id, &body, true).is_none());
+    let mut bad = raw.clone();
+    bad["task"]["thinking"][0]["segment"] = bad["task"]["tools"][0]["segment"].clone();
+    assert!(SavedTrace::restore(bad, &id, &body, true).is_none());
+    // Records written before this field existed stay readable.
+    let mut old = raw.clone();
+    old["task"].as_object_mut().unwrap().remove("thinking");
+    assert!(SavedTrace::restore(old, &id, &body, true).is_some());
     let mut bad = raw.clone();
     bad["spans"][0]["end"] = json!(1);
     assert!(SavedTrace::restore(bad, &id, &body, true).is_none());

@@ -226,6 +226,12 @@ pub(super) fn read_route(listener: &TcpListener, route: &str) -> (TcpStream, Val
 }
 
 fn read_post(socket: TcpStream, route: &str) -> (TcpStream, Value) {
+    let (socket, body, _) = read_post_and_session(socket, route);
+    (socket, body)
+}
+
+/// Chat Completions carries its automatic routing identity only in the HTTP headers.
+fn read_post_and_session(socket: TcpStream, route: &str) -> (TcpStream, Value, Option<Uuid>) {
     socket.set_nonblocking(false).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(12)))
@@ -235,6 +241,9 @@ fn read_post(socket: TcpStream, route: &str) -> (TcpStream, Value) {
     reader.read_line(&mut line).unwrap();
     assert_eq!(line, format!("POST /v1/{route} HTTP/1.1\r\n"));
     let mut size = 0;
+    let mut agents = vec![];
+    let mut session_ids = vec![];
+    let mut app_versions = vec![];
     loop {
         line.clear();
         assert!(reader.read_line(&mut line).unwrap() > 0);
@@ -243,6 +252,18 @@ fn read_post(socket: TcpStream, route: &str) -> (TcpStream, Value) {
         }
         let header = line.to_ascii_lowercase();
         assert!(!header.starts_with("x-api-key:") && !header.starts_with("authorization:"));
+        if route == "responses" {
+            assert!(!header.starts_with("anthropic-") && !header.starts_with("x-claude-code-"));
+            if let Some(agent) = header.strip_prefix("user-agent:") {
+                agents.push(agent.trim().to_owned());
+            }
+        }
+        if let Some(value) = header.strip_prefix("x-session-id:") {
+            session_ids.push(value.trim().to_owned());
+        }
+        if let Some(value) = header.strip_prefix("x-zcode-app-version:") {
+            app_versions.push(value.trim().to_owned());
+        }
         if let Some(value) = header.strip_prefix("content-length: ") {
             size = value.trim().parse().unwrap();
         }
@@ -250,10 +271,37 @@ fn read_post(socket: TcpStream, route: &str) -> (TcpStream, Value) {
     assert!((1..8 * 1024 * 1024).contains(&size));
     let mut bytes = vec![0; size];
     reader.read_exact(&mut bytes).unwrap();
+    if route == "responses" {
+        assert!(bytes.starts_with(br#"{"model":"fixture","input":"#));
+        assert_eq!(agents.len(), 1);
+        assert!(agents[0].ends_with(concat!("zonecode/", env!("CARGO_PKG_VERSION"))));
+    }
     let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let session = match session_ids.as_slice() {
+        [] => {
+            assert!(app_versions.is_empty());
+            None
+        }
+        [id] => {
+            assert!(matches!(route, "responses" | "chat/completions"));
+            assert_eq!(app_versions, [env!("CARGO_PKG_VERSION")]);
+            let id = Uuid::parse_str(id).unwrap();
+            assert!(!id.is_nil());
+            Some(id)
+        }
+        _ => panic!("duplicate session header"),
+    };
+    if route == "responses" {
+        assert_eq!(
+            session_ids.first().map(String::as_str),
+            body["metadata"]["session_id"].as_str()
+        );
+    } else if route == "chat/completions" {
+        assert!(body.get("metadata").is_none() && body.get("user").is_none());
+    }
     assert_eq!(body["model"], "fixture");
     assert_eq!(body["stream"], true);
-    (socket, body)
+    (socket, body, session)
 }
 
 /// At the upstream socket the entire native prefix must precede one desktop
@@ -264,7 +312,16 @@ fn assert_chat_identity(value: &Value, prefix: &str) {
     assert_eq!(rule.matches("[ZoneCode identity]").count(), 1);
     assert!(rule.contains("ZoneCode desktop app") && rule.contains("Claude Code CLI"));
     assert!(rule.contains(concat!("ZoneCode ", env!("CARGO_PKG_VERSION"))));
+    assert_eq!(rule.matches("[ZoneCode project data]").count(), 1);
     assert!(rule.ends_with("Configured model ID: \"fixture\""));
+}
+
+/// The short instructions must not hide a changing prefix in input[0].
+fn developer_text(item: &Value) -> &Value {
+    assert_eq!(item["role"], "developer");
+    assert_eq!(item["content"].as_array().unwrap().len(), 1);
+    assert_eq!(item["content"][0]["type"], "input_text");
+    &item["content"][0]["text"]
 }
 
 /// Emit a single valid provider event and flush, so the client cannot wait for an aggregate reply.
@@ -322,7 +379,8 @@ async fn installed_responses_cache() {
         let mut previous = None;
         for cached in [0, 70] {
             let (mut socket, mut body) = read_route(&listener, "responses");
-            let instructions = body["instructions"].as_str().unwrap();
+            assert_eq!(body["instructions"], "Follow the developer instructions.");
+            let instructions = developer_text(&body["input"][0]).as_str().unwrap();
             assert!(instructions.contains("[ZoneCode identity]"));
             assert_eq!(instructions.matches("[ZoneCode identity]").count(), 1);
             assert!(instructions.ends_with("Configured model ID: \"fixture\""));
@@ -336,9 +394,13 @@ async fn installed_responses_cache() {
                 json!({"mode":"explicit","ttl":"30m"})
             );
             assert_eq!(body["max_output_tokens"], 2048);
+            assert!(body["metadata"]["session_id"] == body["prompt_cache_key"]);
+            assert!(body["user"] == json!({"session_id":body["prompt_cache_key"]}).to_string());
+            assert!(body["metadata"]["user_id"] == body["user"]);
             let prefix = (
                 body["prompt_cache_key"].take(),
                 body["instructions"].take(),
+                body["input"][0].take(),
                 body["tools"].take(),
             );
             if let Some(first) = &previous {

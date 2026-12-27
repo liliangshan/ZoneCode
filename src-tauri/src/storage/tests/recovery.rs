@@ -385,6 +385,7 @@ fn invalid_outbox_does_not_change_queue_or_startup() {
     let (_tmp, store, project) = fixture();
     let id = project.project_id;
     let session = store.session(id, Area::Main).unwrap();
+    let path = directory(&store, &project, Area::Main).join("queue.json");
     for bad in [
         json!({"executionId":"other"}),
         json!({"executionId":"one","runId":"other"}),
@@ -393,10 +394,11 @@ fn invalid_outbox_does_not_change_queue_or_startup() {
         json!({"executionId":"one","resultId":"wrong"}),
         json!({"executionId":"one","projectId":Uuid::new_v4()}),
     ] {
-        let queue = commit(&session, |q| {
-            q.results = vec![json!({"executionId":"one","status":"failed","resultId":"r1"})];
-            q.pending_reports = vec![bad];
-        });
+        // No save of this version leaves such a record behind, so the damage is done to the file.
+        let mut queue = session.queue().unwrap();
+        queue.results = vec![json!({"executionId":"one","status":"failed","resultId":"r1"})];
+        queue.pending_reports = vec![bad];
+        write(&path, &queue).unwrap();
         assert!(matches!(
             store.pending_reports(id, Area::Main),
             Err(Error::InvalidReference)

@@ -232,3 +232,37 @@ test('settings: empty catalog, manual setup, validated local entries, long names
   await expect(draft).toHaveValue('不能丢失');
   expect(requests).toEqual([]);
 });
+
+test('settings: uploads by the model ask first until the user allows them', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1120, height: 774 });
+  await startChat(page);
+  let dialog = await openSettings(page);
+  await page.screenshot({ path: info.outputPath('general.png') });
+  await dialog.getByRole('button', { name: '安全', exact: true }).click();
+  const ask = dialog.getByRole('button', { name: '每次确认' }), allow = dialog.getByRole('button', { name: '自动允许' });
+  await expect(ask).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog).toContainText('项目外的文件每次都先问您');
+  await page.screenshot({ path: info.outputPath('ask.png') });
+  await allow.click();
+  await expect(allow).toHaveAttribute('aria-pressed', 'true');
+  await expect(ask).toHaveAttribute('aria-pressed', 'false');
+  await expect(dialog).toContainText('AI 上传任何文件都不再询问');
+  await page.keyboard.press('Escape');
+  dialog = await openSettings(page);
+  await dialog.getByRole('button', { name: '安全', exact: true }).click();
+  await expect(allow).toHaveAttribute('aria-pressed', 'true');
+  await dialog.getByRole('button', { name: '通用', exact: true }).click();
+  await dialog.getByRole('button', { name: '深色', exact: true }).click();
+  await dialog.locator('[data-preference=language]').selectOption('de');
+  await page.locator('[data-category=security]').click();
+  await page.screenshot({ path: info.outputPath('dark-german.png') });
+  await page.setViewportSize({ width: 320, height: 600 });
+  const open = page.locator('.settings-dialog');
+  await expect(open.locator('.settings-card')).toBeInViewport();
+  expect(await open.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  for (const button of await open.locator('.settings-segments button').all()) {
+    await button.scrollIntoViewIfNeeded();
+    await fits(button);
+  }
+  await page.screenshot({ path: info.outputPath('narrow-german.png') });
+});

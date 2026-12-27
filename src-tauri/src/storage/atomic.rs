@@ -127,6 +127,39 @@ fn finish(path: &Path) -> Result<()> {
         .map_err(|_| Error::DurabilityUncertain)
 }
 
+/// Retire or reinstate a private file without ever replacing a competing destination.
+pub(super) fn move_new(source: &Path, path: &Path) -> Result<()> {
+    let dir = parent(source)?;
+    if dir != parent(path)? || !exists(source, false)? || exists(path, false)? {
+        return Err(Error::UnsafePath);
+    }
+    #[cfg(test)]
+    if super::tests::fault(path, super::tests::Fault::Replace) {
+        return Err(Error::Io);
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags, RenameFlags, open, renameat_with};
+        let dir = open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?;
+        renameat_with(
+            &dir,
+            source.file_name().ok_or(Error::UnsafePath)?,
+            &dir,
+            path.file_name().ok_or(Error::UnsafePath)?,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(io::Error::from)?;
+    }
+    #[cfg(windows)]
+    move_through(source, path, false)?;
+    finish(path)
+}
+
 /// Reinstall an already flushed, validated catalog half without allocating another file on a full disk.
 pub(super) fn restore(saved: &Path, path: &Path) -> Result<()> {
     if parent(saved)? != parent(path)? || !exists(saved, false)? || !exists(path, false)? {

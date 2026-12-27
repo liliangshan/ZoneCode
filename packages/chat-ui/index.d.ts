@@ -24,6 +24,10 @@ export interface ChatPort {
   areaPolicy?: boolean;
   /** Accept explicit project-relative file/open requests from tool fields. No read permission. */
   toolFileLinks?: boolean;
+  /** Exchange the one-time ID of a drag from the shell for its project path. */
+  takePath?(id: string): string | undefined;
+  /** Paths of files dropped from the system. Without an answer the files are attached through `addFiles`. */
+  dropPaths?(files: File[]): Promise<string[] | undefined>;
   /** Optional window-local file intake; no byte serialization or network request. */
   addFiles?(files: File[]): void;
   postMessage(message: Message): void;

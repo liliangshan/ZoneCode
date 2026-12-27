@@ -26,7 +26,7 @@ const CUT: &str = "\n[Truncated. The full result is longer. Narrow the request t
 /// Checked by decoding it. The type is the real one, whatever the service said.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Picture {
-    mime: &'static str,
+    pub mime: &'static str,
     data: String,
 }
 
@@ -71,12 +71,14 @@ fn parts(body: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
-/// IDs of calls of third-party tools.
+/// IDs of calls that may return images: third-party tools and the built-in browser.
 fn own_calls(body: &Value) -> HashSet<String> {
     parts(body)
         .filter(|part| {
-            let name = part["name"].as_str().and_then(|n| n.strip_prefix(PREFIX));
-            part["type"] == "tool_use" && name.is_some_and(|name| name != search::FIND)
+            let name = part["name"].as_str().unwrap_or_default();
+            part["type"] == "tool_use"
+                && (crate::browser_tool::owns(name)
+                    || name.strip_prefix(PREFIX).is_some_and(|n| n != search::FIND))
         })
         .filter_map(|part| part["id"].as_str().map(str::to_owned))
         .collect()
@@ -98,7 +100,9 @@ pub(crate) fn hide_paths(body: &mut Value) {
             && part["tool_use_id"]
                 .as_str()
                 .is_some_and(|id| ours.contains(id));
-        let Some(items) = part["content"].as_array_mut().filter(|_| own) else {
+        // Not `part["content"]`: on a mutable value that adds the field where it is missing.
+        let content = part.get_mut("content").filter(|_| own);
+        let Some(items) = content.and_then(Value::as_array_mut) else {
             continue;
         };
         // Only directly behind an image. The same words in a service's text stay.
@@ -545,5 +549,25 @@ mod tests {
             let cut = shown(failed).text;
             assert!(cut.starts_with(FAILED) && units(&cut) <= LIMIT);
         }
+    }
+
+    /// Anthropic refuses a request with any field that it does not know, even if it is null.
+    #[test]
+    fn hiding_paths_adds_nothing_to_other_blocks() {
+        let body = json!({"messages":[
+            {"role":"user","content":[{"type":"text","text":"go"}]},
+            {"role":"assistant","content":[
+                {"type":"thinking","thinking":"","signature":"s"},
+                {"type":"text","text":"calling"},
+                {"type":"tool_use","id":"one","name":"mcp__zonecodeMcp__db__run","input":{}},
+                {"type":"tool_use","id":"two","name":"Bash","input":{}}]},
+            {"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"one","content":[{"type":"text","text":"ok"}]},
+                {"type":"tool_result","tool_use_id":"two"},
+                {"type":"text","text":"note"}]},
+            {"role":"user","content":"plain"}]});
+        let mut sent = body.clone();
+        hide_paths(&mut sent);
+        assert_eq!(sent, body);
     }
 }

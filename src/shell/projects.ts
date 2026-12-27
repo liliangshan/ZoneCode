@@ -16,7 +16,11 @@ export type Activity = Execution & { queueId: string; itemId: string; activitySe
   elapsedMs: number; clockRevision: number; counting: boolean; waitingFor?: 'question' | 'permission' };
 export type RuntimeState = Target & { activity?: Activity; generation: number; pid: number | null; cwd: string | null; status: Status; failure: keyof typeof reasons | null;
   retired?: Execution & {queueId:string;itemId:string;version:number};
-  conversationId?: string | null; contextGeneration?: number; contextTokens?: number; contextLimit?: number; compactAt?: number; execution?: Execution; outcome?: Outcome; executionReady?: boolean; recoveryPending?: boolean; queueVersion?: number; waitingFor?: 'question' | 'permission' };
+  conversationId?: string | null; contextGeneration?: number; contextLost?: boolean; contextTokens?: number; contextLimit?: number; compactAt?: number; execution?: Execution; outcome?: Outcome; executionReady?: boolean; recoveryPending?: boolean; queueVersion?: number; waitingFor?: 'question' | 'permission' };
+/** Review an unknown claim before restarting, unless recovery itself needs a restart. */
+export function canRestartCli(runtime?: RuntimeState) {
+  return !!runtime?.failure && runtime.failure !== 'missing' && (runtime.outcome !== 'unknown' || runtime.recoveryPending === true);
+}
 export type Status = keyof typeof labels;
 export type CloseIntent = { token: string; kind: 'close' | 'archive' | 'remove' | 'exit' };
 export type ClosePlan = {
@@ -53,20 +57,25 @@ export function makeExample(sample: typeof examples[number]): Project {
   return { id: crypto.randomUUID(), path, name, example: true, status: { main, parallel } };
 }
 
+/** The shortest end of a path that none of the other paths shares. The whole path when there is none. */
+export function distinctPath(path: string, others: readonly string[], least = 1) {
+  const parts = (value: string) => value.split(/[\\/]/).filter(Boolean);
+  const own = parts(path), rest = others.map(parts);
+  const suffix = (value: string[], count: number) => value.slice(-count).join('/');
+  for (let count = least; count <= own.length; count++) {
+    const label = suffix(own, count);
+    if (!rest.some(other => suffix(other, count) === label)) return label;
+  }
+  return path;
+}
+
 /** Retain enough of the parent path to distinguish matching leaf names, even under a search filter. */
 export function displayName(project: Project, all: readonly Project[]) {
   const peers = all.filter(other => other.name === project.name);
   if (peers.length < 2) return project.name;
-  const suffix = (path: string, count: number) => path.split(/[\\/]/).filter(Boolean).slice(-count).join('/');
-  const depth = project.path.split(/[\\/]/).length;
-  for (let count = 2; count <= depth; count++) {
-    const label = suffix(project.path, count);
-    if (!peers.some(p => p.id !== project.id && suffix(p.path, count) === label)) {
-      const leaf = suffix(project.path, 1);
-      return project.name === leaf ? label : `${project.name} · ${label}`;
-    }
-  }
-  return project.path;
+  const label = distinctPath(project.path, peers.flatMap(p => p.id === project.id ? [] : p.path), 2);
+  const leaf = project.path.split(/[\\/]/).filter(Boolean).at(-1);
+  return label === project.path || project.name === leaf ? label : `${project.name} · ${label}`;
 }
 
 /** A single view selection remains independent of disclosure and filtering state. */

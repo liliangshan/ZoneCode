@@ -16,7 +16,7 @@ mod schema;
 pub(crate) mod search;
 pub mod service;
 pub(crate) mod snapshot;
-mod stdio;
+pub(crate) mod stdio;
 
 /// Stable categories. A service's own error text is read separately, after redaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]

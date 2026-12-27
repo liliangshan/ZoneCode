@@ -1,5 +1,5 @@
 //! Descriptor-relative project reads. Only one checked directory component crosses an OS call.
-use super::{Entry, Issue, Result, Stamp, valid};
+use super::{Entry, Issue, Result, Stamp, private::named, valid};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags};
 use std::{
     fs::File,
@@ -48,7 +48,7 @@ impl Folder {
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
-            if !valid(name) {
+            if !valid(name) && !named(name) {
                 continue;
             }
             let Ok(stat) = fs::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW) else {
@@ -126,6 +126,11 @@ impl Folder {
     /// Remove only a private, unpredictable transaction name, never the public target path.
     pub fn discard(&self, name: &str) -> Result<()> {
         fs::unlinkat(&self.0, name, AtFlags::empty()).map_err(|_| Issue::Recovery)
+    }
+
+    /// Fails while anything is left in the folder.
+    pub fn remove_child(&self, name: &str) -> Result<()> {
+        fs::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(|_| Issue::Unavailable)
     }
 
     /// Sync the directory only after publication has completed.

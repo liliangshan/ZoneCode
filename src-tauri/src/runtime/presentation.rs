@@ -36,6 +36,11 @@ pub struct RequestView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_call_id: Option<String>,
     pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at_ms: Option<u64>,
+    /// Active task time at request completion, including earlier steps of this task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
     pub usage_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
@@ -172,10 +177,13 @@ impl Trace {
             && !self.tool_turns.contains(&id)
             && !self.ambiguous.contains(&id)
     }
-    fn complete(&mut self, i: usize, answer: &Answer) {
+    fn complete(&mut self, i: usize, answer: &Answer, elapsed_ms: Option<u64>) {
         let row = &mut self.requests[i];
         let id = row.model_request_id;
         row.state = State::Completed;
+        // A later SDK usage correction must keep the original request's finish time.
+        row.completed_at_ms = super::timing::wall_ms();
+        row.elapsed_ms = elapsed_ms;
         row.merge(row.usage_revision + 1, &answer.usage);
         if let Some(parent) = &row.parent_call_id {
             let scope = self.child_calls.entry(parent.clone()).or_default();
@@ -260,6 +268,8 @@ impl Stream {
                 origin,
                 parent_call_id: parent.map(str::to_owned),
                 state: State::Open,
+                completed_at_ms: None,
+                elapsed_ms: None,
                 usage_revision: 0,
                 usage: None,
             });
@@ -275,7 +285,14 @@ impl Stream {
             summary.observe(&signal);
         }
         match signal {
-            RequestSignal::SummaryStatus(_) => return,
+            RequestSignal::SummaryStatus(_)
+            | RequestSignal::Prepared(_)
+            | RequestSignal::Refused(_)
+            | RequestSignal::TimedOut => return,
+            RequestSignal::Retry(retry) => {
+                self.push(super::Output::Retry { request: id, retry });
+                return;
+            }
             RequestSignal::Sending => {}
             RequestSignal::Response(message) => {
                 if let Some(parent) = parent {
@@ -301,7 +318,8 @@ impl Stream {
                 if row.origin == Origin::Main && !compact && trace.latest_main() == Some(id) {
                     self.todos.expect(owner.project_id, id, answer);
                 }
-                trace.complete(i, answer);
+                let elapsed_ms = self.clock.as_ref().map(|clock| clock.snapshot().elapsed_ms);
+                trace.complete(i, answer, elapsed_ms);
             }
         }
         let request = trace.requests[i].clone();
@@ -503,7 +521,11 @@ impl SavedTrace {
             return None;
         }
         let mut requests = HashSet::new();
-        for (i, r) in trace.requests.iter().enumerate() {
+        for (i, r) in trace.requests.iter_mut().enumerate() {
+            r.completed_at_ms = r
+                .completed_at_ms
+                .filter(|ms| (1..=8_640_000_000_000_000).contains(ms));
+            r.elapsed_ms = r.elapsed_ms.filter(|ms| *ms <= MAX_COUNTER);
             if r.execution_id != trace.execution_id
                 || r.ordinal != i
                 || !requests.insert(r.model_request_id)

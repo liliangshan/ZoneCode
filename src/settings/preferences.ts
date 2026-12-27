@@ -15,6 +15,8 @@ export type Preferences = {
   theme: keyof typeof themes; language: keyof typeof languages; size: keyof typeof sizes;
   uiFont: keyof typeof fonts; chatFont: keyof typeof fonts | 'inherit';
   startup: boolean; finished: boolean; question: boolean; authorization: boolean;
+  /** Whether the AI may give a website files from outside the project without asking. */
+  browserUpload: 'ask' | 'allow';
 };
 export type NativePreferences = Omit<Preferences, 'language'> & {
   schemaVersion: 1; language: Preferences['language'] | null; shortcuts: Record<string, string>;
@@ -24,7 +26,8 @@ export const protocols = ['anthropic', 'openai-compatible', 'v1-response'] as co
 export type Provider = { id: string; name: string; protocol: typeof protocols[number]; models: string[]; modelDetails?: import('./modelSettings').ModelRow[];
   baseUrl?: string | null; enabled?: boolean; hasKey?: boolean; needsKey?: boolean; defaultModel?: string | null; revision?: string };
 export type ProviderProps = {
-  imported: (rows: Provider[]) => void;
+  imported: (rows: Provider[] | import('./modelSettings').CatalogView) => void;
+  contextDefault: { length: number; compaction: number; revision?: string };
   providers: readonly Provider[] | null; providerError?: Label; addProvider: (provider: Provider, key?: string, editing?: boolean) => Promise<void>;
 };
 
@@ -34,7 +37,7 @@ function displayPreferences(saved: NativePreferences | null): Preferences {
   return {
     theme: saved?.theme ?? 'system', language, size: saved?.size ?? 'normal', uiFont: saved?.uiFont ?? 'system',
     chatFont: saved?.chatFont ?? 'inherit', startup: saved?.startup ?? false, finished: saved?.finished ?? false,
-    question: saved?.question ?? false, authorization: saved?.authorization ?? false,
+    question: saved?.question ?? false, authorization: saved?.authorization ?? false, browserUpload: saved?.browserUpload ?? 'ask',
   };
 }
 

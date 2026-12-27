@@ -693,6 +693,81 @@ pub(in crate::runtime::tests) async fn dual_area() {
     }
 }
 
+/// The whole path, with the headers and fields a real CLI 2.1.352 sends: its private listener, admission
+/// and the provider request. Every piece had passed on its own while real requests still failed.
+#[tokio::test]
+async fn a_real_cli_request_reaches_anthropic_recognizable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const BETAS: &str = "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,\
+        per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,\
+        advanced-tool-use-2025-11-20,effort-2025-11-24,thinking-display-updates-2026-08-18";
+    let mut cmd = Command::new("unused");
+    let h = Held::open(Anthropic, false, Some(&mut cmd)).await;
+    let field = |name: &str| {
+        let found = cmd.get_envs().find(|(k, _)| *k == name);
+        found.unwrap().1.unwrap().to_str().unwrap()
+    };
+    let addr = field("ANTHROPIC_BASE_URL").strip_prefix("http://").unwrap();
+    let token = field("ANTHROPIC_API_KEY");
+    let mut source = body(PROMPT);
+    source["thinking"] = json!({"type":"adaptive","display":"updates"});
+    source["output_config"] = json!({"effort":"medium"});
+    source["metadata"] = json!({"user_id":"{\"session_id\":\"local\"}","other":"x"});
+    source["temperature"] = 1.into();
+    let payload = source.to_string();
+    let post = format!(
+        "POST /v1/messages?beta=true HTTP/1.1\r\nAccept: application/json\r\n\
+         User-Agent: claude-cli/2.1.352 (external, sdk-cli)\r\nX-Stainless-Lang: js\r\n\
+         X-Claude-Code-Session-Id: private-session\r\nanthropic-beta: {BETAS}\r\n\
+         anthropic-version: 2023-06-01\r\nx-api-key: {token}\r\nx-app: cli\r\n\
+         Content-Length: {}\r\n\r\n{payload}",
+        payload.len()
+    );
+    let mut cli = tokio::net::TcpStream::connect(addr).await.unwrap();
+    cli.write_all(post.as_bytes()).await.unwrap();
+    let (head, sent) = tokio::time::timeout(Duration::from_secs(6), async {
+        let (mut socket, _) = h.listener.accept().await.unwrap();
+        let mut data = Vec::new();
+        loop {
+            let mut part = [0; 4096];
+            let n = socket.read(&mut part).await.unwrap();
+            assert!(n > 0);
+            data.extend_from_slice(&part[..n]);
+            if let Some((head, body)) = std::str::from_utf8(&data).unwrap().split_once("\r\n\r\n")
+                && let Ok(body) = serde_json::from_str::<Value>(body)
+            {
+                return (head.to_owned(), body);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let header = |name: &str| {
+        let mut found = head
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(": "))
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name));
+        let value = found.next().map(|(_, v)| v.to_owned());
+        assert!(found.next().is_none(), "duplicate {name}");
+        value
+    };
+    assert_eq!(header("anthropic-beta").as_deref(), Some(BETAS));
+    let agent = header("user-agent").unwrap();
+    assert!(agent.starts_with("claude-cli/2.1.352 (external, sdk-cli) zonecode/"));
+    assert_eq!(header("accept").as_deref(), Some("application/json"));
+    assert_eq!(header("anthropic-version").as_deref(), Some("2023-06-01"));
+    assert!(!head.contains(token) && !head.contains("private-session"));
+    assert_eq!(sent["thinking"], source["thinking"]);
+    assert_eq!(
+        sent["metadata"],
+        json!({"user_id":"{\"session_id\":\"local\"}"})
+    );
+    for private in ["betas", "cliAgent", "temperature", "top_p"] {
+        assert!(sent.get(private).is_none(), "{private}");
+    }
+}
+
 #[tokio::test]
 async fn z48_real_listener_consumes_one_attempt() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -821,7 +896,61 @@ async fn z48_local_and_http_rejection() {
         )));
         let history = json!(h.store.history(h.owner.project_id, Area::Main).unwrap()).to_string();
         assert!(!history.contains(SUMMARY) && !history.contains(PROMPT));
+        // The project keeps the conversation from before the summary, and the reason why there is none.
+        let copies = copies(&h, usize::from(status.is_some()) * 2 + 1).await;
+        let session = locked(&h.slot).process.as_ref().map(|p| p.session);
+        let session = session.unwrap().to_string();
+        assert!(copies.iter().all(|(path, _)| path.contains(&session)));
+        let find = |part: &str| copies.iter().find(|(path, _)| path.contains(part));
+        if status.is_some() {
+            assert!(find("/compact-").unwrap().1.to_string().contains(PROMPT));
+            let detail = |path: &str| path.contains("-429-") && !path.contains(".request.");
+            let detail = &copies.iter().find(|(path, _)| detail(path)).unwrap().1;
+            assert_eq!(detail["response"], SUMMARY);
+            assert_eq!(detail["compaction"], true);
+            assert!(find(".request.json").is_some());
+        } else {
+            let detail = &find("-configuration-").unwrap().1;
+            assert!(detail["request"].is_null());
+        }
     }
+}
+
+/// Copies are written beside the task, so wait for them. The names start with `chat/` or `error/`.
+async fn copies(h: &Held, count: usize) -> Vec<(String, Value)> {
+    fn walk(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                walk(&entry.path(), found);
+            } else if entry.path().extension().is_some_and(|ext| ext == "json") {
+                found.push(entry.path());
+            }
+        }
+    }
+    let projects = h.store.list_projects().unwrap();
+    let project = projects
+        .into_iter()
+        .find(|p| p.project_id == h.owner.project_id);
+    let root = project.unwrap().path;
+    let base = root.join(".LLSOAI/zonecode");
+    for _ in 0..200 {
+        let mut found = vec![];
+        walk(&base, &mut found);
+        if found.len() >= count {
+            assert_eq!(found.len(), count, "{found:?}");
+            let read = |path: std::path::PathBuf| {
+                let text = fs::read_to_string(&path).unwrap();
+                let name = path.strip_prefix(&base).unwrap().to_str().unwrap();
+                (
+                    name.replace('\\', "/"),
+                    serde_json::from_str(&text).unwrap(),
+                )
+            };
+            return found.into_iter().map(read).collect();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no copies in {base:?}");
 }
 
 mod crossed;

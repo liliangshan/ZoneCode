@@ -1,6 +1,7 @@
 //! Queue images travel over bounded HTTP requests for an already verified controller frame.
 //! A relay authorizes positions only. Neither its identifier nor an input locator reaches storage.
 use super::*;
+use futures_util::{StreamExt, stream};
 
 const MISSING: &str = "INPUT_IMAGE_UNAVAILABLE";
 const INVALID: &str = "INVALID_IMAGE";
@@ -89,10 +90,10 @@ impl Registration {
     /// Recheck the original login and socket between downloads. A logout while waiting for a JPEG
     /// fences both the next download and the final commit without waiting for the transfer to finish.
     fn photo_authorized(&self, store: &Store, state: &Session, a: &Access) -> bool {
-        self.socket == Some(a.socket)
-            && a.lease.live()
-            && Instant::now() < a.deadline
-            && Pin::read(store, state, a.target.project_id).as_ref() == Ok(&self.pin)
+        steady() < a.deadline
+            && self.can_publish(a.socket).is_ok()
+            && self.viewers(a, |_| ()).is_ok()
+            && self.original(store, state).is_ok()
     }
 
     /// Resolve every requested image before publishing a single shared submission or replacement.
@@ -103,16 +104,9 @@ impl Registration {
         store: &Store,
         runtime: &Runtimes,
         a: &Access,
-        f: &Frame,
+        f: &Operation,
     ) -> Reply {
-        if f.kind != "queue.request"
-            || !f.question_id.is_empty()
-            || !f.selections.is_empty()
-            || !f.notes.is_empty()
-        {
-            return Err("INVALID_REQUEST");
-        }
-        let mut payload = f.queue.clone();
+        let mut payload = f.body.queue.clone();
         let fields = payload.as_object_mut().ok_or("INVALID_REQUEST")?;
         if fields.remove("queueId") != Some(json!(a.queue_id())) {
             return Err("QUEUE_CONFLICT");
@@ -150,32 +144,53 @@ impl Registration {
         if let Some(receipt) = runtime.photo_check(store, a, &op, &hashes)? {
             return Ok(receipt);
         }
-        let mut photos = Photos::default();
-        for (index, source) in sources.into_iter().enumerate() {
-            match source {
-                Source::Retain { handle } => photos.retain(handle)?,
-                Source::Upload { reference } => {
-                    let request = {
-                        let state = office.session.lock().await;
-                        if !self.photo_authorized(store, &state, a) {
-                            return Err("STALE_TARGET");
-                        }
-                        let (user, device) = credentials(&state).map_err(|_| "STALE_TARGET")?;
-                        office
-                            .service
-                            .queue_image(user, device, &f.relay_id, Some(index))
-                            .map_err(|_| INVALID)?
-                    };
-                    let bytes = tokio::time::timeout_at(a.deadline.into(), download(request))
-                        .await
-                        .map_err(|_| MISSING)??;
-                    photos.push(content_hash(&reference).ok_or(INVALID)?.to_owned(), bytes)?;
+        // At most two HTTP bodies in flight, yielded in wire order. Dropping the stream on
+        // any error cancels outstanding reads; no background task can commit a partial list.
+        let fetch = |(index, source): (usize, Source)| async move {
+            if matches!(source, Source::Retain { .. }) {
+                return Ok((source, Vec::new()));
+            }
+            let request = {
+                let state = office.session.read().await;
+                if !self.photo_authorized(store, &state, a) {
+                    return Err("STALE_TARGET");
+                }
+                let (user, device) = credentials(&state).map_err(|_| "STALE_TARGET")?;
+                office
+                    .service
+                    .queue_image(user, device, &f.body.relay_id, Some(index))
+                    .map_err(|_| INVALID)?
+            };
+            let bytes = download(request).await?;
+            Ok((source, bytes))
+        };
+        let receive = async {
+            let mut photos = Photos::default();
+            let mut incoming = stream::iter(sources.into_iter().enumerate())
+                .map(fetch)
+                .buffered(2);
+            while let Some(next) = incoming.next().await {
+                let (source, bytes) = next?;
+                match source {
+                    Source::Retain { handle } => photos.retain(handle)?,
+                    Source::Upload { reference } => {
+                        photos.push(content_hash(&reference).ok_or(INVALID)?.to_owned(), bytes)?
+                    }
                 }
             }
-        }
-        let state = office.session.lock().await;
-        if !self.photo_authorized(store, &state, a) {
+            Ok::<_, &'static str>(photos)
+        };
+        let photos = tokio::time::timeout_at(a.deadline.into(), receive)
+            .await
+            .map_err(|_| MISSING)??;
+        let state = tokio::time::timeout_at(a.deadline.into(), office.session.read())
+            .await
+            .map_err(|_| "STALE_TARGET")?;
+        if !self.photo_authorized(store, &state, a) || !runtime.matches_history_view(a.target) {
             return Err("STALE_TARGET");
+        }
+        if let Some(receipt) = runtime.photo_check(store, a, &op, &hashes)? {
+            return Ok(receipt);
         }
         match op {
             Intent::Submit {
@@ -214,17 +229,14 @@ pub(super) fn preview(
     store: &Store,
     runtime: &Runtimes,
     a: &Access,
-    f: &Frame,
+    f: &Operation,
 ) -> (Vec<u8>, Option<Preview>) {
-    serde_json::from_value::<Preview>(f.queue.clone())
+    serde_json::from_value::<Preview>(f.body.queue.clone())
         .ok()
         .filter(|p| {
             p.op == "preview"
                 && p.queue_id == a.queue_id()
                 && valid_handle(&p.resource_id)
-                && f.question_id.is_empty()
-                && f.selections.is_empty()
-                && f.notes.is_empty()
                 && (1..=MAX_SAFE).contains(&p.item_revision)
         })
         .and_then(|p| {
@@ -241,7 +253,7 @@ pub(super) async fn send_preview(
     a: &Access,
     bytes: Vec<u8>,
 ) -> Result<()> {
-    if !a.lease.live() || Instant::now() >= a.deadline {
+    if !a.lease.live() || steady() >= a.deadline {
         return Err(Issue::Stale);
     }
     let send = request

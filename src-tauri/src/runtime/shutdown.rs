@@ -75,6 +75,7 @@ impl Runtimes {
     /// handles; concurrent callers cannot mistake an empty public map for success.
     pub fn shutdown(&self) -> bool {
         self.manager.shutdown();
+        self.browsers.shutdown();
         let until = Instant::now() + REAP_LIMIT;
         let mut registry = locked(&self.registry);
         registry.seal();
@@ -97,6 +98,12 @@ impl Runtimes {
                     Err(TryLockError::WouldBlock) => return true,
                 };
                 area.retiring = true;
+                // A callback worker can outlive the pipe while waiting for the peer. Cancel it
+                // explicitly; its durable receipt, if any, remains pending for local review.
+                if let Some(stream) = &mut area.stream {
+                    stream.http.fetches.clear();
+                    stream.http.references.clear();
+                }
                 area.relay.take();
                 if let Some(process) = area.take_process() {
                     processes.push((area.key(), process));

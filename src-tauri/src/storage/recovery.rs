@@ -82,9 +82,11 @@ pub struct AreaView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_model: Option<super::ModelKey>,
     pub image_tools: Option<super::images::View>,
-    /// Third-party calls the user still has to look into. Filled in with the runtime's help.
+    /// Known calls only. A read failure must not look like an empty review list.
     #[serde(skip_serializing_if = "is_zero")]
     pub lost_calls: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub receipts_unavailable: bool,
     pub image_context: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_todos: Option<crate::runtime::NativeTodos>,
@@ -167,6 +169,8 @@ pub struct ItemView {
     pub display_anchor: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_turn: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submitted_at_ms: Option<u64>,
     /// Committed workflow cursor and maintenance status, never additional queue items.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow_done: Option<u64>,
@@ -200,6 +204,8 @@ pub struct PendingReport {
     pub queue_id: Uuid,
     pub execution_id: String,
     pub envelope: Value,
+    /// Where its message was authorized, as the result says it.
+    pub provenance: Option<Value>,
 }
 
 /// Check redundant routing metadata, if present, against the file owner rather than trusting the payload.
@@ -558,6 +564,7 @@ fn queue_view(queue: &Queue, results: &Results<'_>, id: Uuid, area: Area) -> Res
             display_turn: raw["displayTurn"]
                 .as_u64()
                 .filter(|n| (1..=1_000_000).contains(n)),
+            submitted_at_ms: raw["submittedAtMs"].as_u64(),
             flow_done: raw["flowDone"].as_u64(),
             flow_status: crate::runtime::task_mcp::display(raw)?,
             plan: crate::runtime::task_mcp::plan(raw)?,
@@ -729,7 +736,10 @@ impl Store {
             .iter()
             .find(|m| Some(m.id) == selected && m.enabled)
             .map(|m| m.settings.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| super::ModelSettings {
+                context_length: catalog.default_context_length(),
+                ..Default::default()
+            });
         let permission = prefs.policy()?.permission_mode;
         let session = self.session(prepared.project_id, prepared.chat_area)?;
         let (context, queue) = session.launch_snapshot()?;
@@ -803,6 +813,25 @@ impl Store {
         Ok(messages)
     }
 
+    /// Whether finished work that a phone has not heard about is all that keeps this chat open. It only explains a refused
+    /// switch, which decides under its own locks.
+    pub fn waits_for_delivery(&self, id: Uuid, area: Area) -> bool {
+        self.session(id, area)
+            .and_then(|session| session.report_snapshot())
+            .is_ok_and(|q| q.head.is_none() && q.items.is_empty() && !q.pending_reports.is_empty())
+    }
+
+    /// The queue of an open project that is not being closed. Its folder may be gone: what a phone has not heard is not in
+    /// there.
+    pub(crate) fn outbox_queue(&self, id: Uuid, area: Area) -> Result<Queue> {
+        let _guard = lock(&self.projects)?;
+        let project = self.project(id)?;
+        if project.state != ProjectState::Open || project.removed || project.closing.is_some() {
+            return Err(Error::ProjectBusy);
+        }
+        self.session(id, area)?.request_queue()
+    }
+
     /// Read the outbox independently of launch and display. Keep every original report until matched ACK.
     pub fn pending_reports(&self, id: Uuid, area: Area) -> Result<Vec<PendingReport>> {
         let queue = self.session(id, area)?.report_snapshot()?;
@@ -837,6 +866,7 @@ impl Store {
                 queue_id: queue.queue_id,
                 execution_id: execution.into(),
                 envelope: envelope.clone(),
+                provenance: result.get("sharedProvenance").cloned(),
             });
         }
         Ok(pending)
@@ -963,6 +993,7 @@ impl Startup {
             policy: prepared.preferences.policy().ok(),
             image_tools: store.image_config().ok(),
             lost_calls: 0,
+            receipts_unavailable: false,
             image_context: context,
             image_model: catalog
                 .as_ref()

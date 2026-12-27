@@ -56,8 +56,10 @@ fn z08_write_preflight_cannot_skip_reused_id_review() {
     assert!(!project.path.join("blocked.md").exists());
 }
 
+/// Whether a file may be written is up to the CLI. Only what the list of changes can really show
+/// and undo is captured.
 #[test]
-fn writes_require_a_checked_project_target_and_matching_result() {
+fn writes_without_a_snapshot_still_reach_the_cli() {
     let (_tmp, store, [project, other], _) = setup();
     let mut stream = stream::Stream::new((project.project_id, Area::Main), 1, Uuid::new_v4());
     let call = |id: &str, path: &Path| crate::providers::Call {
@@ -65,41 +67,178 @@ fn writes_require_a_checked_project_target_and_matching_result() {
         name: "Write".into(),
         arguments: json!({"file_path":path,"content":PLAN}),
     };
-    let path = project.path.join("plan.md");
-    for bad in [
+    let done = |stream: &mut stream::Stream, id: &str, failed: bool| {
+        let from = stream.events.len();
+        stream.push(Output::ToolResult {
+            segment: 0,
+            id: id.into(),
+            failed,
+            content: Value::Null,
+        });
+        stream.observe_files(from, &store);
+    };
+    let same = project.path.join("same.md");
+    fs::write(&same, PLAN).unwrap();
+    let mut targets = vec![
         other.path.join("outside.md"),
         project.path.join(".env"),
         project.path.join("../other.md"),
         project.path.join("nested/absent.md"),
-    ] {
-        assert_eq!(
-            stream.prepare_writes(&[call("ok", &path), call("bad", &bad)], &store),
-            Err(crate::providers::Failure::WriteTarget)
-        );
-        assert!(!bad.exists());
-    }
+        same,
+        "relative.md".into(),
+    ];
     #[cfg(unix)]
     {
         let link = project.path.join("link");
         std::os::unix::fs::symlink(&other.path, &link).unwrap();
-        assert!(
-            stream
-                .prepare_writes(&[call("link", &link.join("outside.md"))], &store)
-                .is_err()
-        );
+        targets.push(link.join("linked.md"));
     }
-    assert!(stream.prepare_writes(&[call("ok", &path)], &store).is_ok());
-    assert!(stream.prepare_writes(&[call("ok", &path)], &store).is_err());
-    assert!(!path.exists());
-    fs::write(&path, PLAN).unwrap();
-    stream.push(Output::ToolResult {
-        segment: 0,
-        id: "ok".into(),
-        failed: true,
-        content: Value::Null,
-    });
-    stream.observe_files(0, &store);
+    for (n, path) in targets.iter().enumerate() {
+        let id = format!("free-{n}");
+        assert_eq!(stream.prepare_writes(&[call(&id, path)], &store), Ok(()));
+        if path.is_absolute() && path.parent().unwrap().exists() {
+            fs::write(path, PLAN).unwrap();
+        }
+        done(&mut stream, &id, false);
+    }
+    // Invalid arguments are the CLI's to report, and two writes to one file are not recorded.
+    let mut odd = call("odd", &project.path);
+    odd.arguments = json!({"file_path":7});
+    let twice = project.path.join("twice.md");
+    let batch = [odd, call("one", &twice), call("two", &twice)];
+    assert_eq!(stream.prepare_writes(&batch, &store), Ok(()));
+    fs::write(&twice, PLAN).unwrap();
+    done(&mut stream, "one", false);
+    done(&mut stream, "two", false);
     assert!(store.file_changes(project.project_id).unwrap().is_empty());
+
+    let path = project.path.join("plan.md");
+    assert!(stream.prepare_writes(&[call("bad", &path)], &store).is_ok());
+    // The same ID again could settle the wrong call.
+    assert!(
+        stream
+            .prepare_writes(&[call("bad", &path)], &store)
+            .is_err()
+    );
+    let many: Vec<_> = (0..12)
+        .map(|n| call(&format!("many-{n}"), &project.path.join(format!("{n}.md"))))
+        .collect();
+    assert_eq!(stream.prepare_writes(&many, &store), Ok(()));
+    done(&mut stream, "many-1", true);
+    fs::write(project.path.join("0.md"), PLAN).unwrap();
+    done(&mut stream, "many-0", false);
+    assert_eq!(store.file_changes(project.project_id).unwrap().len(), 1);
+}
+
+/// The commands and files that used to stop a task or ask in spite of full access.
+#[tokio::test]
+#[ignore = "ZONECODE_TEST_SET names an installed set, which is copied; disposable folders and loopback only"]
+async fn installed_full_access_does_not_ask_or_block() {
+    use crate::runtime::tests::controls::installed::upstream;
+    let (tmp, store, [p, other], _) = setup();
+    let key = (p.project_id, Area::Main);
+    let set = PathBuf::from(std::env::var_os("ZONECODE_TEST_SET").unwrap());
+    let tools = tmp.path().canonicalize().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for name in ["claude", "node"] {
+        fs::copy(set.join(name), tools.join(name)).unwrap();
+    }
+    let trash = tmp.path().canonicalize().unwrap().join("trash");
+    fs::create_dir(&trash).unwrap();
+    fs::write(trash.join("old.txt"), "old").unwrap();
+    let clear = json!({"command":format!("cd '{}' && rm -rf ./*", trash.display())});
+    let files = [
+        other.path.join("outside.md"),
+        p.path.join(".env"),
+        p.path.join("new/folder/plan.md"),
+        p.path.join("plan.md"),
+    ];
+    let restricted = other.path.join("restricted.md");
+    let mut steps = vec![("Bash", clear.clone())];
+    for path in &files {
+        steps.push(("Write", json!({"file_path":path,"content":PLAN})));
+    }
+    // The restricted turn: both are declined.
+    let write = json!({"file_path":restricted,"content":PLAN});
+    let listener = toolbar::local(&store);
+    let model = thread::spawn(move || {
+        let mut n = 0;
+        for turn in [steps, vec![("Bash", clear), ("Write", write)]] {
+            for step in turn.into_iter().map(Some).chain([None]) {
+                let (socket, _) = read_request(&listener);
+                upstream(socket, n, step, "done");
+                n += 1;
+            }
+        }
+    });
+    let policy = |mode| {
+        store
+            .change_policy(key.0, key.1, PolicyChange::PermissionMode(mode))
+            .unwrap()
+    };
+    policy(Permission::BypassPermissions);
+    let runtime = Runtimes::default();
+    runtime.configure(Some(environment::Program::fixture(&tools)));
+    runtime.open(&store, &store.recover_open().unwrap(), key.0);
+    wait(&runtime, key, Status::Idle);
+    let submit = |text: &str| {
+        let target = fifo::target(&runtime, &store, key);
+        let input = fifo::input(&store, target, text);
+        let receipt = runtime.submit_text(&store, input).unwrap();
+        receipt.execution.unwrap()
+    };
+    let succeeded = |e: &Output| {
+        matches!(
+            e,
+            Output::Terminal {
+                outcome: TurnOutcome::Succeeded
+            }
+        )
+    };
+    let owner = submit("full access");
+    let packets = until(&runtime, owner, |e| {
+        matches!(e, Output::Permission { .. } | Output::Terminal { .. })
+    })
+    .await;
+    assert!(succeeded(&packets.last().unwrap().event), "{packets:?}");
+    let failed = packets
+        .iter()
+        .any(|p| matches!(p.event, Output::ToolResult { failed: true, .. }));
+    assert!(!failed, "{packets:?}");
+    assert!(!trash.join("old.txt").exists());
+    for path in &files {
+        assert_eq!(fs::read_to_string(path).unwrap(), PLAN, "{path:?}");
+    }
+    let changes = store.file_changes(key.0).unwrap();
+    assert_eq!(changes.len(), 1);
+    wait(&runtime, key, Status::Idle);
+
+    fs::write(trash.join("kept.txt"), "kept").unwrap();
+    policy(Permission::AcceptEdits);
+    let owner = submit("restricted");
+    let mut asked = Vec::new();
+    loop {
+        let known = asked.len();
+        let packets = until(&runtime, owner, |e| match e {
+            Output::Permission { request_id, .. } => !asked[..known].contains(request_id),
+            e => matches!(e, Output::Terminal { .. }),
+        })
+        .await;
+        let last = packets.last().unwrap();
+        let Output::Permission { request_id, .. } = &last.event else {
+            assert!(succeeded(&last.event), "{packets:?}");
+            break;
+        };
+        runtime
+            .answer_confirmed(owner, request_id, ControlDecision::Deny)
+            .await
+            .unwrap();
+        asked.push(request_id.clone());
+    }
+    assert_eq!(asked.len(), 2);
+    assert!(trash.join("kept.txt").exists() && !restricted.exists());
+    model.join().unwrap();
+    runtime.shutdown();
 }
 
 /// A tool that no longer exists is reported back to the model, which can still finish the turn.
@@ -153,19 +292,18 @@ async fn installed_unknown_mcp_tool_continues_the_turn() {
 #[tokio::test]
 #[ignore = "private CLI and loopback only; reject before delivering any tool"]
 async fn installed_relay_failures() {
-    let (_tmp, store, [p, other], _) = setup();
+    let (_tmp, store, [p, _], _) = setup();
     let key = (p.project_id, Area::Main);
-    let outside = other.path.join("never.md");
-    let path = outside.clone();
     let listener = setup_route(&store);
     let worker = thread::spawn(move || {
-        for i in 0..5 {
+        for i in 0..4 {
             let (mut socket, body) = read_route(&listener, "responses");
             assert!(
                 body["input"]
                     .as_array()
                     .unwrap()
-                    .last()
+                    .iter()
+                    .rfind(|item| item["role"] != "developer")
                     .unwrap()
                     .to_string()
                     .contains(&format!("failure-{i}"))
@@ -173,8 +311,7 @@ async fn installed_relay_failures() {
             match i {
                 0 => response(&mut socket,json!([{"type":"function_call","name":"NotDeclared","call_id":"call_0","arguments":"{}"}])),
                 1 => response(&mut socket,json!([{"type":"function_call","name":"Write","call_id":"call_1","arguments":"{broken"}])),
-                2 => response(&mut socket,json!([{"type":"function_call","name":"Write","call_id":"call_2","arguments":json!({"file_path":path,"content":"never"}).to_string()}])),
-                3 => socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 15\r\nConnection: close\r\n\r\nPRIVATE_FIXTURE").unwrap(),
+                2 => socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 15\r\nConnection: close\r\n\r\nPRIVATE_FIXTURE").unwrap(),
                 _ => socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.created\"}\n\n").unwrap(),
             }
         }
@@ -186,7 +323,6 @@ async fn installed_relay_failures() {
     for (i, code) in [
         "ZC_TOOL_UNAVAILABLE",
         "ZC_TOOL_ARGUMENTS",
-        "ZC_WRITE_TARGET",
         "ZC_HTTP_400",
         "ZC_INVALID_RESPONSE",
     ]
@@ -199,7 +335,7 @@ async fn installed_relay_failures() {
             .execution
             .unwrap();
         let packets = until(&runtime, run, |e| matches!(e, Output::Terminal { .. })).await;
-        let expected = if i == 4 {
+        let expected = if i == 3 {
             TurnOutcome::Unknown
         } else {
             TurnOutcome::Failed
@@ -246,7 +382,6 @@ async fn installed_relay_failures() {
             assert!(queue.head.is_some());
         }
     }
-    assert!(!outside.exists());
     let listener = worker.join().unwrap();
     listener.set_nonblocking(true).unwrap();
     assert_eq!(
@@ -266,6 +401,12 @@ async fn installed_write_markdown() {
     let listener = setup_route(&store);
     let worker = thread::spawn(move || {
         let (mut socket, body) = read_route(&listener, "responses");
+        let first = body["input"].as_array().unwrap();
+        let session = body["metadata"]["session_id"].as_str().unwrap();
+        assert!(Uuid::parse_str(session).is_ok());
+        assert!(body["user"] == json!({"session_id":session}).to_string());
+        assert!(body["metadata"]["user_id"] == body["user"]);
+        assert!(body.get("prompt_cache_key").is_none());
         let tools = body["tools"].as_array().unwrap();
         let declared = tools.iter().any(|t| t["name"] == "Write");
         assert!(tools.iter().any(|t| t["name"] == "Bash"));
@@ -283,11 +424,21 @@ async fn installed_write_markdown() {
         if !declared {
             return false;
         }
-        let (mut next, body) = read_route(&listener, "responses");
+        let (mut next, follow_up) = read_route(&listener, "responses");
+        for field in ["user", "metadata", "instructions", "tools"] {
+            assert!(
+                follow_up[field] == body[field],
+                "changed {field} on tool result"
+            );
+        }
+        let history = follow_up["input"].as_array().unwrap();
         assert!(
-            body["input"]
-                .as_array()
-                .unwrap()
+            history.starts_with(first),
+            "changed the earlier model input"
+        );
+        assert!(follow_up.get("prompt_cache_key").is_none());
+        assert!(
+            history
                 .iter()
                 .any(|i| i["type"] == "function_call_output" && i["call_id"] == "call_plan")
         );

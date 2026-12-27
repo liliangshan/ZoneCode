@@ -103,6 +103,11 @@ impl Program {
         self
     }
 
+    /// Only use a CLI transcript format verified against the installed private CLI.
+    pub fn transcript_version(&self) -> Option<String> {
+        self.cli_version.as_ref().map(ToString::to_string)
+    }
+
     /// Older CLIs miss tool list changes and run tools that have been switched off.
     /// Ordinary chat still works with them, so only third-party tools are withheld.
     pub fn supports_mcp(&self) -> bool {
@@ -420,6 +425,7 @@ impl Runtimes {
     }
     /// Select only for future launches. Running, waiting and initialized areas retain their original handles.
     pub fn configure(&self, program: Option<Program>) {
+        self.browsers.use_program(program.clone());
         locked(&self.registry).program = program;
     }
     /// Retry only dormant slots in still-open projects.

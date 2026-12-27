@@ -310,7 +310,7 @@ fn tools(standalone: bool) {
             RequestSignal::Response(&msg),
         );
         s.prepare_writes(&answer.calls, &run.store).unwrap();
-        s.bind_calls(request, &answer.calls, &run.store, false);
+        s.bind_calls(request, &answer.calls, &run.store, false, None);
         s.observe_request(
             run.owner,
             request,

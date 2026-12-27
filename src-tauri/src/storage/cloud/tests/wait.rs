@@ -129,6 +129,9 @@ async fn relay(case: Case) {
                     &mut Default::default(),
                     || panic!("unlock failure must not change channels"),
                     |signal| {
+                        if matches!(signal, RequestSignal::Prepared(_)) {
+                            return Ok(());
+                        }
                         if matches!(signal, RequestSignal::Sending) {
                             sends.fetch_add(1, SeqCst);
                         }

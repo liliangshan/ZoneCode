@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { widen } from './dockPanel';
 
 /** Drive the real React/iframe controls with an IPC recorder; never treat this as native WebView evidence. */
 async function shell(page: Page) {
@@ -44,16 +45,41 @@ async function shell(page: Page) {
     } });
   });
   await page.setViewportSize({width:1460,height:850});
-  await page.goto('/'); await page.locator('[data-area=main]').first().click();
+  await page.goto('/');
+  // The file toolbar no longer launches this panel. Seed an already-open tab in this
+  // isolated Vite test page so the preview lifecycle is still exercised independently.
+  await page.locator('[data-area=main]').first().waitFor();
+  await page.evaluate(async () => {
+    const module = '/src/shell/dock/model.ts';
+    const { emptyDock } = await import(module);
+    emptyDock.tabs = [{id:'preview'}];
+  });
+  await page.locator('[data-area=main]').first().click();
   const draft = page.frameLocator('iframe').locator('[data-role=composer]');
   await draft.fill('保留草稿和选区'); await draft.evaluate((e:HTMLTextAreaElement) => e.setSelectionRange(2,4));
   const panel = page.locator('.page-preview');
   const button = (name:string) => panel.getByRole('button', {name,exact:true});
   const calls = () => page.evaluate(() => Reflect.get(window,'previewCalls') as any[]);
-  const toggle = page.getByRole('button',{name:'浏览器预览',exact:true});
+  const toggle = page.getByRole('tab',{name:'浏览器预览',exact:true});
   await toggle.hover(); await toggle.click(); await expect(panel).toBeVisible();
+  await page.evaluate(async () => {
+    const module = '/src/shell/dock/model.ts';
+    (await import(module)).emptyDock.tabs = [];
+  });
   return {draft,panel,button,calls,errors};
 }
+
+test('Preview panel: picked code stays literal and invalid text is rejected', async ({page}) => {
+  const {panel, errors, calls} = await shell(page);
+  const code = '<script>throw new Error("never run")</script>\n<h1>River walks</h1>';
+  const picker = panel.locator('.source-preview input');
+  await picker.setInputFiles({ name: 'site.html', mimeType: 'text/html', buffer: Buffer.from(code) });
+  await expect(panel.locator('.source-preview pre')).toHaveText(code);
+  await expect(panel.locator('.source-preview script')).toHaveCount(0);
+  await picker.setInputFiles({ name: 'binary.txt', mimeType: 'text/plain', buffer: Buffer.from([0xff,0xff]) });
+  await expect(panel.locator('.source-preview [role=alert]')).toBeVisible();
+  expect(await calls()).toEqual([]); expect(errors).toEqual([]);
+});
 
 test('Preview shell: bound geometry, navigation, hide, resume, project change and draft', async ({page},info) => {
   const {draft,panel,button,calls,errors} = await shell(page);
@@ -61,7 +87,8 @@ test('Preview shell: bound geometry, navigation, hide, resume, project change an
   await button('打开网页').hover();
   if (info.project.name==='chromium') await page.screenshot({path:info.outputPath('entry.png')});
   await button('打开网页').click();
-  await expect.poll(async () => (await calls())[0]?.bounds.width).toBeGreaterThan(640);
+  await widen(page);
+  await expect.poll(async () => (await calls()).at(-1)?.bounds?.width).toBeGreaterThan(640);
   await button('手机宽度').click();
   await expect.poll(async () => (await calls()).at(-1)?.bounds?.width).toBe(360);
   await button('读取页面').click(); await expect(panel).toContainText('Weekend walks');
@@ -71,7 +98,7 @@ test('Preview shell: bound geometry, navigation, hide, resume, project change an
   await button('截图').click(); await expect(panel.getByRole('alert')).toContainText('未取得');
   await panel.getByRole('textbox').fill('other.html'); await button('打开网页').click();
   for (const name of ['后退','前进','刷新']) await button(name).click();
-  await page.getByRole('button',{name:'关闭项目工具'}).click(); await expect(panel).toBeHidden();
+  await page.getByRole('button',{name:'收起右栏'}).click(); await expect(panel).toBeHidden();
   await expect.poll(async () => (await calls()).at(-1)?.kind).toBe('hide');
   await expect(draft).toHaveValue('保留草稿和选区');
   expect(await draft.evaluate((e:HTMLTextAreaElement)=>[e.selectionStart,e.selectionEnd])).toEqual([2,4]);
@@ -90,7 +117,7 @@ test('Preview shell: bound geometry, navigation, hide, resume, project change an
   expect(records.filter(v=>v.kind==='click')).toHaveLength(1);
   expect(new Set(records.map(v=>v.sessionId)).size).toBe(1);
   expect(records.map(v=>v.kind)).toEqual(expect.arrayContaining(['navigate','back','forward','reload','hide','layout','capture','close']));
-  await expect(panel).not.toContainText('Packing checklist'); expect(errors).toEqual([]);
+  await expect(panel).toHaveCount(0); await expect(page.locator('.inspector')).not.toContainText('Packing checklist'); expect(errors).toEqual([]);
 });
 
 test('Preview shell: unavailable project entry and narrow controls keep the original draft', async ({page},info) => {
@@ -108,7 +135,7 @@ test('Preview shell: unavailable project entry and narrow controls keep the orig
   await expect.poll(()=>panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
   await button('关闭网页').click(); await expect(panel.locator('.preview-slot')).toHaveCount(0);
   expect((await calls()).filter(v=>v.kind==='open')).toHaveLength(3);
-  await page.getByRole('button',{name:'关闭项目工具'}).click(); await expect(draft).toHaveValue('保留草稿和选区'); expect(errors).toEqual([]);
+  await page.getByRole('button',{name:'收起右栏'}).click(); await expect(draft).toHaveValue('保留草稿和选区'); expect(errors).toEqual([]);
 });
 
 test('Observer: same visible document, mobile handoff, console, stale controls and native browser screenshot', async ({page},info) => {

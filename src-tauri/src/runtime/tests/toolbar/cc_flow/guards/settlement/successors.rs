@@ -430,7 +430,7 @@ fn rh4_same_version_ack_preserves_delayed_ticket() {
         let g = prepare(Task::Plain);
         let proof = Arc::new(());
         let deadline = Instant::now() + Duration::from_secs(30);
-        let clock = Arc::new(Mutex::new(deadline));
+        let clock = Arc::new(Mutex::new(deadline.into()));
         let access = Access {
             target: g.t,
             socket: Uuid::new_v4(),
@@ -439,7 +439,9 @@ fn rh4_same_version_ack_preserves_delayed_ticket() {
             models: false,
             lease: Lease {
                 scope: "fixture".into(),
+                provenance: None,
                 account: Arc::downgrade(&proof),
+                link: Arc::downgrade(&proof),
                 connection: Arc::downgrade(&clock),
                 expires: u64::MAX,
             },

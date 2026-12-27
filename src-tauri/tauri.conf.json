@@ -24,8 +24,8 @@
     ],
     "security": {
       "capabilities": ["main"],
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; object-src 'none'; frame-src 'self'; base-uri 'none'",
-      "devCsp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-src 'self'; base-uri 'none'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: zcfile: http://zcfile.localhost; media-src 'self' zcfile: http://zcfile.localhost; style-src 'self'; object-src 'none'; frame-src 'self' zcfile: http://zcfile.localhost; base-uri 'none'",
+      "devCsp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: zcfile: http://zcfile.localhost; media-src 'self' zcfile: http://zcfile.localhost; object-src 'none'; frame-src 'self' zcfile: http://zcfile.localhost; base-uri 'none'"
     }
   },
   "bundle": {

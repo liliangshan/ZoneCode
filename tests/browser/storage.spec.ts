@@ -9,7 +9,7 @@ async function desktopContract(page: Page, failure?: 'read' | 'write') {
   const projectId = '3f96be86-8d74-443c-aba2-974c65ca691e';
   let preferences: NativePreferences = {
     schemaVersion: 1, theme: 'dark', language: null, size: 'normal', uiFont: 'system', chatFont: 'inherit',
-    startup: false, finished: false, question: true, authorization: false, shortcuts: { send: 'Enter' },
+    startup: false, finished: false, question: true, authorization: false, browserUpload: 'ask', shortcuts: { send: 'Enter' },
   };
   await page.exposeFunction('storageContract', async (command: string, args: { preferences: NativePreferences; provider: Provider }) => {
     calls.push(command);

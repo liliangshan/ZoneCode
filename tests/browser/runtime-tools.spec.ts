@@ -123,6 +123,7 @@ async function workspace(page:Page, options:{language?:string;theme?:string;lock
           startup:false,finished:false,question:false,authorization:false,shortcuts:{}}:null;
         if(command==='list_providers'||command==='runtime_states')return [];
         if(command==='load_area')return {...args,state:'open',messages:[],draft:{text:'',attachments:[]},queue:{queueId:'22222222-2222-4222-8222-222222222222',version:1,paused:null,items:[]}};
+        if(command==='list_files' && args.path==='')return [{name:'index.html',directory:false}];
         if(command==='preview_action')return;
         if(command==='runtime_versions')return {coreVersion:'1.61.1',chromium:'149.0.7827.55',components:installed,browser:null,updated:false};
         if(command==='check_environment_updates'){fixture.checks++;if(fixture.fail)throw 'offline';return fixture.result;}
@@ -151,15 +152,15 @@ test('Update prompt: delayed check, right panel, settings page, progress and com
   await expect(gearDot).toHaveCount(0);
   const [foot,box]=[await page.locator('.sidebar-foot').boundingBox(),await notice.boundingBox()];
   expect(Math.abs(foot!.y-box!.y)).toBeLessThanOrEqual(1);expect(Math.abs(foot!.y+foot!.height-box!.y-box!.height)).toBeLessThanOrEqual(1);
-  // A native page covers its slot exactly, so the slot has to end above the prompt.
-  const preview=page.getByRole('button',{name:'浏览器预览',exact:true});
-  await preview.click();await page.locator('.page-preview').getByRole('button',{name:'打开网页',exact:true}).click();
-  await expect(page.locator('.page-preview')).toHaveAttribute('data-open','true');
-  const [slot,above]=[await page.locator('.preview-slot').boundingBox(),await notice.boundingBox()];
-  expect(slot!.height).toBeGreaterThan(200);expect(slot!.y+slot!.height).toBeLessThanOrEqual(above!.y);
+  // A native page covers its slot exactly. The prompt stays in the overview, and the dot takes over on another tab.
+  await page.getByRole('treeitem',{name:'index.html',exact:true}).click();
+  await expect(page.locator('.source-view .preview-slot')).toHaveAttribute('aria-busy','false');
+  const [slot,side]=[await page.locator('.preview-slot').boundingBox(),await page.locator('.inspector').boundingBox()];
+  expect(slot!.height).toBeGreaterThan(200);expect(slot!.y+slot!.height).toBeLessThanOrEqual(side!.y+side!.height);
+  await expect(notice).toBeHidden();await expect(gearDot).toBeVisible();
   if(info.project.name==='chromium')await page.screenshot({path:info.outputPath('preview.png')});
-  await page.locator('.page-preview').getByRole('button',{name:'关闭网页',exact:true}).click();await preview.click();
-  await notice.locator('.runtime-notice-open').hover();
+  await page.getByRole('button',{name:'关闭标签 · index.html',exact:true}).click(); await expect(page.getByRole('tab',{name:'文件目录',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(gearDot).toHaveCount(0);await notice.locator('.runtime-notice-open').hover();
   if(info.project.name==='chromium')await page.screenshot({path:info.outputPath('prompt.png')});
   await notice.locator('.runtime-notice-open').click();
   const card=page.locator('.runtime-tools');await expect(page.locator('[data-category=runtime]')).toHaveAttribute('aria-current','page');
@@ -181,7 +182,7 @@ test('Update prompt: Later, reload, a newer version, hidden panel and offline ch
   const {notice,fixture,gearDot,errors}=await workspace(page);
   await page.clock.runFor(10500);await expect(gearDot).toBeVisible();await expect(notice).toHaveCount(0);
   await page.locator('[data-area=main]').first().click();await expect(notice).toBeVisible();await expect(gearDot).toHaveCount(0);
-  await page.getByRole('button',{name:'关闭项目工具'}).click();await expect(notice).toBeHidden();await expect(gearDot).toBeVisible();
+  await page.getByRole('button',{name:'收起右栏'}).click();await expect(notice).toBeHidden();await expect(gearDot).toBeVisible();
   await page.reload();await page.locator('[data-area=main]').first().click();await page.clock.runFor(10500);
   await notice.getByRole('button',{name:'稍后'}).click();await expect(notice).toHaveCount(0);await expect(gearDot).toBeVisible();
   await page.reload();await page.locator('[data-area=main]').first().click();await page.clock.runFor(10500);

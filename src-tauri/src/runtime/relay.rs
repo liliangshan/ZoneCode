@@ -1,7 +1,10 @@
 //! Private CLI transport. Each process generation gets a different loopback port and random access token.
 //! The renderer never discovers these endpoints. A retry cannot claim an already consumed request.
 use super::{Failure, Instance, Status, locked};
-use crate::providers::{Failure as ProviderFailure, ResponseProgress};
+use crate::providers::web_search;
+use crate::providers::{
+    Failure as ProviderFailure, InstructionLayout, ModelRole, ResponseProgress,
+};
 use ring::{hmac, rand::SystemRandom};
 use serde_json::Value;
 use std::{
@@ -17,6 +20,7 @@ use tokio::{
 use uuid::Uuid;
 
 mod chat_identity;
+mod copies;
 
 type Slot = Weak<Mutex<Instance>>;
 /// Never relay credentials, upstream error bodies or private tool arguments.
@@ -130,10 +134,37 @@ impl Relay {
     }
 }
 
+/// The CLI's feature declarations. Fields in its body depend on them, so they travel as the SDK's own
+/// `betas` parameter. Only plain names pass; this header never carries credentials.
+fn beta_names(value: &[u8], names: &mut Vec<Value>) {
+    let text = std::str::from_utf8(value).unwrap_or_default();
+    let plain = |s: &&str| {
+        (1..=128).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    names.extend(
+        text.split(',')
+            .map(str::trim)
+            .filter(plain)
+            .map(Value::from)
+            .take(64usize.saturating_sub(names.len())),
+    );
+}
+
+/// The product name of the CLI that wrote this request, such as `claude-cli/2.1.352 (external, sdk-cli)`.
+fn cli_agent(value: &[u8]) -> Option<&str> {
+    std::str::from_utf8(value).ok().filter(|s| {
+        s.starts_with("claude-cli/") && s.len() <= 256 && s.bytes().all(|b| matches!(b, 32..=126))
+    })
+}
+
 /// Accept only one bounded JSON POST. Never proxy arbitrary paths, headers, tunnels, or control frames.
 async fn read(socket: &mut TcpStream, identity: &Identity) -> Option<Value> {
     let mut data = Vec::with_capacity(8192);
     let mut part = [0u8; 8192];
+    let mut betas = Vec::new();
+    let mut agent = None;
     let (offset, length) = loop {
         let count = socket.read(&mut part).await.ok()?;
         if count == 0 {
@@ -165,6 +196,12 @@ async fn read(socket: &mut TcpStream, identity: &Identity) -> Option<Value> {
                 {
                     return None;
                 }
+                if field.name.eq_ignore_ascii_case("anthropic-beta") {
+                    beta_names(field.value, &mut betas);
+                }
+                if field.name.eq_ignore_ascii_case("user-agent") {
+                    agent = cli_agent(field.value).map(str::to_owned);
+                }
                 if field.name.eq_ignore_ascii_case("content-length") {
                     if size.is_some() {
                         return None;
@@ -192,7 +229,18 @@ async fn read(socket: &mut TcpStream, identity: &Identity) -> Option<Value> {
     }
     data.resize(offset + length, 0);
     socket.read_exact(&mut data[n..]).await.ok()?;
-    serde_json::from_slice(&data[offset..]).ok()
+    let mut body: Value = serde_json::from_slice(&data[offset..]).ok()?;
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("betas");
+        if !betas.is_empty() {
+            fields.insert("betas".into(), betas.into());
+        }
+        fields.remove("cliAgent");
+        if let Some(agent) = agent {
+            fields.insert("cliAgent".into(), agent.into());
+        }
+    }
+    Some(body)
 }
 
 /// Each child must consume a real parent Agent prompt exactly once. Tool continuations
@@ -210,11 +258,14 @@ struct Child {
 enum ChildInput {
     Prompt(String),
     Tools(Vec<String>),
+    /// WebSearch asks the model itself, once per call.
+    Search(String),
 }
 impl Child {
     fn accepts(&self, req: &crate::providers::BoundRequest, body: &Value) -> bool {
         match &self.expected {
             ChildInput::Tools(ids) => req.accepts_cli(body, Some(ids)),
+            ChildInput::Search(query) => web_search::searches(body, query),
             ChildInput::Prompt(prompt) => {
                 body["stream"] == true
                     && body["messages"]
@@ -235,70 +286,176 @@ impl Child {
         }
     }
 }
+impl ChildInput {
+    fn web(call: &crate::providers::Call) -> Option<Self> {
+        let query = call.arguments["query"].as_str()?;
+        (call.name == "WebSearch" && !query.trim().is_empty())
+            .then(|| Self::Search(query.to_owned()))
+    }
+    fn is_web(&self) -> bool {
+        matches!(self, Self::Search(_))
+    }
+}
 fn agent_tool(name: &str) -> bool {
     matches!(name, "Agent" | "SendMessage" | "ListAgents")
 }
 
-/// Newer CLI builds can put native context after a user turn as a system message.
-/// Move only typed text instructions to the existing system prefix. Never match a
-/// prior user turn by skipping an assistant, an image or a tool result.
-fn normalize_system(body: &mut Value) -> bool {
-    let Some(rows) = body.get_mut("messages").and_then(Value::as_array_mut) else {
-        return false;
-    };
-    if !rows.iter().any(|m| m["role"] == "system") {
-        return true;
+pub(crate) fn instruction_layout(
+    request: &crate::providers::BoundRequest,
+    body: &Value,
+    child: bool,
+) -> InstructionLayout {
+    use crate::storage::Protocol;
+    if child || request.identity().2 != ModelRole::Normal || chat_identity::internal(body) {
+        return InstructionLayout::Original;
     }
-    let mut extra = Vec::new();
-    for row in rows.iter().filter(|row| row["role"] == "system") {
-        match &row["content"] {
-            Value::String(s) => extra.push(serde_json::json!({"type":"text","text":s})),
-            // Resuming a pre-upgrade transcript can leave an empty system placeholder.
-            Value::Array(parts)
-                if parts
-                    .iter()
-                    .all(|p| p["type"] == "text" && p["text"].is_string()) =>
-            {
-                extra.extend_from_slice(parts)
+    match request.protocol() {
+        Protocol::V1Response => InstructionLayout::Developer,
+        Protocol::OpenaiCompatible => InstructionLayout::ChatCompletions,
+        Protocol::Anthropic => InstructionLayout::Original,
+    }
+}
+
+/// The ownership checks see only conversation turns. Keep just the validated
+/// reminders and their original indices, never a second copy of the dialogue.
+#[derive(Default)]
+struct Reminders {
+    rows: Vec<(usize, Value)>,
+    tool_update: bool,
+}
+
+impl Reminders {
+    fn take(body: &mut Value) -> Option<Self> {
+        let mut reminders = Self::default();
+        let rows = body.get_mut("messages")?.as_array_mut()?;
+        for (index, row) in rows.iter_mut().enumerate() {
+            if row["role"] != "system" {
+                continue;
             }
-            _ => return false,
+            let mut content = row.get_mut("content")?.take();
+            match &mut content {
+                Value::String(_) => (),
+                Value::Array(parts) => {
+                    // A CLI catalogue update may accompany text. It is not a tool
+                    // declaration; only the separately filtered tools can be sent.
+                    let count = parts.len();
+                    parts.retain(|p| p["type"] != "tool_addition");
+                    if parts.len() != count {
+                        if !parts
+                            .iter()
+                            .any(|p| p["text"].as_str().is_some_and(|s| !s.trim().is_empty()))
+                        {
+                            return None;
+                        }
+                        reminders.tool_update = true;
+                    }
+                    if !parts
+                        .iter()
+                        .all(|p| p["type"] == "text" && p["text"].is_string())
+                    {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+            reminders.rows.push((index, content));
         }
+        if !reminders.rows.is_empty() {
+            rows.retain(|row| row["role"] != "system");
+            if !matches!(
+                body["system"],
+                Value::Null | Value::String(_) | Value::Array(_)
+            ) {
+                return None;
+            }
+        }
+        Some(reminders)
     }
-    // The CLI marks the end of the conversation for caching. When that end is a system
-    // row, keep the mark on the turn itself. Otherwise the shared prefix would differ
-    // between the first request and the following ones.
-    let hint = rows
-        .last()
-        .filter(|row| row["role"] == "system")
-        .and_then(|row| row["content"].as_array()?.last()?.get("cache_control"))
-        .cloned();
-    rows.retain(|row| row["role"] != "system");
-    if let Some(hint) = hint
-        && let Some(turn) = rows.last_mut().filter(|row| row["role"] == "user")
-        && let Some(part) = turn["content"].as_array_mut().and_then(|p| p.last_mut())
-        && (part["type"] != "text" || part["text"].as_str().is_some_and(|s| !s.is_empty()))
-        && let Some(last) = extra.last_mut().and_then(Value::as_object_mut)
-    {
-        last.remove("cache_control");
-        part["cache_control"] = hint;
+
+    /// Select the wire shape only after resolving the unique owner. The child
+    /// shares the parent's bound model, not its instructions or conversation.
+    fn place(
+        self,
+        body: &mut Value,
+        request: &crate::providers::BoundRequest,
+        child: bool,
+    ) -> Option<InstructionLayout> {
+        let layout = instruction_layout(request, body, child);
+        if layout == InstructionLayout::Developer {
+            if !self.rows.is_empty() {
+                let turns = body["messages"].as_array_mut()?;
+                let mut history = Vec::with_capacity(turns.len() + self.rows.len());
+                let mut turns = turns.drain(..);
+                let mut next = 0;
+                for (index, content) in self.rows {
+                    history.extend(turns.by_ref().take(index - next));
+                    next = index + 1;
+                    // A resumed transcript can contain empty system slots.
+                    if !content.as_array().is_some_and(Vec::is_empty) {
+                        history.push(serde_json::json!({"role":"system","content":content}));
+                    }
+                }
+                history.extend(turns);
+                body["messages"] = Value::Array(history);
+            }
+        } else if !self.merge(body) {
+            return None;
+        }
+        Some(layout)
     }
-    // Empty slots contribute no blocks. Validate the original shape without
-    // materializing an absent field or converting an explicit string to blocks.
-    if extra.is_empty() {
-        return matches!(
-            body["system"],
-            Value::Null | Value::String(_) | Value::Array(_)
-        );
+
+    /// Other protocols and internal requests keep their existing system prefix
+    /// and move a trailing cache hint to the last user block as before.
+    fn merge(self, body: &mut Value) -> bool {
+        if self.tool_update {
+            return false;
+        }
+        if self.rows.is_empty() {
+            return true;
+        }
+        let rows = body["messages"].as_array_mut().expect("validated messages");
+        let total = rows.len() + self.rows.len();
+        let hint = self
+            .rows
+            .last()
+            .filter(|(index, _)| *index + 1 == total)
+            .and_then(|(_, parts)| parts.as_array()?.last()?.get("cache_control"))
+            .cloned();
+        let mut extra = Vec::new();
+        for (_, content) in self.rows {
+            match content {
+                Value::String(s) => extra.push(serde_json::json!({"type":"text","text":s})),
+                Value::Array(parts) => extra.extend(parts),
+                _ => return false,
+            }
+        }
+        if let Some(hint) = hint
+            && let Some(turn) = rows.last_mut().filter(|row| row["role"] == "user")
+            && let Some(part) = turn["content"].as_array_mut().and_then(|p| p.last_mut())
+            && (part["type"] != "text" || part["text"].as_str().is_some_and(|s| !s.is_empty()))
+            && let Some(last) = extra.last_mut().and_then(Value::as_object_mut)
+        {
+            last.remove("cache_control");
+            part["cache_control"] = hint;
+        }
+        if extra.is_empty() {
+            return true;
+        }
+        let mut system = match body["system"].take() {
+            Value::Null => Vec::new(),
+            Value::String(s) => vec![serde_json::json!({"type":"text","text":s})],
+            Value::Array(parts) => parts,
+            _ => return false,
+        };
+        system.append(&mut extra);
+        body["system"] = Value::Array(system);
+        true
     }
-    let mut system = match body["system"].take() {
-        Value::Null => Vec::new(),
-        Value::String(s) => vec![serde_json::json!({"type":"text","text":s})],
-        Value::Array(parts) => parts,
-        _ => return false,
-    };
-    system.append(&mut extra);
-    body["system"] = Value::Array(system);
-    true
+}
+
+#[cfg(test)]
+fn normalize_system(body: &mut Value) -> bool {
+    Reminders::take(body).is_some_and(|reminders| reminders.merge(body))
 }
 
 /// Resolve under the original slot lock, then release it before DNS, HTTP, or writing any response.
@@ -308,11 +465,11 @@ pub(super) async fn dispatch(
     owner: super::Execution,
     mut body: Value,
 ) -> bool {
-    if !normalize_system(&mut body) {
+    let Some(reminders) = Reminders::take(&mut body) else {
         return false;
-    }
+    };
     crate::mcp::result::hide_paths(&mut body);
-    let (request, mut cancel, parent, agents, driver, arrived, conversation) = {
+    let (request, mut cancel, parent, agents, driver, arrived, conversation, layout, credentials) = {
         let Some(slot) = weak.upgrade() else {
             return false;
         };
@@ -329,19 +486,23 @@ pub(super) async fn dispatch(
         // Resolve the owner before consuming any candidate. A tool result can
         // match both an Agent invocation and the child's own continuation.
         let main = request.accepts_cli(&body, area.continuation.as_deref());
-        let mut matches = area
-            .agents
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| agents && c.accepts(&request, &body));
+        // One that is still being delivered counts as well, so that its ID stays ambiguous.
+        let mut matches = area.agents.0.iter().enumerate().filter(|(_, c)| {
+            let web = c.expected.is_web();
+            (agents || web) && (!web || c.delivering.is_none()) && c.accepts(&request, &body)
+        });
         let child = matches.next().map(|(i, _)| i);
-        if (main && child.is_some()) || matches.next().is_some() {
+        // Two calls may search for the same words. Each still pays for one request of its own.
+        let web = child.is_some_and(|i| area.agents.0[i].expected.is_web());
+        if (main && child.is_some()) || (!web && matches.next().is_some()) {
             if let Some(stream) = area.stream.as_mut() {
                 stream.flow_review |= stream.has_effect();
             }
             return false;
         }
+        let Some(layout) = reminders.place(&mut body, &request, !main) else {
+            return false;
+        };
         let parent = if main {
             area.request = None;
             area.agents.0.clear();
@@ -360,6 +521,15 @@ pub(super) async fn dispatch(
             return false;
         };
         let child = parent.is_some();
+        let claim = if child || chat_identity::internal(&body) {
+            None
+        } else {
+            area.credential_claim(owner, request.identity().2)
+        };
+        let credentials = body
+            .get_mut("tools")
+            .and_then(Value::as_array_mut)
+            .and_then(|tools| super::credentials::filter(tools, claim));
         let task = area
             .queue
             .as_ref()
@@ -370,10 +540,18 @@ pub(super) async fn dispatch(
                 let name = tool["name"].as_str().unwrap_or_default();
                 // Child calls have no independent write or billing grant. Do not
                 // delegate mutation via shell, another editor or an unknown tool.
+                if child && web {
+                    return true;
+                }
                 if child {
                     return matches!(
                         name,
-                        "Read" | "Glob" | "Grep" | "WebFetch" | "WebSearch" | "ToolSearch"
+                        "Read"
+                            | "Glob"
+                            | "Grep"
+                            | "WebSearch"
+                            | "ToolSearch"
+                            | crate::http_tool::NAME
                     );
                 }
                 if let Some(short) = name.strip_prefix(super::task_mcp::PREFIX) {
@@ -391,7 +569,8 @@ pub(super) async fn dispatch(
                         return false;
                     }
                     // A detached child cannot own a provider route after the parent settles.
-                    if let Some(props) = tool["input_schema"]["properties"].as_object_mut() {
+                    let props = tool.pointer_mut("/input_schema/properties");
+                    if let Some(props) = props.and_then(Value::as_object_mut) {
                         props.remove("run_in_background");
                     }
                 }
@@ -419,10 +598,10 @@ pub(super) async fn dispatch(
             .expect("matched stream")
             .cancel
             .subscribe();
-        if let Some(stream) = area.stream.as_mut().filter(|_| !child)
-            && stream.external.is_some()
-        {
+        // The built-in browser adds pictures even when no third-party server is connected.
+        if let Some(stream) = area.stream.as_mut().filter(|_| !child) {
             stream.image_room = crate::mcp::result::image_room(&body);
+            stream.settle_fetches(&body);
         }
         // The CLI goes on with these results, so they are part of the conversation now.
         let arrived = area
@@ -442,11 +621,28 @@ pub(super) async fn dispatch(
             driver,
             arrived,
             conversation,
+            layout,
+            credentials,
         )
     };
+    let mut copies = copies::Copies::new(driver.clone(), owner, &request, parent.is_some());
     let note = driver.and_then(|store| {
         let project = owner.project_id;
-        crate::mcp::receipts::correct(&store, project, &mut body, &arrived, conversation)
+        let external =
+            crate::mcp::receipts::correct(&store, project, &mut body, &arrived, conversation);
+        let private = conversation.and_then(|scope| {
+            super::credentials::recovery::correct(
+                &store,
+                project,
+                owner.chat_area,
+                scope,
+                &mut body,
+            )
+        });
+        match (external, private) {
+            (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+            (a, b) => a.or(b),
+        }
     });
     let child = parent.is_some();
     let compact = request.identity().2 == crate::providers::ModelRole::Compaction;
@@ -460,18 +656,30 @@ pub(super) async fn dispatch(
     let (mut reader, mut writer) = tokio::io::split(socket);
     let mut extra = [0];
     let mut progress = ResponseProgress::default();
+    let mut cli_closed = false;
+    let mut interrupted = false;
     let result = tokio::select! {biased;
         _=cancel.changed()=>Err(ProviderFailure::Cancelled),
-        _=reader.read(&mut extra)=>Err(ProviderFailure::Network),
-        result=request.relay_checked(body,&mut writer,&mut progress, || {
+        read=reader.read(&mut extra)=>{
+            cli_closed = matches!(read, Ok(0) | Err(_));
+            Err(ProviderFailure::Network)
+        },
+        result=request.relay_with_layout(body,layout,&mut writer,&mut progress, || {
             if let Some(slot)=weak.upgrade(){
                 let mut area=locked(&slot);
                 if area.matches(owner) && let Some(stream)=area.stream.as_mut() { stream.push(super::stream::Output::CloudFallback); }
             }
         }, |signal| {
+            if copies.observe(&signal) {
+                return Ok(());
+            }
             let slot=weak.upgrade().ok_or(ProviderFailure::Cancelled)?;
             let mut area=locked(&slot);
-            if !area.matches(owner) || area.interrupt.is_some() || area.state.status != Status::Running {
+            if !area.matches(owner) || area.state.status != Status::Running {
+                return Err(ProviderFailure::Cancelled);
+            }
+            if area.interrupt.is_some() {
+                interrupted = true;
                 return Err(ProviderFailure::Cancelled);
             }
             if let (Some((call,main)), crate::providers::RequestSignal::Completed(answer))=(&parent,&signal)
@@ -480,11 +688,19 @@ pub(super) async fn dispatch(
                     s.trace.call(call)==Some(*main) && s.trace.is_main_output(*main)) {
                     return Err(ProviderFailure::Cancelled);
                 }
-                area.agents.0.push(Child {
-                    parent_call_id: call.clone(), main:*main, delivering:Some(request_id),
-                    expected:ChildInput::Tools(answer.calls.iter().map(|c|c.id.clone()).collect()),
-                });
+                let next=ChildInput::Tools(answer.calls.iter().map(|c|c.id.clone()).collect());
+                for expected in answer.calls.iter().filter_map(ChildInput::web).chain([next]) {
+                    area.agents.0.push(Child {
+                        parent_call_id: call.clone(), main:*main, delivering:Some(request_id), expected,
+                    });
+                }
             }
+            if let (Some(parent), crate::providers::RequestSignal::Completed(answer))=(&parent,&signal)
+                && let Some(stream)=area.stream.as_mut() {
+                stream.http.bind(request_id,Some(parent.clone()),&answer.calls,None);
+            }
+            let credentials = credentials.as_ref().filter(|claim|
+                matches!(signal, crate::providers::RequestSignal::Completed(_)) && area.current_credential_claim(claim));
             let enabled=area.image_binding.is_some();
             let store=area.driver.clone();
             let stream=area.stream.as_mut().ok_or(ProviderFailure::Cancelled)?;
@@ -494,7 +710,7 @@ pub(super) async fn dispatch(
                     stream.prepare_writes(&answer.calls,&store)?;
                     if !compact {
                         stream.grant_tasks(request_id, &answer.calls)?;
-                        stream.bind_calls(request_id,&answer.calls,&store,enabled);
+                        stream.bind_calls(request_id,&answer.calls,&store,enabled,credentials);
                     }
                 } else if answer.calls.iter().any(|call| call.name == "Write") {
                     return Err(ProviderFailure::WriteTarget);
@@ -509,11 +725,13 @@ pub(super) async fn dispatch(
         ProviderFailure::Http(n) if !(100..=599).contains(&n) => ProviderFailure::Upstream,
         other => other,
     });
-    let issue = result.as_ref().err().map(|error| match error {
+    let failure = result.as_ref().err().copied();
+    let mut issue = failure.map(|error| match error {
         ProviderFailure::Http(status) => format!("ZC_HTTP_{status}"),
         ProviderFailure::ToolUnavailable => "ZC_TOOL_UNAVAILABLE".into(),
         ProviderFailure::ToolArguments => "ZC_TOOL_ARGUMENTS".into(),
         ProviderFailure::WriteTarget => "ZC_WRITE_TARGET".into(),
+        ProviderFailure::Search => "ZC_SEARCH_UNAVAILABLE: this model service returned no web search. It may not support web search or excluded domains.".into(),
         ProviderFailure::Invalid => "ZC_INVALID_RESPONSE".into(),
         ProviderFailure::Network => "ZC_NETWORK".into(),
         ProviderFailure::TooLarge => "ZC_TOO_LARGE".into(),
@@ -524,30 +742,43 @@ pub(super) async fn dispatch(
     if let Some(slot) = weak.upgrade() {
         let mut area = locked(&slot);
         if area.matches(owner) {
+            // An interrupt can close the local CLI socket before its acknowledgement
+            // arrives on stdout. A provider timeout or malformed response is still a loss.
+            let stopping = area.interrupt.is_some()
+                && (cli_closed || progress.cli_write_failed || interrupted);
             if let Some(stream) = area.stream.as_mut() {
                 stream.finish_delivery(request_id, result.is_ok() && !*cancel.borrow());
+                if stopping {
+                    issue = None;
+                    stream.interrupted_relay |= !child;
+                }
                 if let Some(code) = &issue
                     && !child
                 {
                     stream.relay_issue.get_or_insert_with(|| code.clone());
                 }
                 if let Some(attempt) = &mut stream.summary {
-                    match &result {
-                        Ok(_) => attempt.stage = SummaryStage::Boundary,
-                        Err(error) => {
-                            attempt.failure.get_or_insert(*error);
+                    match failure {
+                        None => attempt.stage = SummaryStage::Boundary,
+                        Some(error) => {
+                            attempt.failure.get_or_insert(if stopping {
+                                ProviderFailure::Cancelled
+                            } else {
+                                error
+                            });
                         }
                     }
                 }
-                if let Err(error) = &result {
-                    let incomplete = matches!(
-                        error,
-                        ProviderFailure::Network
-                            | ProviderFailure::Invalid
-                            | ProviderFailure::TooLarge
-                    );
+                if let Some(error) = failure {
+                    let incomplete = stopping
+                        || matches!(
+                            error,
+                            ProviderFailure::Network
+                                | ProviderFailure::Invalid
+                                | ProviderFailure::TooLarge
+                        );
                     stream.fail_request(request_id, incomplete);
-                    if !child {
+                    if !child && !stopping {
                         stream.transport_lost |= incomplete;
                         stream.rejected |= !incomplete;
                     }
@@ -574,6 +805,16 @@ pub(super) async fn dispatch(
                 && !*cancel.borrow()
             {
                 let next = calls.iter().map(|c| c.id.clone()).collect();
+                for call in &calls {
+                    if let Some(expected) = ChildInput::web(call) {
+                        area.agents.0.push(Child {
+                            parent_call_id: call.id.clone(),
+                            main: request_id,
+                            delivering: None,
+                            expected,
+                        });
+                    }
+                }
                 if agents {
                     for call in calls
                         .iter()
@@ -599,7 +840,8 @@ pub(super) async fn dispatch(
             }
         }
     }
-    if let Some(code) = issue {
+    if let (Some(code), Some(error)) = (issue, failure) {
+        copies.failed(error);
         reject(&mut writer, progress, &code).await;
     }
     true
@@ -661,8 +903,18 @@ impl SummaryAttempt {
 
 /// Test-only access to the same admission view used by dispatch. No alternative parser.
 #[cfg(test)]
-pub(crate) fn admission_view(mut body: Value) -> Option<Value> {
-    normalize_system(&mut body).then_some(body)
+pub(crate) fn admission_view(
+    request: &crate::providers::BoundRequest,
+    mut body: Value,
+    ids: Option<&[String]>,
+    child: bool,
+) -> Option<(InstructionLayout, Value)> {
+    let reminders = Reminders::take(&mut body)?;
+    if !request.accepts_cli(&body, ids) {
+        return None;
+    }
+    let layout = reminders.place(&mut body, request, child)?;
+    Some((layout, body))
 }
 
 #[cfg(test)]
@@ -672,6 +924,14 @@ mod compatibility {
 
     // Only the bounded parser sees these synthetic frames. No dispatch or upstream client.
     async fn accepts(headers: &str) -> bool {
+        parsed(headers).await.is_some()
+    }
+
+    async fn parsed(headers: &str) -> Option<Value> {
+        parsed_body(headers, "{}").await
+    }
+
+    async fn parsed_body(headers: &str, body: &str) -> Option<Value> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut sender = TcpStream::connect(listener.local_addr().unwrap())
             .await
@@ -682,12 +942,41 @@ mod compatibility {
             .replace("{valid}", &token)
             .replace("{other}", &Uuid::nil().to_string());
         let frame = format!(
-            "POST /v1/messages?beta=true HTTP/1.1\r\n{headers}Content-Length: 2\r\n\r\n{{}}"
+            "POST /v1/messages?beta=true HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
         );
         sender.write_all(frame.as_bytes()).await.unwrap();
         sender.shutdown().await.unwrap();
         let identity = Identity::new(&token).unwrap();
-        read(&mut receiver, &identity).await.is_some()
+        read(&mut receiver, &identity).await
+    }
+
+    #[tokio::test]
+    async fn cli_agent_is_derived_only_from_the_checked_http_header() {
+        let key = "x-api-key: {valid}\r\n";
+        let body = r#"{"cliAgent":"claude-cli/forged"}"#;
+        for invalid in [String::new(), "browser/1".into(), "claude-cli/".repeat(32)] {
+            let headers = format!("{key}User-Agent: {invalid}\r\n");
+            assert_eq!(parsed_body(&headers, body).await, Some(json!({})));
+        }
+        let headers = format!("{key}User-Agent: claude-cli/2.1.352 (external, sdk-cli)\r\n");
+        assert_eq!(
+            parsed_body(&headers, body).await,
+            Some(json!({"cliAgent":"claude-cli/2.1.352 (external, sdk-cli)"}))
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cli_feature_declarations_are_kept_with_the_body() {
+        let key = "x-api-key: {valid}\r\n";
+        assert_eq!(parsed(key).await, Some(json!({})));
+        let some = format!(
+            "{key}Anthropic-Beta: one-2026-01-01, two,,bad name\r\nanthropic-beta: three\r\n"
+        );
+        assert_eq!(
+            parsed(&some).await,
+            Some(json!({"betas":["one-2026-01-01","two","three"]}))
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

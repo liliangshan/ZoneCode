@@ -46,14 +46,33 @@ fn external(body: &Value) -> Vec<String> {
 }
 
 #[test]
-fn the_third_server_is_registered_only_with_a_tool_source() {
+fn the_external_server_is_registered_only_with_a_tool_source() {
     let names = |on| -> Vec<String> {
         let value: Value = serde_json::from_str(&super::super::external_mcp::servers(on)).unwrap();
         let servers = value["mcpServers"].as_object().unwrap();
         servers.keys().cloned().collect()
     };
-    assert_eq!(names(false), ["llsccaiImage", "llsccaiTask"]);
-    assert_eq!(names(true), ["llsccaiImage", "llsccaiTask", "zonecodeMcp"]);
+    assert_eq!(
+        names(false),
+        [
+            "llsccaiBrowser",
+            "llsccaiHttp",
+            "llsccaiImage",
+            "llsccaiTask",
+            "llsccaiWakeup"
+        ]
+    );
+    assert_eq!(
+        names(true),
+        [
+            "llsccaiBrowser",
+            "llsccaiHttp",
+            "llsccaiImage",
+            "llsccaiTask",
+            "llsccaiWakeup",
+            "zonecodeMcp"
+        ]
+    );
 }
 
 /// Every kind of message through the real CLI: complete definitions, a switched-off tool, a new

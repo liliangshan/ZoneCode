@@ -35,7 +35,10 @@ async fn wire(l: &mut Lab, op: Value) -> Value {
 }
 
 fn proof(l: &Lab) -> bool {
-    l.reg.clients.has_review(&l.access())
+    {
+        let access = l.access();
+        l.reg.now().clients.has_review(&access)
+    }
 }
 
 // Native reads must not install a viewer grant. Only the registered read may do so.

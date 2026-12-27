@@ -42,6 +42,7 @@ async function desktop(page: Page, narrow = false, savedAreas = false, remember 
     if (savedAreas && command === 'list_providers') return [{ id: providerId, revision, enabled: true,
       name: '本地样例', protocol: 'anthropic', models: ['local/main', 'local/parallel'] }];
     if (command === 'runtime_states') return rows.flatMap(row => row.runtimes ?? []);
+    if (command === 'list_files') return [];
     if (command === 'choose_workspace') {
       picks.push(args);
       if (cancel) { cancel = false; return null; }
@@ -324,29 +325,15 @@ test('close and archive across reload: search read-only history, restore both sa
   expect(calls.map(c => c.action?.kind)).toEqual(['close', 'archive', 'restore']); expect(errors).toEqual([]);
 });
 
-test('new folder accepts a single leaf, cancellation retains the input and uses no renderer path', async ({ page }) => {
+test('Open project is the only way to add a project, and cancelling the system picker changes nothing', async ({ page }) => {
   const { picks, cancelPicker, errors } = await desktop(page);
-  await page.getByRole('button', { name: '新建文件夹' }).click();
-  const input = page.locator('[name=projectName]');
-  await input.fill('../outside');
-  await input.press('Enter');
-  await expect(page.getByRole('alert')).toContainText('不要输入路径');
-  expect(picks).toHaveLength(0);
-  await input.fill('  新目录  ');
+  const open = page.locator('.project-open button');
+  await expect(open).toHaveText(['打开项目']);
   cancelPicker();
-  await input.press('Enter');
+  await open.click();
   await expect.poll(() => picks.length).toBe(1);
-  await expect(input).toBeEnabled();
-  await expect(input).toHaveValue('  新目录  ');
-  await input.press('Enter');
-  await expect(page.locator('.destination .truncate')).toHaveAttribute('title', '/workspace/新目录');
-  const created = page.locator('[data-project="/workspace/新目录"]');
-  await expect(created.locator('.disclosure')).toHaveAttribute('aria-expanded', 'true');
-  await expect(created.locator('[data-area=main]')).toHaveAttribute('aria-current', 'page');
-  await expect(created.locator('.area-link')).toHaveText(['主工作区启动中', '并行任务区启动中']);
-  await expect(page.locator('.sidebar-foot .nav-button')).toHaveAccessibleName('远程办公');
-  await expect(page.frameLocator('iframe').locator('.chat-header, .session-panel')).toHaveCount(0);
-  expect(picks).toEqual(Array(2).fill({ language: 'zh-cn', child: '新目录' }));
+  await expect(open).toBeEnabled(); await expect(page.locator('dialog[open]')).toHaveCount(0);
+  expect(picks).toEqual([{ language: 'zh-cn' }]);
   expect(errors).toEqual([]);
 });
 

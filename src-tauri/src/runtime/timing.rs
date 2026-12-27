@@ -69,6 +69,8 @@ pub(super) struct TaskClock {
     written: bool,
     paused: bool,
     stopped: bool,
+    /// The live receipt and saved reply must use the same wall time, even on replay.
+    pub(super) stopped_at_ms: Option<u64>,
     accumulated: Duration,
     started: Option<Instant>,
     #[cfg(test)]
@@ -100,6 +102,7 @@ impl TaskClock {
             written: false,
             paused: false,
             stopped: false,
+            stopped_at_ms: None,
             accumulated: Duration::from_millis(elapsed_ms),
             started: None,
             #[cfg(test)]
@@ -161,6 +164,10 @@ impl TaskClock {
         }
     }
     pub(super) fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped_at_ms = self.wall();
         self.stopped = true;
         self.sync(None);
     }

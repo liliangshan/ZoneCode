@@ -1,7 +1,8 @@
 //! Area identities are independent of the CLI process, queue and transport. Catalog evidence
 //! can disqualify a receiver; it cannot by itself establish product ownership or enable dispatch.
-use super::{Directory, Grant, Machine, opaque, target};
-use crate::storage::Area;
+use super::{Directory, Grant, Machine, directory_key::may_match, service::Owner, target};
+use crate::storage::{Area, reports::Provenance};
+use serde::Serialize;
 use uuid::Uuid;
 
 /// Immutable identity for one area under a single directory grant. The fixed initial version
@@ -35,66 +36,83 @@ impl Binding {
         }
     }
 
-    /// Validate the complete channel against the independently pinned machine, path and live epoch.
-    /// An offline catalog may retain a historical statusEpoch; it grants no live connection rights.
-    fn matches(
-        &self,
-        row: &Directory,
-        computer: &str,
-        path: &str,
-        live_epoch: Option<&str>,
-    ) -> bool {
-        row.directory_binding
-            && row.computer_id == computer
+    /// The full origin of a message that is authorized for this area.
+    pub fn provenance(self, account: &str, computer: &str, version: u64, path: &str) -> Provenance {
+        Provenance {
+            format: Provenance::FORMAT,
+            account: account.into(),
+            computer: computer.into(),
+            identity_version: version,
+            path: path.into(),
+            conversation: self.conversation,
+            target: self.target,
+            target_version: self.version,
+        }
+    }
+
+    /// Validate the complete channel against the independently pinned machine and path. This tells whose it is and nothing
+    /// about a connection: the list may be older than the present one, and only the answers on it prove anything.
+    fn matches(&self, row: &Directory, device: &Machine, path: &str) -> bool {
+        let ours = match &row.owner {
+            // A managed directory belongs to one installed application, not to every one with this computer's proof. The
+            // controller lets no other one open it, so it may well be online because it is open here.
+            Some(owner) => {
+                let host = device.host.as_ref();
+                host.is_some_and(|host| host.id == owner.host_id)
+            }
+            // This application never opens a directory without a record. If one is online, somebody else uses it.
+            None => !row.online,
+        };
+        ours && row.directory_binding
+            && row.computer_id == device.id
             && row.workspace_path == path
             && row.chat_area == self.area.name()
             && row.conversation_id == self.conversation
             && row.target == self.target
             && row.target_version == self.version
-            && match live_epoch {
-                Some(epoch) => opaque(epoch) && row.online && row.status_epoch == epoch,
-                None => !row.online,
-            }
     }
 }
 
-/// Detect alternate spellings as conflicts only. Never adopt a different wire path as our own.
-fn same_directory(left: &str, right: &str) -> bool {
-    if left == right {
-        return true;
-    }
-    let file = |uri: &str| url::Url::parse(uri).ok()?.to_file_path().ok();
-    let (Some(a), Some(b)) = (file(left), file(right)) else {
-        return false;
-    };
-    if a == b {
-        return true;
-    }
-    // Do not stat any path supplied by the service. Case differences are ambiguous on both desktops.
-    cfg!(any(windows, target_os = "macos"))
-        && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+/// Rows which could name this directory. A computer the user declared to be another machine may use the same path.
+fn related<'a>(
+    rows: &'a [Directory],
+    device: Option<&'a Machine>,
+    path: &'a str,
+) -> impl Iterator<Item = &'a Directory> {
+    rows.iter().filter(move |row| {
+        may_match(&row.workspace_path, path)
+            && !device.is_some_and(|d| d.different.iter().any(|o| o.computer_id == row.computer_id))
+    })
 }
 
 /// Evaluate both siblings as one grant. A foreign or duplicate row in either channel quarantines
-/// the directory. The caller never obtains an epoch from the catalog to use as its own proof.
+/// the directory.
+#[cfg(test)]
 pub(super) fn classify(
     rows: &[Directory],
     device: Option<&Machine>,
     id: Uuid,
     path: &str,
     parallel: Option<Uuid>,
-    live_epoch: Option<&str>,
+) -> Grant {
+    classify_slots(rows, device, id, path, parallel, None)
+}
+
+pub(super) fn classify_slots(
+    rows: &[Directory],
+    device: Option<&Machine>,
+    id: Uuid,
+    path: &str,
+    parallel: Option<Uuid>,
+    store: Option<&crate::storage::Store>,
 ) -> Grant {
     let mut main = false;
     let mut sibling = false;
-    for row in rows
-        .iter()
-        .filter(|row| same_directory(&row.workspace_path, path))
-    {
+    for row in related(rows, device, path) {
         let Some(device) = device else {
             return Grant::Conflict;
         };
-        let route = match row.chat_area.as_str() {
+        let mut route = match row.chat_area.as_str() {
             "main" if !main => {
                 main = true;
                 Binding::main(id)
@@ -108,23 +126,104 @@ pub(super) fn classify(
             }
             _ => return Grant::Conflict,
         };
-        if !route.matches(row, &device.id, path, live_epoch) {
+        // A saved selection can be ahead after an offline switch. Mount the
+        // last proven generation, but do not register it as the new selection.
+        if row.owner.is_some()
+            && let Some(store) = store
+        {
+            let Ok((local, change)) = store.office_slot(id, route.area) else {
+                return Grant::Conflict;
+            };
+            if row.target_version == 0
+                || row.target_version > local
+                || (row.target_version == local
+                    && row
+                        .change_id
+                        .as_ref()
+                        .is_some_and(|remote| *remote != change))
+            {
+                return Grant::Conflict;
+            }
+            route.version = row.target_version;
+        }
+        if !route.matches(row, device, path) {
             return Grant::Conflict;
         }
     }
     match (main, sibling) {
         (true, true) => Grant::Authorized,
-        (true, false) if live_epoch.is_none() => Grant::MainOnly,
+        (true, false) => Grant::MainOnly,
         (false, false) => Grant::Unauthorized,
         _ => Grant::Conflict,
     }
 }
 
+/// Whether the controller has given the directory to another computer or application and keeps nothing here for this one.
+/// Two claims at the same time are a question for the user, and a record that is only unexpected proves nothing.
+pub(super) fn moved(rows: &[Directory], device: &Machine, path: &str) -> bool {
+    let mut rows = related(rows, Some(device), path).peekable();
+    let other = |owner: &Owner| {
+        let host = device.host.as_ref();
+        host.is_some_and(|host| host.id != owner.host_id)
+    };
+    rows.peek().is_some()
+        && rows.all(|row| {
+            row.directory_binding
+                && (row.computer_id != device.id || row.owner.as_ref().is_some_and(other))
+        })
+}
+
+/// The controller's record behind a grant that `classify` has already found to be ours. An earlier grant has none.
+pub(super) fn recorded<'a>(
+    rows: &'a [Directory],
+    device: &Machine,
+    path: &str,
+) -> Option<&'a Owner> {
+    rows.iter()
+        .filter(|row| row.computer_id == device.id && row.workspace_path == path)
+        .find_map(|row| row.owner.as_ref())
+}
+
+/// Another application that holds a directory. The controller has recorded both, so this is more than a name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct Holding {
+    computer: String,
+    product: String,
+}
+
+/// Name the other application only if the controller has recorded the same one for everything that it lists about the
+/// directory. A row without a record may be anybody's. Without a proof of its own, this application cannot tell another
+/// registration of ZoneCode from its own lost one.
+pub(super) fn held(rows: &[Directory], device: Option<&Machine>, path: &str) -> Option<Holding> {
+    let host = device.and_then(|device| device.host.as_ref());
+    let other = |owner: &&Owner| match host {
+        Some(host) => host.id != owner.host_id,
+        None => owner.product != "zonecode",
+    };
+    let mut recorded = related(rows, device, path).map(|row| {
+        let owner = row.owner.as_ref().filter(other)?;
+        let named = !owner.product.is_empty()
+            && owner.product.len() <= 32
+            && super::valid_name(&row.computer_name);
+        named.then(|| {
+            let holding = Holding {
+                computer: row.computer_name.clone(),
+                product: owner.product.clone(),
+            };
+            (&row.computer_id, holding)
+        })
+    });
+    let first = recorded.next()?;
+    recorded.all(|next| next == first).then_some(first?.1)
+}
+
 /// Report only an unambiguous registered computer label, never a guessed product or any target ID.
-pub(super) fn registered_name(rows: &[Directory], path: &str) -> Option<String> {
-    let mut matches = rows
-        .iter()
-        .filter(|r| same_directory(&r.workspace_path, path));
+pub(super) fn registered_name(
+    rows: &[Directory],
+    device: Option<&Machine>,
+    path: &str,
+) -> Option<String> {
+    let mut matches = related(rows, device, path);
     let first = matches.next()?;
     if !super::valid_name(&first.computer_name)
         || matches

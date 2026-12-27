@@ -2,7 +2,7 @@
 use super::reconnect::Wire;
 use super::*;
 use crate::remote::{Action, Office, registration::Registration};
-use crate::runtime::shared::{Access, Lease, Origin, Photos};
+use crate::runtime::shared::{Access, Lease, Origin, Photos, Until};
 use crate::storage::tests::{Fault, failing};
 use tokio::time::timeout;
 
@@ -23,7 +23,7 @@ impl Owner<'_> {
             .reg
             .status(self.socket, self.store, self.runtime, target, true)
             .unwrap();
-        let reply = self.wire.exchange(&frame);
+        let reply = self.wire.status(&frame);
         assert_eq!(
             self.reg.registered(self.socket, &reply),
             Ok(target.chat_area)
@@ -76,7 +76,7 @@ impl Owner<'_> {
                 && event.envelope["itemId"] == *item
                 && event.envelope["occurredAt"] == frame["occurredAt"]
         }));
-        self.wire.exchange(frame)
+        self.wire.status(frame)
     }
 
     /// Every delivery, including malformed and delayed receipts, enters the same owner handler.
@@ -153,7 +153,7 @@ async fn controller_receipts() {
             },
         )
         .await;
-    let mut reg = office.registration(&store, id).await.unwrap();
+    let reg = office.registration(&store, id).await.unwrap();
     let r = controlled(fixture, 12);
     r.open(&store, &startup, id);
     let key = (id, Area::Main);
@@ -161,7 +161,7 @@ async fn controller_receipts() {
     let parallel = target(&r, &store, (id, Area::Parallel));
     let session = store.session(id, Area::Main).unwrap();
     let mut wire = Wire::connect();
-    let socket = wire.open(&mut reg, &office, &store).await;
+    let socket = wire.open(&reg, &office).await;
     let mut host = Owner {
         reg,
         wire,
@@ -199,6 +199,9 @@ async fn controller_receipts() {
         "target",
         "targetVersion",
         "epoch",
+        "bindingId",
+        "ownerRevision",
+        "mountId",
         "queueId",
         "itemId",
         "runId",
@@ -208,7 +211,8 @@ async fn controller_receipts() {
         wrong[field] = match field {
             "type" => json!("run.saved"),
             "chatArea" => json!("parallel"),
-            "targetVersion" => json!(2),
+            "targetVersion" | "ownerRevision" => json!(2),
+            "mountId" => json!("9"),
             "status" => json!("failed"),
             "runId" => json!(b_owner.execution_id),
             _ => json!("different"),
@@ -289,8 +293,27 @@ async fn controller_receipts() {
     let offline_owner = active(&store, main, &offline_b);
     host.register(main);
     let lost = host.next().await;
+    // D08: restart the controller while one item runs, another lane stays manually
+    // paused with work on it, and a committed result is still missing its ACK.
+    let sibling = store.session(id, Area::Parallel).unwrap();
+    r.change_queue(
+        &store,
+        parallel,
+        Pause {
+            version: sibling.queue().unwrap().version,
+        },
+    )
+    .unwrap();
+    r.submit_text(&store, input(&store, parallel, "paused-private"))
+        .unwrap();
+    let frozen = sibling.queue().unwrap();
+    assert!(frozen.paused.is_some() && frozen.head.is_none() && frozen.items.len() == 1);
+    host.register(parallel);
     let old_ack = host.deliver(&lost, main, &offline_a, "succeeded");
-    host.wire.close(&mut host.reg, host.socket);
+    assert_eq!(session.queue().unwrap().pending_reports.len(), 1);
+    assert_eq!(active(&store, main, &offline_b), offline_owner);
+    host.wire.close(&host.reg, host.socket);
+    assert_eq!(active(&store, main, &offline_b), offline_owner);
     assert_eq!(
         r.stop_execution(offline_owner).await,
         Some(TurnOutcome::Succeeded)
@@ -304,10 +327,24 @@ async fn controller_receipts() {
         inputs,
         ["A", "finish", "hold", "B′", "offline-first", "finish"]
     );
-    host.socket = host.wire.open(&mut host.reg, &office, &store).await;
+    // A cold controller has no previous in-memory rate window. Use its own
+    // greeting, not the same-controller reconnect fixture's count assertion.
+    let link = host.wire.dial(&office, false).await;
+    host.socket = host.wire.mount(&link, &host.reg);
     assert_ne!(host.socket, socket);
-    host.register(main);
+    let opened = host.register(main);
     host.register(parallel);
+    // Even a correctly addressed receipt does not count before a new send.
+    let mut unsolicited: Value = serde_json::from_slice(&old_ack).unwrap();
+    for field in ["epoch", "mountId", "ownerRevision", "bindingId"] {
+        unsolicited[field] = opened[field].clone();
+    }
+    host.ack(&serde_json::to_vec(&unsolicited).unwrap(), false)
+        .await;
+    assert_eq!(
+        session.queue().unwrap().pending_reports,
+        disconnected.pending_reports
+    );
     let retry = host.next().await;
     assert_ne!(retry["epoch"], lost["epoch"]);
     let mut normalized = retry.clone();
@@ -325,8 +362,23 @@ async fn controller_receipts() {
         session.queue().unwrap().pending_reports,
         disconnected.pending_reports
     );
+    // A failed local ACK checkpoint must preserve the original in-flight proof.
+    crate::storage::tests::inject("queue.json", Fault::Replace, || {
+        let mut ack = std::pin::pin!(host.ack(&fresh_ack, false));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(ack.as_mut(), &mut context).is_ready());
+    });
+    assert_eq!(
+        session.queue().unwrap().pending_reports,
+        disconnected.pending_reports
+    );
     host.ack(&fresh_ack, true).await;
     host.settle(main, &offline_b, "succeeded").await;
+    let still = sibling.queue().unwrap();
+    assert_eq!(still.version, frozen.version);
+    assert_eq!(still.paused, frozen.paused);
+    assert_eq!(still.items, frozen.items);
+    assert_eq!(received(&r, &store, parallel), ["parallel-silent"]);
     assert!(session.queue().unwrap().pending_reports.is_empty());
     assert_eq!(received(&r, &store, main), inputs);
     // Private work has no delivery identity, even on a registered queue.
@@ -373,12 +425,13 @@ async fn controller_receipts() {
         .await
         .is_err()
     );
-    host.wire.close(&mut host.reg, host.socket);
+    host.wire.close(&host.reg, host.socket);
+    report_controller_inputs(&store, id);
     r.shutdown();
 }
 
 /// Create an offline-only, non-network capability for exercising real disk faults and cold recovery.
-fn local_access(t: QueueTarget, proof: &Arc<()>, clock: &Arc<Mutex<Instant>>) -> Access {
+fn local_access(t: QueueTarget, proof: &Arc<()>, clock: &Arc<Mutex<Until>>) -> Access {
     Access {
         target: t,
         socket: Uuid::new_v4(),
@@ -387,7 +440,9 @@ fn local_access(t: QueueTarget, proof: &Arc<()>, clock: &Arc<Mutex<Instant>>) ->
         deadline: Instant::now() + Duration::from_secs(30),
         lease: Lease {
             scope: "test-scope".into(),
+            provenance: None,
             account: Arc::downgrade(proof),
+            link: Arc::downgrade(proof),
             connection: Arc::downgrade(clock),
             expires: u64::MAX,
         },
@@ -403,6 +458,91 @@ fn z08_shared_failure_and_close_emit_only_one_unknown() {
 #[test]
 fn z11_shared_lost_cancel_ack() {
     shared_review(true, false);
+}
+
+/// Preparing a task may take long, because its files are read. If the right of the phone ends meanwhile, nothing is handed
+/// over. The task waits, and only the user lets it go on.
+#[test]
+fn a_right_that_ends_while_a_task_is_prepared_starts_nothing() {
+    use crate::runtime::tests::checkpoints::Cut;
+    let (_tmp, store, [p, _], startup) = setup();
+    let key = (p.project_id, Area::Main);
+    let proof = Arc::new(());
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
+    let r = controlled(fixture, 5);
+    r.open(&store, &startup, key.0);
+    let t = target(&r, &store, key);
+    let slot = locked(&r.registry).slots[&key].clone();
+    for cut in [Some(Cut::Prepared), None] {
+        locked(&slot).cut = cut;
+        let access = local_access(t, &proof, &clock);
+        let send = |origin| {
+            let id = Uuid::new_v4().to_string();
+            r.shared_send(&store, &access, id, 1, "complete".into(), origin)
+        };
+        send(Origin::Mobile(Photos::default())).unwrap();
+        let q = store.session(key.0, key.1).unwrap().queue().unwrap();
+        // The pause stays, also for the tasks that come later under a valid right.
+        assert_eq!(q.paused.as_deref(), Some("manual"));
+        assert!(q.head.is_none() && q.results.is_empty());
+        for row in &q.items {
+            assert!(row["state"] == "waiting" && row["executionId"].is_null());
+        }
+        assert_eq!(r.control_counts(t, None)[0], 0);
+    }
+    let version = store.session(key.0, key.1).unwrap().queue().unwrap();
+    let action = QueueAction::Resume {
+        version: version.version,
+    };
+    r.change_queue(&store, t, action).unwrap();
+    saved(&store, t, |q| q.results.len() == 2);
+    assert_eq!(received(&r, &store, t), ["complete", "complete"]);
+    r.shutdown();
+}
+
+/// A task from a phone goes on after the right of the phone has ended. The user may pause the queue behind it and take that
+/// back, because this starts nothing now. Afterwards a task from here runs, and the next one from the phone waits for it.
+#[tokio::test]
+async fn a_pause_can_be_taken_back_behind_a_running_task_from_a_phone() {
+    let (_tmp, store, [p, _], startup) = setup();
+    let key = (p.project_id, Area::Main);
+    let proof = Arc::new(());
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
+    let r = controlled(fixture, 5);
+    r.open(&store, &startup, key.0);
+    let t = target(&r, &store, key);
+    let access = local_access(t, &proof, &clock);
+    let send = |text: &str| {
+        let id = Uuid::new_v4().to_string();
+        let origin = Origin::Mobile(Photos::default());
+        let sent = r.shared_send(&store, &access, id, 1, text.into(), origin);
+        sent.unwrap()["receipt"]["itemId"].clone()
+    };
+    let running = active(&store, t, &send("finish"));
+    r.submit_text(&store, input(&store, t, "here")).unwrap();
+    let last = send("there");
+    drop(clock);
+    for pause in [true, false] {
+        let session = store.session(key.0, key.1).unwrap();
+        let version = session.queue().unwrap().version;
+        assert!(!r.waits_for_phone(&store, t, version));
+        let action = if pause {
+            QueueAction::Pause { version }
+        } else {
+            QueueAction::Resume { version }
+        };
+        r.change_queue(&store, t, action).unwrap();
+    }
+    let done = r.stop_execution(running).await;
+    assert_eq!(done, Some(TurnOutcome::Succeeded));
+    let held = saved(&store, t, |q| q.paused.is_some());
+    assert_eq!(received(&r, &store, t), ["finish", "here"]);
+    assert_eq!((held.items.len(), &held.items[0]["itemId"]), (1, &last));
+    let version = held.version;
+    assert!(r.waits_for_phone(&store, t, version));
+    let resume = QueueAction::Resume { version };
+    assert!(r.change_queue(&store, t, resume).is_err());
+    r.shutdown();
 }
 
 mod ack;
@@ -421,7 +561,7 @@ fn z18_shared_review_ack() {
         let (_tmp, store, [p, _], startup) = setup();
         let key = (p.project_id, Area::Main);
         let proof = Arc::new(());
-        let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+        let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
         let r = controlled(fixture, 5);
         r.open(&store, &startup, key.0);
         let mut t = target(&r, &store, key);
@@ -539,7 +679,7 @@ fn shared_review(lost_cancel: bool, double: bool) {
     let (_tmp, store, [p, _], startup) = setup();
     let key = (p.project_id, Area::Main);
     let proof = Arc::new(());
-    let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let r = controlled(fixture, 5);
     r.open(&store, &startup, key.0);
     let mut t = target(&r, &store, key);
@@ -639,7 +779,7 @@ fn atomic_outcome_and_ack_survive_restart() {
     let (tmp, store, [p, _], startup) = setup();
     let key = (p.project_id, Area::Main);
     let proof = Arc::new(());
-    let clock = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+    let clock = Arc::new(Mutex::new(Until::after(Duration::from_secs(60))));
     let r = controlled(fixture, 5);
     r.open(&store, &startup, key.0);
     let t = target(&r, &store, key);

@@ -62,19 +62,19 @@ test('R-L1 history actions return focus at dismissal, never on a late receipt', 
   await page.evaluate(() => {
     const api = Reflect.get(window, '__TAURI_INTERNALS__'), original = api.invoke;
     api.invoke = (cmd: string, args: unknown) => {
-      if (cmd !== 'reset_context' && cmd !== 'export_history') return original(cmd, args);
-      return new Promise<boolean>((resolve, reject) => {
+      if (cmd !== 'export_history') return original(cmd, args);
+      return new Promise<boolean>(resolve => {
         Reflect.set(window, 'finishAction', () => {
           Reflect.deleteProperty(window, 'finishAction');
-          if (cmd === 'reset_context') reject('STALE'); else resolve(true);
+          resolve(true);
         });
       });
     };
   });
   const trigger = page.locator('.history-actions > button');
-  for (const [name,key] of [['导出 Markdown','Enter'],['重置上下文','Space']] as const) {
+  for (const key of ['Enter','Space']) {
     await trigger.press('Enter');
-    const action = page.getByRole('button', { name, exact: true });
+    const action = page.getByRole('button', { name: '导出 Markdown', exact: true });
     await action.hover(); await action.focus();
     if (key === 'Enter') await shot(info, 'rl1-history', page.locator('.history-menu'));
     await page.keyboard.press(key);
@@ -82,7 +82,7 @@ test('R-L1 history actions return focus at dismissal, never on a late receipt', 
     expect.soft(await focused(trigger)).toBe(true);
     await page.locator(gear).focus();
     await page.evaluate(() => Reflect.get(window, 'finishAction')());
-    await expect(page.locator('.layout-notice [role=status]')).toContainText(key === 'Enter' ? '已导出' : /重置|核对|变化/);
+    await expect(page.locator('.layout-notice [role=status]')).toContainText('已导出');
     await expect(page.locator(gear)).toBeFocused();
   }
   expect(await calls()).toHaveLength(0); expect(errors).toEqual([]);
@@ -150,6 +150,8 @@ test('R-L1 sampling follows the seven settings locales without translating saved
   await page.locator('[data-category=providers]').press('Enter');
   await page.locator('[data-launch=first]').press('Enter');
   await page.locator('[name=name]').fill('Local');
+  // Anthropic models never send sampling, so their list is disabled.
+  await page.locator('[name=protocol]').click(); await page.locator('.provider-form [data-value=v1-response]').click();
   await page.locator('[name=modelId]').fill('local-' + 'model'.repeat(24));
   await page.locator('[name=modelId]').press('Enter');
   await page.locator('.provider-form button[type=submit]').press('Space');

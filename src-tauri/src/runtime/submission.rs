@@ -620,11 +620,15 @@ impl Runtimes {
             q.items.push(json!({
                 "projectId": target.project_id, "chatArea": target.chat_area, "queueId": q.queue_id,
                 "itemId": item_id, "submissionId": input.submission_id, "revision": 1,
+                "submittedAtMs": super::timing::wall_ms(),
                 "sequence": sequence, "text": input.text, "state": "waiting", "attachments": files
             }));
             if let Some(shared) = share {
                 let item = q.items.last_mut().ok_or(Error::InvalidData)?;
                 item["sharedScope"] = json!(shared.access.lease.scope);
+                if let Some(from) = &shared.access.lease.provenance {
+                    item["sharedProvenance"] = json!(**from);
+                }
                 item["sharedDesktop"] = json!(shared.desktop);
                 shared.bind(item)?;
                 shared.access.check_submit(&q)?;
@@ -775,10 +779,12 @@ pub(super) fn record_text(store: &Store, stream: &Stream, outcome: TurnOutcome) 
     if recorded {
         return Ok(());
     }
-    let created_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| Error::Io)?
-        .as_millis() as u64;
+    let created_at = stream
+        .clock
+        .as_ref()
+        .and_then(|clock| clock.stopped_at_ms)
+        .or_else(super::timing::wall_ms)
+        .ok_or(Error::Io)?;
     let mut events = Vec::new();
     if !user_recorded && !task.compaction {
         last = increment(last)?;
@@ -786,7 +792,7 @@ pub(super) fn record_text(store: &Store, stream: &Stream, outcome: TurnOutcome) 
             sequence: last,
             message_id: marker,
             segment_id: None,
-            created_at,
+            created_at: item["submittedAtMs"].as_u64().unwrap_or(created_at),
             role: "user".into(),
             // A step prompt and an automatic /compact are private stdin, not new user turns.
             text: item["text"].as_str().ok_or(Error::InvalidData)?.to_owned(),

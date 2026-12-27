@@ -1,13 +1,18 @@
 //! The shared queue uses the same per-area writer, receipt index, scheduler and CLI as local chat.
 //! No caller-supplied path, provider, account, editor UUID or process handle is authoritative here.
+pub(crate) mod approvals;
 mod controls;
 mod images;
+mod results;
 use super::{
     ControlDecision, Execution, Instance, Output, QuestionReply, QueueAction, QueueTarget,
     Runtimes, Status, TextSubmission, TurnOutcome, context::safe_text, queue::increment,
     submission::command,
 };
-use crate::storage::{Error, Queue, Result, Store, digest};
+use crate::storage::{
+    Area, Error, Queue, Result, Store, digest,
+    reports::{Provenance, Report},
+};
 pub(crate) use controls::Logical;
 use controls::controls;
 pub(crate) use images::{Origin, Photos};
@@ -15,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, Weak},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -23,12 +28,45 @@ const SAFE: u64 = 9_007_199_254_740_991;
 const STALE: &str = "QUEUE_CONFLICT";
 pub(crate) type Reply = std::result::Result<Value, &'static str>;
 
-/// Weak lifetimes are never saved to disk. Dropping a socket or grant removes permission to advance.
+/// The clock of all timers and deadlines here. Tests move it forward.
+pub(crate) fn steady() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+/// When a right ends, on two clocks. The steady one may stand still while the computer sleeps, and the calendar may be set
+/// back. Whichever ends first counts, so nothing that was confirmed before a long sleep is still allowed after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Until {
+    pub steady: Instant,
+    calendar: SystemTime,
+}
+impl Until {
+    pub fn after(span: Duration) -> Self {
+        Self {
+            steady: steady() + span,
+            calendar: SystemTime::now() + span,
+        }
+    }
+    pub fn past(&self) -> bool {
+        steady() >= self.steady || SystemTime::now() >= self.calendar
+    }
+}
+
+/// Weak lifetimes are never saved to disk. Dropping any one of them removes permission to advance.
 #[derive(Clone)]
 pub(crate) struct Lease {
     pub scope: String,
+    /// What the scope is a digest of. Every accepted message keeps it until its result has arrived. Only a fixture that
+    /// invents its scope has none.
+    pub provenance: Option<Arc<Provenance>>,
+    /// The grant of this directory under this login. A new decision about the directory ends it, and one about another
+    /// directory does not.
     pub account: Weak<()>,
-    pub connection: Weak<std::sync::Mutex<Instant>>,
+    /// The connection below. It ends for all directories at once, also for one that is still busy.
+    pub link: Weak<()>,
+    /// The registration of this area in one opening of the directory. Closing the directory ends it, and so does a
+    /// registration that was not renewed in time.
+    pub connection: Weak<Mutex<Until>>,
     pub expires: u64,
 }
 impl Lease {
@@ -61,10 +99,11 @@ impl Lease {
     /// A cached ACK cannot outlive the session, controller connection or registration window.
     pub(crate) fn live(&self) -> bool {
         self.account.strong_count() > 0
+            && self.link.strong_count() > 0
             && self
                 .connection
                 .upgrade()
-                .is_some_and(|clock| clock.lock().is_ok_and(|until| Instant::now() < *until))
+                .is_some_and(|clock| clock.lock().is_ok_and(|until| !until.past()))
             && SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .is_ok_and(|now| now.as_millis() < u128::from(self.expires))
@@ -86,13 +125,7 @@ pub(crate) fn authorization_deadline(
     registration: Instant,
     expires: u64,
 ) -> Option<Instant> {
-    authorization_deadline_with(
-        request,
-        registration,
-        expires,
-        Instant::now,
-        SystemTime::now,
-    )
+    authorization_deadline_with(request, registration, expires, steady, SystemTime::now)
 }
 
 fn authorization_deadline_with(
@@ -104,7 +137,7 @@ fn authorization_deadline_with(
 ) -> Option<Instant> {
     let start = monotonic();
     let now = wall().duration_since(UNIX_EPOCH).ok()?;
-    let remaining = std::time::Duration::from_millis(expires).checked_sub(now)?;
+    let remaining = Duration::from_millis(expires).checked_sub(now)?;
     let end = request.min(registration);
     (start < end && !remaining.is_zero()).then(|| start + remaining.min(end - start))
 }
@@ -142,13 +175,15 @@ impl Access {
     /// earliest of the original command, connection and account deadlines before queuing it.
     pub(crate) fn stop_deadline(&self) -> Option<Instant> {
         let connection = *self.lease.connection.upgrade()?.try_lock().ok()?;
-        authorization_deadline(self.deadline, connection, self.lease.expires)
+        (!connection.past())
+            .then(|| authorization_deadline(self.deadline, connection.steady, self.lease.expires))
+            .flatten()
     }
 
     /// Recheck the request deadline after taking the writer, including for reads and lookup.
     fn check(&self, q: &Queue) -> Result<()> {
         if !self.lease.live()
-            || self.deadline <= Instant::now()
+            || self.deadline <= steady()
             || self.target.queue_id != q.queue_id
             || q.version > SAFE
         {
@@ -382,6 +417,12 @@ fn code(error: Error) -> &'static str {
 )]
 pub(crate) enum Intent {
     Read {},
+    Results {
+        item_id: Option<String>,
+    },
+    ResultDetail {
+        item_id: String,
+    },
     Models {},
     SetModel {
         queue_version: u64,
@@ -445,13 +486,27 @@ pub(crate) enum Intent {
 #[derive(Clone)]
 pub(crate) struct Choice {
     pub key: String,
+    target: QueueTarget,
+    version: u64,
+    until: Until,
     revision: Uuid,
     prior: Option<Uuid>,
     model: Uuid,
 }
 
+impl Choice {
+    #[cfg(test)]
+    pub(crate) fn expire_for_test(&mut self) {
+        self.until = Until::after(Duration::ZERO);
+    }
+
+    pub(crate) fn fresh(&self) -> bool {
+        !self.until.past()
+    }
+}
+
 /// Read the eligible ordinary model only. Refuse unsupported or disabled selections instead of guessing.
-fn ordinary(store: &Store, target: QueueTarget) -> Result<(Uuid, Uuid, String)> {
+pub(super) fn ordinary(store: &Store, target: QueueTarget) -> Result<(Uuid, Uuid, String)> {
     let rows = store.provider_rows()?;
     store.request_settings(target.project_id, target.chat_area, |prefs, catalog| {
         let selected = prefs
@@ -529,7 +584,7 @@ impl StopGrant {
     }
 
     pub(super) fn live(&self) -> bool {
-        self.access.lease.live() && Instant::now() < self.deadline()
+        self.access.lease.live() && steady() < self.deadline()
     }
 
     /// A row alone cannot authorize a stop or prove cancellation. Use the same unique
@@ -717,7 +772,10 @@ fn snapshot(
     let idle = idle.filter(|_| !rows.is_empty());
     let mut snap = json!({"queueId":access.queue_id(),"version":q.version,"paused":q.paused,"waitingCount":waiting,
         "truncated":rows.len()!=q.items.len(),"items":rows,"canControl":whole,
-        "canStop":live.is_some(),"modelsAvailable":access.models && access.all(q)});
+        "canStop":live.is_some(),"modelsAvailable":access.models && access.all(q) && area.can_send_direct() && q.head.is_none() && q.items.is_empty() && q.paused.is_none()});
+    let index = results::project_result_index(access, q);
+    snap["resultCount"] = json!(index.len());
+    snap["resultSet"] = json!(index.revision());
     if let Some(owner) = live {
         snap["runId"] = json!(owner.execution_id);
     }
@@ -732,43 +790,85 @@ fn snapshot(
     (json!({"snapshot":snap}), idle)
 }
 
+#[test]
+fn model_projection_omits_urls_paths_and_credential_like_labels() {
+    for hidden in [
+        "/fixture/model",
+        "https://fixture.invalid",
+        "sk-fixture-label",
+        "mcp__private__fixture",
+        "0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(!model_label(hidden));
+    }
+    assert!(model_label("fixture-2.1+small"));
+}
+
 /// A model nickname must be a display identifier, never a URL, credential or filesystem path.
 fn model_label(s: &str) -> bool {
     s.len() <= 100
         && visible(s)
+        && !["sk-", "sk_", "bearer-", "ghp_", "github_pat_", "mcp__"]
+            .iter()
+            .any(|prefix| s.to_ascii_lowercase().starts_with(prefix))
+        && !(s.len() >= 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
 }
 
 impl Runtimes {
-    /// Read only delivery metadata under the same generation and slot lock used for settlement.
-    /// Earlier unbound or foreign-account records stay on disk, never rerouted to a new grant.
+    /// Read only confirmed delivery state. Release the area before consulting the
+    /// scheduler: a busy project must not hold up the writer of another project.
+    fn report_queue(&self, store: &Store, target: QueueTarget, lease: &Lease) -> Result<Queue> {
+        self.with_queue_reader(
+            store,
+            target,
+            |s| s.delivery_queue(),
+            |_, queue| lease.live().then_some(queue).ok_or(Error::InvalidReference),
+        )
+    }
+
+    /// A candidate ID is only a scheduling hint. Validate the selected report
+    /// against the complete submission, result and outbox before it can leave.
+    /// Checking all N candidates against N rows on every wake starves controls.
+    pub(crate) fn first_due_report(
+        &self,
+        store: &Store,
+        target: QueueTarget,
+        lease: &Lease,
+        mut due: impl FnMut(Uuid) -> bool,
+    ) -> Result<Option<Report>> {
+        let q = self.report_queue(store, target, lease)?;
+        for record in &q.pending_reports {
+            if record["sharedScope"] != lease.scope {
+                continue;
+            }
+            let run = Uuid::deserialize(&record["executionId"]).map_err(|_| Error::InvalidData)?;
+            if due(run) {
+                let report = Report::checked(&q, record, target.project_id, target.chat_area)?;
+                return lease
+                    .live()
+                    .then_some(Some(report))
+                    .ok_or(Error::InvalidReference);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Inspect the whole outbox only in tests of disk recovery and account isolation.
+    #[cfg(test)]
     pub(crate) fn queued_reports(
         &self,
         store: &Store,
         target: QueueTarget,
         lease: &Lease,
-    ) -> Result<Vec<crate::storage::reports::Report>> {
-        self.with_queue(store, target, |_, physical| {
-            let q = store
-                .session(target.project_id, target.chat_area)?
-                .report_snapshot()?;
-            if !lease.live() || q.queue_id != physical.queue_id {
-                return Err(Error::InvalidReference);
-            }
-            q.pending_reports
-                .iter()
-                .filter(|record| record["sharedScope"] == lease.scope)
-                .map(|record| {
-                    crate::storage::reports::Report::checked(
-                        &q,
-                        record,
-                        target.project_id,
-                        target.chat_area,
-                    )
-                })
-                .collect()
-        })
+    ) -> Result<Vec<Report>> {
+        let q = self.report_queue(store, target, lease)?;
+        q.pending_reports
+            .iter()
+            .filter(|record| record["sharedScope"] == lease.scope)
+            .map(|record| Report::checked(&q, record, target.project_id, target.chat_area))
+            .collect()
     }
 
     /// Commit a transport ACK without ticking the scheduler, changing the visible queue version,
@@ -781,7 +881,11 @@ impl Runtimes {
         report: &crate::storage::reports::Report,
     ) -> Result<()> {
         self.with_queue(store, target, |area, q| {
-            if !lease.live() || report.shared_scope != lease.scope || q.queue_id != report.queue_id
+            if !lease.live()
+                || report.shared_scope != lease.scope
+                || report.project_id != target.project_id
+                || report.chat_area != target.chat_area
+                || q.queue_id != report.queue_id
             {
                 return Err(Error::InvalidReference);
             }
@@ -789,6 +893,37 @@ impl Runtimes {
                 .session(target.project_id, target.chat_area)?
                 .confirm_report(&json!(report), area.ticket_snapshot())
         })
+    }
+
+    /// End one delivery that the user has looked at. `judge` sees the record as it is now, under the lock of its area, and
+    /// gives the reason that stays with the result. Without one nothing is written. This says nothing to the controller
+    /// and claims no arrival. A pause, the other tasks and the result itself stay as they are. The project's folder may be
+    /// gone and its assistant may never have started.
+    pub(crate) fn review_undeliverable(
+        &self,
+        store: &Store,
+        (project, area): (Uuid, Area),
+        record: &str,
+        judge: impl FnOnce(&Report) -> Option<String>,
+    ) -> Result<()> {
+        let slot = self.outlined(project, area).ok_or(Error::ProjectBusy)?;
+        let mut live = super::checked(&slot)?;
+        if live.retiring {
+            return Err(Error::ProjectBusy);
+        }
+        if live.state.recovery_pending {
+            return Err(Error::DurabilityUncertain);
+        }
+        // A close may have begun since the slot was found. It marks the project while it holds this lock.
+        let q = store.outbox_queue(project, area)?;
+        let mut rows = q.pending_reports.iter();
+        let row = rows.find(|row| Report::name(row) == record);
+        let row = row.ok_or(Error::StaleRevision)?;
+        let report = Report::checked(&q, row, project, area)?;
+        let reason = judge(&report).ok_or(Error::StaleRevision)?;
+        store
+            .session(project, area)?
+            .retire_report(row, &reason, live.ticket_snapshot())
     }
 
     /// Install only a native registration proof. Reconnect never starts work or clears a hold.
@@ -1042,12 +1177,20 @@ impl Runtimes {
         .map_err(|error| if error == Error::StaleRevision { failure } else { code(error) })
     }
 
-    /// Controlled pipe for the shared answer/stop tests. No model, secrets, files or input logging.
+    /// Controlled pipe for the shared answer/stop tests. No model, secrets or raw input logging.
     #[cfg(test)]
     pub(crate) fn control_fixture(store: &Store, project: Uuid) -> (Self, QueueTarget) {
+        let r = Self::control_fixtures(store, &[project]);
+        let target = r.control_target((project, crate::storage::Area::Main));
+        (r, target)
+    }
+
+    /// The same for several projects, with both chats of each.
+    #[cfg(test)]
+    pub(crate) fn control_fixtures(store: &Store, projects: &[Uuid]) -> Self {
         let r = Self {
             registry: Default::default(),
-            timeout: std::time::Duration::from_secs(5),
+            timeout: Duration::from_secs(5),
             launcher: |plan| {
                 let mut cmd = std::process::Command::new("node");
                 cmd.env_clear()
@@ -1061,12 +1204,41 @@ impl Runtimes {
                         const m = JSON.parse(line);
                         if (m.type === 'user') {
                             id = m.uuid;
+                            // Only the task probe creates this directory in its disposable projects.
+                            // Record what the child actually received, never the message or image itself.
+                            const fs = require('node:fs');
+                            if (fs.existsSync('probe-inputs')) {
+                                const digest = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+                                const blocks = m.message.content.map(b => b.type === 'image'
+                                    ? digest(Buffer.from(b.source.data,'base64')) : digest(b.text));
+                                fs.appendFileSync('probe-inputs/'+process.argv[2], JSON.stringify({id,blocks})+'\n');
+                            }
+                            if (fs.existsSync('permission-on-input')) {
+                                out({type:'control_request',executionId:id,request_id:'grant',
+                                    request:{subtype:'can_use_tool',tool_name:'Write',tool_use_id:'marker',
+                                    input:{file_path:fs.existsSync('document-on-input')?'NOTES.md':'approved-marker',content:'fixture'}}});
+                                return;
+                            }
                             out({type:'control_request', executionId:id, request_id:'q',
                                 request:{subtype:'can_use_tool',tool_name:'AskUserQuestion',
                                     input:{questions:[{question:'Q', options:[{label:'X'}]}]}}});
+                        } else if (m.type === 'control_response' && m.response.request_id === 'grant') {
+                            if (m.response.response?.behavior === 'allow') {
+                                const fs=require('node:fs'), input=m.response.response.updatedInput;
+                                if(fs.existsSync('document-on-input')){
+                                    if(input.file_path!=='NOTES.md'||input.content!=='fixture')process.exit(6);
+                                    fs.writeFileSync('NOTES.md','fixture');
+                                }
+                                fs.writeFileSync('approved-marker','fixture');
+                            }
                         } else if (m.type === 'control_response' && m.response.request_id === 'q'
                                    && require('node:fs').existsSync('finish-on-answer')) {
                             const failed = require('node:fs').existsSync('fail-on-answer');
+                            if (require('node:fs').existsSync('answer-with-text')) {
+                                for (const [message,text] of [['stage','internal-progress'],['final','## Ready\n\nVerified reply 🧪']]) {
+                                    out({type:'assistant',executionId:id,message:{id:message,content:[{type:'text',text}]}});
+                                }
+                            }
                             out({type:'result',executionId:id,is_error:failed,
                                 subtype:failed?'error_during_execution':'success',uuid:require('node:crypto').randomUUID()});
                         } else if (m.type === 'control_request') {
@@ -1089,23 +1261,83 @@ impl Runtimes {
                             }
                         }
                     });
-                "#).arg(plan.session.to_string());
+                "#).arg(plan.session.to_string()).arg(match plan.key.1 {
+                    crate::storage::Area::Main => "main",
+                    crate::storage::Area::Parallel => "parallel",
+                });
                 Ok(cmd)
             },
             external: false,
             manager: Default::default(),
+            browsers: Default::default(),
         };
-        let key = (project, crate::storage::Area::Main);
         let startup = store.recover_open().unwrap();
-        r.open(store, &startup, project);
-        let target = r.control_target(key);
-        (r, target)
+        for project in projects {
+            r.open(store, &startup, *project);
+        }
+        r
+    }
+
+    /// Synthetic provider receipts only. The separate CLI must still deliver the same text
+    /// over its real pipe, and the normal terminal writer must seal it before a read can succeed.
+    #[cfg(test)]
+    pub(crate) fn control_document(&self, store: &Store, owner: Execution, end: bool) {
+        use crate::providers::{Answer, Call, RequestSignal};
+        let slot =
+            self.registry.lock().unwrap().slots[&(owner.project_id, owner.chat_area)].clone();
+        let mut area = slot.lock().unwrap();
+        let stream = area.stream.as_mut().unwrap();
+        let request = Uuid::new_v4();
+        let mut answer = Answer::default();
+        if !end {
+            answer.calls.push(Call {
+                id: "marker".into(),
+                name: "Write".into(),
+                arguments: json!({"file_path":"NOTES.md","content":"fixture"}),
+            });
+        }
+        stream.observe_request(owner, request, None, false, RequestSignal::Sending);
+        stream.bind_calls(request, &answer.calls, store, false, None);
+        stream.observe_request(
+            owner,
+            request,
+            None,
+            false,
+            RequestSignal::Completed(&answer),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn control_reply(&self, owner: Execution) {
+        use crate::providers::{Answer, RequestSignal};
+        let slot =
+            self.registry.lock().unwrap().slots[&(owner.project_id, owner.chat_area)].clone();
+        let mut area = slot.lock().unwrap();
+        let stream = area.stream.as_mut().unwrap();
+        assert_eq!(stream.owner, owner);
+        for (message, text) in [
+            ("stage", "internal-progress"),
+            ("final", "## Ready\n\nVerified reply 🧪"),
+        ] {
+            let answer = Answer {
+                text: text.into(),
+                ..Default::default()
+            };
+            let id = Uuid::new_v4();
+            for signal in [
+                RequestSignal::Sending,
+                RequestSignal::Response(message),
+                RequestSignal::Completed(&answer),
+            ] {
+                stream.observe_request(owner, id, None, false, signal);
+            }
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn control_target(&self, key: super::Key) -> QueueTarget {
         let slot = self.registry.lock().unwrap().slots[&key].clone();
-        let end = Instant::now() + std::time::Duration::from_secs(5);
+        let end = Instant::now() + Duration::from_secs(5);
         loop {
             let mut area = slot.lock().unwrap();
             if area.state.status == Status::Idle {
@@ -1124,7 +1356,7 @@ impl Runtimes {
     }
 
     #[cfg(test)]
-    pub(crate) fn control_timeout(&mut self, budget: std::time::Duration) {
+    pub(crate) fn control_timeout(&mut self, budget: Duration) {
         self.timeout = budget;
     }
 
@@ -1260,7 +1492,7 @@ impl Runtimes {
         match confirm() {
             Ok((_, StopLogin::Valid)) => return Ok(json!({})),
             Ok((saved, StopLogin::Busy(available))) => {
-                // No slot or registry guard crosses this wait. A competing reader
+                // No slot or registry guard crosses this wait. Another change of the login
                 // can win again; never loop, extend the grant or send a signal.
                 if tokio::time::timeout_at(grant.deadline().into(), available)
                     .await
@@ -1286,12 +1518,21 @@ impl Runtimes {
         target: QueueTarget,
         scope: &str,
         version: u64,
-    ) -> Result<Option<Execution>> {
+    ) -> Result<Option<(Execution, Vec<&'static str>)>> {
         self.with_queue(store, target, |area, q| {
             if q.version != version || q.version > SAFE {
                 return Err(Error::StaleRevision);
             }
-            Ok(controls::live(Binding { target, scope }, area, &q))
+            let owner = controls::live(Binding { target, scope }, area, &q);
+            Ok(owner.map(|owner| {
+                let names = area
+                    .stream
+                    .as_ref()
+                    .filter(|s| s.owner == owner && s.shared_written)
+                    .map(|s| s.progress_names())
+                    .unwrap_or_default();
+                (owner, names)
+            }))
         })
     }
 
@@ -1369,7 +1610,7 @@ impl Runtimes {
             || saved.request_id != key
             || !self.matches_history_view(access.target)
             || !access.lease.live()
-            || Instant::now() >= access.deadline
+            || steady() >= access.deadline
         {
             return Err("QUESTION_EXPIRED");
         }
@@ -1392,7 +1633,7 @@ impl Runtimes {
             if !access.all(&q) {
                 return Err(Error::InvalidReference);
             }
-            if !area.can_send_direct() || q.head.is_some() || !q.items.is_empty() {
+            if !area.can_send_direct() || q.head.is_some() || !q.items.is_empty() || q.paused.is_some() {
                 return Err(Error::ProjectBusy);
             }
             let rows = store.provider_rows()?;
@@ -1411,7 +1652,9 @@ impl Runtimes {
                     }
                     let key = digest(Uuid::new_v4().as_bytes());
                     choices.push(Choice {
-                        key: key.clone(), revision, prior: prefs.normal_model_id, model: model.id,
+                        key: key.clone(), target: access.target, version: q.version,
+                        until: Until::after(Duration::from_secs(60)),
+                        revision, prior: prefs.normal_model_id, model: model.id,
                     });
                     options.push(json!({"key":key,"label":model.model_id,"selected":selected==Some(model.id)}));
                 }
@@ -1433,10 +1676,19 @@ impl Runtimes {
         }
         self.with_queue(store, access.target, |area, q| {
             access.check(&q)?;
-            if q.version != version || !access.all(&q) {
+            if q.version != version
+                || choice.version != version
+                || choice.target != access.target
+                || choice.until.past()
+                || !access.all(&q)
+            {
                 return Err(Error::StaleRevision);
             }
-            if !area.can_send_direct() || q.head.is_some() || !q.items.is_empty() {
+            if !area.can_send_direct()
+                || q.head.is_some()
+                || !q.items.is_empty()
+                || q.paused.is_some()
+            {
                 return Err(Error::ProjectBusy);
             }
             store.choose_remote_normal(
@@ -1449,6 +1701,56 @@ impl Runtimes {
             Ok(json!({"appliedModelKey":choice.key}))
         })
         .map_err(code)
+    }
+}
+
+/// Tests set the steady clock. The calendar follows it.
+#[cfg(test)]
+impl From<Instant> for Until {
+    fn from(steady: Instant) -> Self {
+        let (now, today) = (Instant::now(), SystemTime::now());
+        let calendar = match steady.checked_duration_since(now) {
+            Some(left) => today + left,
+            None => today - now.duration_since(steady),
+        };
+        Self { steady, calendar }
+    }
+}
+
+/// A computer that slept for a night finds its rights ended, although the steady clock has hardly moved. A clock that was set
+/// back prolongs nothing. Each of the other parts ends them alone as well.
+#[cfg(test)]
+#[test]
+fn rights_end_with_the_first_of_their_parts() {
+    let hour = Duration::from_secs(3600);
+    let [grant, link] = [Arc::new(()), Arc::new(())];
+    let clock = Arc::new(Mutex::new(Until::after(hour)));
+    let lease = Lease {
+        scope: "fixture".into(),
+        provenance: None,
+        account: Arc::downgrade(&grant),
+        link: Arc::downgrade(&link),
+        connection: Arc::downgrade(&clock),
+        expires: u64::MAX,
+    };
+    for (steady, calendar) in [
+        (Instant::now() + hour, SystemTime::now() - hour),
+        (Instant::now(), SystemTime::now() + hour),
+    ] {
+        *clock.lock().unwrap() = Until { steady, calendar };
+        assert!(!lease.live());
+    }
+    *clock.lock().unwrap() = Until::after(hour);
+    assert!(lease.live());
+    for part in 0..4 {
+        let mut other = lease.clone();
+        match part {
+            0 => other.account = Weak::new(),
+            1 => other.link = Weak::new(),
+            2 => other.connection = Weak::new(),
+            _ => other.expires = 0,
+        }
+        assert!(!other.live(), "{part}");
     }
 }
 

@@ -162,9 +162,15 @@ pub(super) async fn handoff(host: &mut Relay<'_>, queue: &Value) {
         "INVALID_IMAGE",
     )
     .await;
+    // Swap two retained handles without staging another copy. The CLI, not the
+    // receipt, proves the final order after controller expiry and viewer departure.
+    let pure_view = host.read("web").await;
+    let pure_images = &pure_view["items"][1]["images"];
+    let swapped = json!([{"resourceId":pure_images[1]["resourceId"]},
+        {"resourceId":pure_images[0]["resourceId"]}]);
     host.call(
         "web",
-        json!({"op":"cancel","queueId":queue,"itemId":pure_id,"itemRevision":2}),
+        json!({"op":"save","queueId":queue,"itemId":pure_id,"itemRevision":2,"images":swapped}),
         "",
     )
     .await;
@@ -302,7 +308,7 @@ pub(super) async fn handoff(host: &mut Relay<'_>, queue: &Value) {
         .collect();
     assert_eq!(log.len(), 2);
     verify_input(&log[0], &[b, c], "edited");
-    verify_input(&log[1], &[a, b], "");
+    verify_input(&log[1], &[b, a], "");
     assert_eq!(session.draft().unwrap().text, "never-share-draft");
     assert!(
         store
