@@ -327,9 +327,9 @@ impl Pool {
             (None, None)
         };
         slot.show(Phase::Starting, None);
-        let npx = matches!(plan.local, Some(Runner::Npx));
+        let download = plan.local.as_ref().is_some_and(Runner::may_download);
         let mut client = (plan.start)()?;
-        let offers = super::manager::open(&mut client, &plan.label, npx).await?;
+        let offers = super::manager::open(&mut client, &plan.label, download).await?;
         Ok((client, offers, seat))
     }
 

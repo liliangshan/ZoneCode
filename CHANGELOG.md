@@ -1,5 +1,20 @@
 # Version notes
 
+## 0.1.95 — 2026-12-28 — unreleased internal test build
+
+- **Chat thumbnails.** Image previews are now at most 200 px tall. Click a thumbnail to open the larger view.
+- **Upgrade.** No migration required. Original images are unchanged.
+
+## 0.1.94 — 2026-12-28 — unreleased internal test build
+
+- **Image previews during execution.** Images stay with the Read step that returned them, so later commands, text and usage appear below them. On success, the same previews remain visible with the answer. Failed or stopped tasks keep them in the execution details.
+- **Upgrade.** No migration required. This changes only how the chat displays previews.
+
+## 0.1.93 — 2026-12-28 — unreleased internal test build
+
+- **Local MCP programs.** Add or import trusted stdio servers by installed program name or absolute executable path, including Python, uvx and Docker. Arguments remain separate; no shell command line is evaluated. Save and import still start the program and verify its tool list before enabling it.
+- **Upgrade.** No migration required. Existing `node` and `npx` entries still use the private toolchain. Install other programs separately. Older builds cannot start the new custom commands.
+
 ## 0.1.92 — 2026-12-28 — unreleased internal test build
 
 - **Cumulative task time.** Model requests and final replies show elapsed task time next to the timestamp. Each request keeps its own reading. Time in the queue, on pause or waiting for your input is excluded.

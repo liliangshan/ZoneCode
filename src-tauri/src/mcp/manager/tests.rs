@@ -124,6 +124,63 @@ fn not_run(outcome: Outcome, reason: &str) {
 }
 
 #[tokio::test]
+async fn external_stdio_is_tested_reopened_and_reused_without_private_node() {
+    let mut d = desk();
+    d.setting.program = None;
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/mcp-service.py"
+    );
+    let manager = Manager::default();
+    for (i, command) in ["python3", "/usr/bin/python3"].into_iter().enumerate() {
+        let content = json!({"type":"stdio","command":command,
+            "args":["-I",script,"calls",d.root.join("starts")],"env":{"PATH":"/usr/bin:/bin"}})
+        .to_string();
+        let revision = d.save("db", content.clone(), None, i > 0).await.unwrap();
+        assert!(d.gone());
+        let list = d.services.list(&d.store, d.project).unwrap();
+        assert_eq!(list.rows[0].kind, "stdio");
+        assert!(!serde_json::to_string(&list).unwrap().contains("python3"));
+        assert_eq!(
+            d.services.content(&d.store, d.project, "db").unwrap(),
+            content
+        );
+        d.services
+            .retest(
+                &d.store,
+                &d.setting,
+                d.project,
+                Uuid::new_v4(),
+                &revision,
+                "db",
+                &|_| {},
+            )
+            .await
+            .unwrap();
+        assert!(d.gone());
+        let before = d.starts().len();
+        for _ in 0..2 {
+            let result = run(&d, &manager, target(&d, "read")).await;
+            assert_eq!(
+                result,
+                Outcome::Done(Output::text("got {\"id\": 5}".into(), false))
+            );
+        }
+        assert_eq!(d.starts().len(), before + 1);
+        assert!(manager.instances(d.project)[0].local);
+        renew(&d, &manager).await;
+    }
+    let calls = calls(&d);
+    assert_eq!(calls.len(), 4);
+    for line in calls {
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!(["read", {"id":5}])
+        );
+    }
+}
+
+#[tokio::test]
 async fn each_call_is_sent_once_and_its_service_ends() {
     let (d, manager) = saved().await;
     for (tool, failed, text) in [

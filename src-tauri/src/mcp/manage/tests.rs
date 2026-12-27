@@ -200,7 +200,7 @@ async fn a_failure_at_any_step_keeps_the_old_service() {
         ("x", "{".into(), false, Code::Refusal(Refusal::Json)),
         (
             "x",
-            r#"{"command":"docker","args":["run"]}"#.into(),
+            r#"{"command":"docker run","args":["image"]}"#.into(),
             false,
             Code::Refusal(Refusal::Command),
         ),
@@ -222,6 +222,12 @@ async fn a_failure_at_any_step_keeps_the_old_service() {
             json!({"command":"node","args":["/nowhere.py"]}).to_string(),
             Step::Start,
             Code::Transport(Issue::Exited),
+        ),
+        (
+            json!({"command":"missing-fixture-mcp","env":{"PATH":"/no-such-directory"}})
+                .to_string(),
+            Step::Start,
+            Code::Transport(Issue::Executable),
         ),
         (missing, Step::Start, Code::Flow(Problem::Package)),
         (offline, Step::Start, Code::Flow(Problem::Source)),

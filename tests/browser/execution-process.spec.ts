@@ -631,22 +631,52 @@ for (const outcome of ['failed','unknown','cancelled'] as const) test(`task proc
   expect(errors).toEqual([]);
 });
 
-test('task process: Read delivery is outside the process and never reloaded by path',async({page})=>{
+test('task process: Read preview follows its call until success and is never reloaded by path',async({page},info)=>{
   const {chat,submit,push,calls,errors}=await desktop(page);
   await page.evaluate(()=>Reflect.get(window,'probe').structured=true);
   await submit();
   const url=await riverPng(page);
   const reply=chat.locator('[data-id^="cli-reply-"]');
-  await push({type:'text',segment:0,delta:'准备预览'});
-  await push({type:'tool',segment:1,id:'img',name:'Read',input:{file_path:'/private/example.png'}});
-  await push({type:'toolResult',segment:1,id:'img',failed:false,content:[{type:'image',source:{type:'base64',media_type:'image/png',data:url.split(',')[1]}}]});
-  await push({type:'text',segment:2,delta:'已读取'});
-  await push({type:'finalParts',segments:[2]});
+  const executionId=await page.evaluate(()=>Reflect.get(window,'probe').owner.executionId);
+  const modelRequestId='read-request';
+  const request={executionId,modelRequestId,ordinal:0,origin:'main',state:'completed'};
+  await push({type:'request',modelRequestId,request:{...request,usageRevision:0}});
+  await push({type:'text',segment:0,modelRequestId,delta:'准备预览'});
+  await push({type:'tool',segment:1,modelRequestId,id:'img',name:'Read',input:{file_path:'/private/example.png'}});
+  await push({type:'toolResult',segment:1,modelRequestId,id:'img',failed:false,content:[{type:'image',source:{type:'base64',media_type:'image/png',data:url.split(',')[1]}}]});
+  const preview=reply.locator('.chat-image-preview img');
+  await expect(preview).toBeVisible();
+  expect(await preview.evaluate(el=>el.getBoundingClientRect().height)).toBe(200);
+  const original=await preview.elementHandle();
+  await preview.click();
+  const enlarged=page.locator('dialog.image-preview img');
+  await expect(enlarged).toBeVisible();
+  expect(await enlarged.evaluate(el=>el.getBoundingClientRect().height)).toBeGreaterThan(200);
+  await page.keyboard.press('Escape');
+  await expect(enlarged).toHaveCount(0);
+  await push({type:'request',modelRequestId,request:{...request,usageRevision:1,usage:{input:12,output:4,cached:72,cacheWrite:0}}});
+  await push({type:'thinking',segment:2,delta:'检查文件'});
+  await push({type:'tool',segment:3,id:'cmd',name:'Bash',input:{command:'echo ok'}});
+  await push({type:'toolResult',segment:3,id:'cmd',failed:false,content:'ok'});
+  await expect(reply.locator('[data-tool-name=Bash]')).toBeVisible();
+  await page.screenshot({path:info.outputPath('read-running.png')});
+  await expect(reply.locator('.task-answer')).toHaveCount(0);
+  const process=reply.locator('.task-process__body');
+  await expect(process.locator('.task-tool:has([data-tool-name=Read]) img')).toBeVisible();
+  expect(await process.locator('img,.assistantUsageFooter_07S1Yg,.thinking-disclosure__anchor,[data-tool-name=Bash]')
+    .evaluateAll(nodes=>nodes.map(n=>n.closest<HTMLElement>('[data-task-segment]')?.dataset.taskSegment)))
+    .toEqual(['cli-1','cli-usage-read-request','cli-2','cli-3'].map(id=>`${executionId}:${id}`));
+  await reply.locator('.task-process__toggle').click();await expect(preview).toBeHidden();
+  await reply.locator('.task-process__toggle').click();await expect(preview).toBeVisible();
+  await push({type:'text',segment:4,delta:'已读取'});
+  await push({type:'finalParts',segments:[4]});
   await push({type:'taskState',phase:'succeeded',elapsedMs:1000});
   await push({type:'terminal',outcome:'succeeded'});
   await expect(reply.locator('.task-process__toggle')).toHaveAttribute('aria-expanded','false');
   const img=reply.locator('.task-answer .chat-image-preview img');
-  await expect(img).toHaveCount(1); await img.click();
+  await expect(img).toHaveCount(1);
+  expect(await img.evaluate((el,first)=>el===first,original)).toBe(true);
+  await img.click();
   await expect(page.locator('dialog.image-preview img')).toHaveAttribute('src',url);
   await page.keyboard.press('Escape'); await reply.locator('.task-process__toggle').click();
   await expect(reply.locator('img')).toHaveCount(1);
@@ -657,6 +687,59 @@ test('task process: Read delivery is outside the process and never reloaded by p
   expect(errors).toEqual([]);
 });
 
+for (const phase of ['failed','cancelled'] as const) test(`task process: consecutive Read previews stay with their tools when ${phase}`,async({page},info)=>{
+  const {chat,submit,push,calls,errors}=await desktop(page);
+  await page.evaluate(()=>Reflect.get(window,'probe').structured=true);
+  await submit();
+  const executionId=await page.evaluate(()=>Reflect.get(window,'probe').owner.executionId);
+  const modelRequestId='images';
+  await push({type:'request',modelRequestId,request:{executionId,modelRequestId,ordinal:0,origin:'main',state:'completed',usageRevision:0}});
+  const reply=chat.locator('[data-id^="cli-reply-"]');
+  const rows=reply.locator('.task-process__body .task-tool');
+  const urls=[await riverPng(page),await riverPng(page,true)];
+  for (const segment of [0,1,2]) {
+    await push({type:'tool',segment,modelRequestId,id:`read-${segment}`,name:'Read',input:{file_path:`example-${segment}.png`}});
+  }
+  // Finish the reads out of order. A plain Read next to an image must not hide it in a group.
+  for (const segment of [2,0,1]) {
+    const url=urls[segment-1];
+    await push({type:'toolResult',segment,modelRequestId,id:`read-${segment}`,failed:false,
+      content:url?[{type:'image',source:{type:'base64',media_type:'image/png',data:url.split(',')[1]}},{type:'text',text:'image detail'}]:'text'});
+  }
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first().locator('img')).toHaveCount(0);
+  for (const [i,url] of urls.entries()) {
+    const image=rows.nth(i+1).locator('img');
+    await expect(image).toBeVisible();
+    await expect(image).toHaveAttribute('src',url);
+    const size=await image.evaluate((el: HTMLImageElement)=>({height:el.getBoundingClientRect().height,
+      ratio:(el.clientWidth/el.clientHeight)/(el.naturalWidth/el.naturalHeight)}));
+    expect(size.height).toBe(200);
+    expect(size.ratio).toBeCloseTo(1,2);
+  }
+  expect((await calls()).map(c=>c.command)).toEqual(['submit_execution','watch_execution']);
+  const line=rows.nth(1).locator('.task-tool-line');
+  await line.click();
+  await expect(rows.nth(1).locator('.task-tool__body')).toContainText('image detail');
+  await expect(rows.nth(1).locator('.chat-read-images')).toHaveCount(1);
+  await line.click();
+  await expect(rows.nth(1).locator('img')).toBeVisible();
+  await page.setViewportSize({width:320,height:840});await page.emulateMedia({colorScheme:'light'});
+  await expect.poll(()=>chat.locator('[data-chat-view]').evaluate(el=>el.clientWidth)).toBe(320);
+  expect(await reply.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('reads-narrow.png')});
+  await push({type:'taskState',phase});await push({type:'terminal',outcome:phase});
+  await expect(reply).toHaveAttribute('data-task-phase',phase);
+  await expect(reply.locator('.task-answer')).toHaveCount(0);
+  await expect(reply.locator('img')).toHaveCount(2);
+  if (phase==='cancelled') {
+    await expect(rows.nth(1).locator('img')).toBeHidden();
+    await reply.locator('.task-process__toggle').click();
+  }
+  await expect(rows.nth(1).locator('img')).toBeVisible();
+  expect((await calls()).filter(c=>c.command==='tool_detail').map(c=>c.args.call)).toEqual(['read-1']);
+  expect(errors).toEqual([]);
+});
 
 test('Z13 live second turn missing on disk: read fault, review, clear and remount',async({page},info)=>{
   const {chat,input,submit,push,calls,errors}=await desktop(page);

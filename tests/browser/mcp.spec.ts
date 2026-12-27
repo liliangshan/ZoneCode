@@ -184,6 +184,20 @@ test('MCP: a template fills its fields, names a missing one, and saves after the
   expect(errors).toEqual([]);
 });
 
+test('MCP: external stdio programs keep their arguments and explain how to fix a missing executable', async ({page})=>{
+  const {trigger,panel,button,calls,set,paste,errors,fits}=await desktop(page);
+  await trigger.click();await button('添加工具').click();
+  await expect(panel.locator('.mcp-fields')).toContainText('uvx');
+  await expect(panel.locator('.mcp-fields')).toContainText('stdio');
+  const config={command:'uvx',args:['fixture-mcp','--dir','a folder']};
+  await paste(JSON.stringify({mcpServers:{example:config}}));
+  await set({next:{step:'start',code:'executable'}});
+  await button('保存并测试').click();await expect(panel.getByRole('alert')).toContainText('绝对路径');
+  expect(JSON.parse((await calls('save'))[0].draft.content)).toEqual(config);
+  await page.setViewportSize({width:320,height:740});await fits();
+  expect(errors).toEqual([]);
+});
+
 test('MCP: pasted client configurations are taken apart and JSON errors are located', async ({ page }) => {
   const { trigger, panel, calls, set, button, paste, errors } = await desktop(page);
   await trigger.click(); await button('添加工具').click();
@@ -235,7 +249,7 @@ test('MCP: a running test can be cancelled, and leaving cancels it too', async (
   await trigger.click(); await button('添加工具').click();
   await panel.locator('input[name=label]').fill('db'); await content(page).fill(mysql);
   await set({ hold: true }); await button('保存并测试').click();
-  await expect(panel.getByRole('status')).toHaveText('正在启动，首次使用需要下载…'); await expect(content(page)).toBeDisabled();
+  await expect(panel.getByRole('status')).toHaveText('正在启动，首次使用可能需要下载…'); await expect(content(page)).toBeDisabled();
   await button('取消测试').click(); await expect(panel.getByRole('alert')).toHaveText('已取消，未保存。');
   await expect(content(page)).toHaveValue(mysql);
   await button('保存并测试').click(); await expect(button('取消测试')).toBeVisible();
@@ -500,7 +514,7 @@ const sources = (): ImportFile[] => [
     {label:'docs',kind:'node'}, {label:'query',kind:'http'}, {label:'mysql',kind:'npx',preset:'mysql',failure:{code:'duplicate'}},
   ]},
   {source:'.cursor/mcp.json',stamp:'c1',error:null,rows:[{label:'QUERY',kind:'node'}, {label:'cache',kind:'npx',preset:'redis'}]},
-  {source:'.mcp.json',stamp:'r1',error:null,rows:[{label:'local',kind:'node'}, {label:'blocked',kind:'unknown',failure:{code:'command'}}]},
+  {source:'.mcp.json',stamp:'r1',error:null,rows:[{label:'local',kind:'stdio'}, {label:'blocked',kind:'unknown',failure:{code:'command'}}]},
 ];
 
 test('MCP import: only one tab can contribute to a batch, including same names in different files', async ({page},info)=>{
@@ -525,6 +539,7 @@ test('MCP import: only one tab can contribute to a batch, including same names i
   await expect(panel).toContainText('.cursor/mcp.json');await expect(row('docs')).toHaveCount(0);
   await row('QUERY').press('Space');await tab('Cursor').press('ArrowRight');
   await expect(tab('.mcp.json')).toBeFocused();await expect(row('blocked')).toBeDisabled();
+  await expect(row('local')).toContainText('stdio');
   await expect(selected).toHaveCount(0);await row('local').click();await tab('.mcp.json').press('Home');
   await expect(tab('VS Code')).toBeFocused();await expect(selected).toHaveCount(0);
   await button('全选结果').click();await row('docs').hover();await fits();

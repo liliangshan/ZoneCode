@@ -24,6 +24,8 @@ pub(crate) mod stdio;
 pub enum Issue {
     /// The private Node.js environment is missing or has changed.
     Tools,
+    /// The requested local executable could not be found or is not executable.
+    Executable,
     /// The program could not be started.
     Start,
     /// The service ended or closed its output.

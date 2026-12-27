@@ -4941,7 +4941,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zonecode"
-version = "0.1.92"
+version = "0.1.95"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",

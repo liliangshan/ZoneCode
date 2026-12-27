@@ -220,14 +220,14 @@ async fn a_saved_npx_command_runs_with_the_private_tools() {
     .into();
     let cmd = command(
         &Service {
-            runner: Runner::Npx,
+            runner: &Runner::Npx,
             args: &args,
             env: &env,
             cwd: &cwd,
             logs: &logs,
         },
         &Host {
-            program: &set.program,
+            program: Some(&set.program),
             home: &home,
             refresh: false,
         },

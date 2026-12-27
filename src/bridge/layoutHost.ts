@@ -542,7 +542,8 @@ export function createLayoutHost(initial: Language, onDefault: (model: ModelKey,
             const found = await invoke<Parameters<typeof toolDetail>[0] | null>('tool_detail', { ...destination, call: message.call });
             if (!live) return;
             if (left && (!found || settled && found.content == null)) { await new Promise(done => setTimeout(done, 300)); continue; }
-            return reply(found && toolDetail(found, status, previews));
+            // Do not register the same large image twice and evict its live preview token.
+            return reply(found && toolDetail(found, status, message.hasPreview === true ? undefined : previews));
           }
         } catch { reply(null, true); }
       }

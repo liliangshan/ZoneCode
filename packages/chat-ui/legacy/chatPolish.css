@@ -78,7 +78,7 @@ button.chat-image-preview {
     padding: 0; border: 0; background: transparent; color: inherit; text-align: start;
     border-radius: var(--lls-radius-md); cursor: zoom-in;
 }
-button.chat-image-preview > img { box-sizing: border-box; max-height: 300px; }
+button.chat-image-preview > img { box-sizing: border-box; max-height: 200px; }
 button.chat-image-preview:hover > img { border-color: var(--lls-accent); }
 button.chat-image-preview:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .assistantMessage_07S1Yg > .chat-image-preview { margin: 8px 0; }

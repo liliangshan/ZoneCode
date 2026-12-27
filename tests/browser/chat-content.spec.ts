@@ -416,6 +416,7 @@ test('Z28 generated images require a scoped preview and a separate user activati
   const preview = chat.locator('[data-role=user] .chat-image-preview');
   const loads = () => page.evaluate(() => Reflect.get(window, 'probe').reads);
   await expect(preview.locator('img')).toBeVisible();
+  expect(await preview.locator('img').evaluate(el=>el.getBoundingClientRect().height)).toBeLessThanOrEqual(200);
   await expect(stop).toBeVisible();
   expect(await loads()).toEqual({ thumb: 1, modal: 0, foreign: 0 });
   expect((await actions()).previews).toBe(0);

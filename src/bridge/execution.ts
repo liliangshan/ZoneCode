@@ -73,11 +73,11 @@ function wrapped(input: unknown) {
 
 type FoundCall = { name: string; input: unknown; content: unknown; failed: boolean };
 /** The same treatment as a live card, for a call read back from the private session files. */
-export function toolDetail({ name, input, content, failed }: FoundCall, status: string, previews: Previews) {
+export function toolDetail({ name, input, content, failed }: FoundCall, status: string, previews?: Previews) {
   const tool = { id: '', name, input: name === 'mcp__zonecodeMcp__call_tool' ? wrapped(input) : input, status } as NonNullable<Segment['tool']>;
   if (content != null) showExternal(tool, content, failed);
   return { name, input: tool.input, resultText: tool.resultText, isError: !!tool.isError,
-    imageTokens: content != null && !failed ? readResult(content, previews.read, failed)?.images : undefined };
+    imageTokens: previews && content != null && !failed ? readResult(content, previews.read, failed)?.images : undefined };
 }
 
 /** The CLI may report a stopped call as rejected. The host's verdict wins over that text. */

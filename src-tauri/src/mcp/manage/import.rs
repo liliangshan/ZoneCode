@@ -1,7 +1,7 @@
 //! Explicit project import. The renderer gets labels and diagnostics, not the source configuration.
 use super::{
-    Code, Definition, Draft, Failure, Fault, Http, Preset, Problem, Runner, Step, Store, Uuid,
-    Value, service,
+    Code, Definition, Draft, Failure, Fault, Http, Preset, Problem, Step, Store, Uuid, Value,
+    service,
 };
 pub use crate::storage::files::mcp::Source;
 use serde::{Deserialize, Serialize};
@@ -148,11 +148,7 @@ fn prepare(label: &str, mut value: Value) -> Result<(Draft, &'static str), Failu
         return Err(Failure::flow(Step::Check, Problem::Placeholder));
     }
     let kind = match Definition::parse(&content, preset)? {
-        Definition::Local {
-            runner: Runner::Npx,
-            ..
-        } => "npx",
-        Definition::Local { .. } => "node",
+        Definition::Local { runner, .. } => runner.kind(),
         Definition::Remote { url, headers } => {
             Http::new(&url, &headers)
                 .map_err(|error| Failure::new(Step::Check, Code::Transport(error)))?;
@@ -283,8 +279,9 @@ mod tests {
             fs::create_dir(root.join(dir)).unwrap();
         }
         let local = d.content("tools", json!({"DB_PASSWORD":"fixture-secret"}));
-        let vscode =
-            format!(r#"{{"servers":{{"db":{local},"bad":{{"command":"uvx","args":["pkg"]}}}},}}"#);
+        let vscode = format!(
+            r#"{{"servers":{{"db":{local},"bad":{{"command":"uvx pkg","args":["pkg"]}}}},}}"#
+        );
         fs::write(root.join(".vscode/mcp.json"), &vscode).unwrap();
         fs::write(root.join(".cursor/mcp.json"),r#"{"mcpServers":{"api":{"url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer fixture-header"}}}}"#).unwrap();
         fs::write(
@@ -407,12 +404,19 @@ mod tests {
     fn classification_and_local_validation_never_launch_anything() {
         let (draft, kind) = prepare("db",json!({"type":"stdio","command":"npx","args":["-y","@liangshanli/mcp-server-mysql@3"],"env":{"MYSQL_HOST":"db","MYSQL_USER":"x"},"autoApprove":[],"disabled":false})).unwrap();
         assert_eq!(kind, "npx");
+        let (custom, kind) = prepare(
+            "docs",
+            json!({"command":"uvx","args":["fixture-mcp"],"autoApprove":["read"]}),
+        )
+        .unwrap();
+        assert_eq!(kind, "stdio");
+        assert!(custom.preset.is_none() && !custom.content.contains("autoApprove"));
         assert_eq!(draft.preset, Some(Preset::Mysql));
         assert!(!draft.replace && !draft.content.contains("autoApprove"));
         for value in [
             json!({"command":"node","args":["${workspaceFolder}/tool.js"]}),
             json!({"url":"http://example.invalid"}),
-            json!({"command":"uvx","args":["pkg"]}),
+            json!({"command":"uvx pkg"}),
             json!({"disabled":true,"command":"node","args":["a"]}),
             json!({"url":"https://example.invalid","headers":{"Key":"${input:secret}"}}),
         ] {

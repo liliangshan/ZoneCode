@@ -113,7 +113,8 @@ export function McpEditor({ projectId, revision, used, original, guard, saved, c
             <td><code>{row.name}</code></td><td>{t(row.note)}</td><td>{required[`${row.required}`]}</td>
             {kind !== 'custom' && <td>{row.value ? <code>{row.value}</code> : t('空')}</td>}</tr>)}</tbody>
         </table>
-        {kind !== 'custom' && templates[kind].notes.map(note => <p key={note}>{t(note)}</p>)}
+        {kind === 'custom' ? <p>{t('除内置的 npx 和 node 外，其他程序需自行安装，并通过标准输入输出（stdio）提供 MCP 服务。')}</p>
+          : templates[kind].notes.map(note => <p key={note}>{t(note)}</p>)}
       </section>
     </div>
     <p>{t('保存时会启动这个程序，它拥有你当前账户的权限。模型调用它时不会再询问。只在当前工作区有效。')}</p>

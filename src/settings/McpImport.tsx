@@ -4,12 +4,12 @@ import { useText } from '../i18n/context';
 import type { Label } from '../i18n';
 import { Icon } from '../shell/Icon';
 import type { Guard } from './McpPanel';
-import { explain, failure, runTest, steps, templates, type Failure, type Kind, type Step } from './mcpServices';
+import { explain, failure, runTest, steps, templates, type Failure, type Kind, type Service, type Step } from './mcpServices';
 import './providerModels.css';
 
 const sources = ['.vscode/mcp.json', '.cursor/mcp.json', '.mcp.json'] as const;
 type Source = typeof sources[number];
-type Candidate = { label: string; kind: 'npx' | 'node' | 'http' | 'unknown'; preset: Exclude<Kind, 'custom'> | null; failure: Failure | null };
+type Candidate = { label: string; kind: Service['kind']; preset: Exclude<Kind, 'custom'> | null; failure: Failure | null };
 type File = { source: Source; stamp: string; rows: Candidate[]; error: string | null };
 type Scan = { revision: string; files: File[] };
 const tabNames: Record<Source, string> = { '.vscode/mcp.json': 'VS Code', '.cursor/mcp.json': 'Cursor', '.mcp.json': '.mcp.json' };

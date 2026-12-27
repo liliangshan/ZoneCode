@@ -5168,13 +5168,8 @@ window.startChat = function startChat(host, viewRoot, signal) {
         root.appendChild(body);
         // Keep raster previews visible even when the tool's text/details are folded.
         if ((name === 'Read' || tool.external) && status === 'success' && !isError && tool.imageTokens?.length) {
-            const gallery = document.createElement('div');
-            gallery.className = 'chat-read-images';
             const filename = String(input?.file_path || input?.path || '').split(/[\\/]/).pop();
-            for (const token of tool.imageTokens) {
-                appendChatPreview(gallery, token, tool.external?.tool || filename || name);
-            }
-            root.appendChild(gallery);
+            root.appendChild(readGallery(tool.imageTokens, tool.external?.tool || filename || name));
         }
 
         // 点击摘要行切换展开/折叠
@@ -6483,6 +6478,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
         if (!duration || task.phase === 'running') return title;
         return title + (currentLanguage.startsWith('zh') ? '，' : ' · ') + w[7]+' '+duration;
     }
+    function readGallery(tokens, label) {
+        const gallery = taskElement('div','chat-read-images');
+        for (const token of tokens) appendChatPreview(gallery, token, label);
+        return gallery;
+    }
     const toolReplies = new Map();
     /** One line per call. Opening it asks the host for the arguments and the result of this call only. */
     function renderToolSummary(part) {
@@ -6526,13 +6526,10 @@ window.startChat = function startChat(host, viewRoot, signal) {
                 if (!tool.external && !['Workflow','Agent','Task'].includes(tool.name)) label.textContent = buildToolSummaryText(detail.name,input) || name;
                 if (['Bash','Read','Grep','Glob','Edit','Write','NotebookEdit'].includes(detail.name)) body.dataset.plain = 'true';
                 renderToolBody(body, detail.name, input, resultText || '', isError, { ...tool, resultText }, part);
-                if (imageTokens?.length) {
-                    const gallery = taskElement('div','chat-read-images');
-                    for (const token of imageTokens) appendChatPreview(gallery, token, tool.external?.tool || detail.name);
-                    body.append(gallery);
-                }
+                if (imageTokens?.length && !part.delivery) body.append(readGallery(imageTokens, tool.external?.tool || detail.name));
             });
-            post({ type: 'tool/detail', requestId, call: tool.call, status: tool.status });
+            // The live Read gallery already owns its preview tokens, outside the detail panel.
+            post({ type: 'tool/detail', requestId, call: tool.call, status: tool.status, hasPreview: !!part.delivery });
         }
         function reveal(open) {
             line.setAttribute('aria-expanded', String(open));
@@ -6574,7 +6571,9 @@ window.startChat = function startChat(host, viewRoot, signal) {
         const task = message.taskView, w = taskWords();
         const key = JSON.stringify([task.projectId,task.queueId,task.itemId]);
         const all = message.segments || [];
-        const delivered = all.filter(p => p.delivery || p.final);
+        // A successful Read is a preview, not proof that the task itself has finished.
+        const inAnswer = p => p.final || (p.delivery && task.phase === 'succeeded');
+        const delivered = all.filter(inAnswer);
         const answer = delivered.filter(p => p.kind === 'text').map(p => p.text).join('');
         const skipped = skippedReview(task);
         const notices = all.filter(p => p.notice && !p.id.endsWith(':review-hint'));
@@ -6584,7 +6583,7 @@ window.startChat = function startChat(host, viewRoot, signal) {
             if (i < 0) notices.push(hint);
             else notices[i] = { ...notices[i], text: notices[i].text + ' ' + hint.text };
         }
-        const process = all.filter(p => !p.final && !p.delivery && !p.notice);
+        const process = all.filter(p => !inAnswer(p) && !p.notice);
         const success = task.phase === 'succeeded' && (!!answer || delivered.some(p => p.delivery));
         const foldOnSettlement = success || task.phase === 'cancelled';
         if (foldOnSettlement && !taskChoices.has(key+':settled')) {
@@ -6613,14 +6612,14 @@ window.startChat = function startChat(host, viewRoot, signal) {
                     node.querySelector('summary').dataset.taskKey = 'thinking:' + part.id;
                 }
                 thinkingUi.update(node, visible, !!message.pending);
+            } else if (part.delivery && inAnswer(part)) {
+                // Move the decoded gallery out of its Read row once, without reloading it.
+                if (!node || node.dataset.segmentSig !== signature) node = readGallery(part.tool.imageTokens, part.tool.name);
+                else if (node.classList.contains('task-tool')) node = node.querySelector(':scope > .chat-read-images');
             } else if (!node || node.dataset.segmentSig !== signature) {
                 if (part.kind === 'tool') {
                     node = renderToolSummary(part);
-                    if (part.delivery) {
-                        const box = taskElement('div','chat-read-images');
-                        for (const token of part.tool.imageTokens || []) appendChatPreview(box,token,part.tool.name);
-                        node = box;
-                    }
+                    if (part.delivery) node.append(readGallery(part.tool.imageTokens, part.tool.name));
                 } else if (part.kind === 'compaction') node = taskElement('div','task-process-note',w[13]);
                 else if (part.kind === 'retry') node = taskElement('div','task-process-note',part.text);
                 else if (part.notice) node = taskElement('div','task-notice',part.text);
@@ -6653,10 +6652,11 @@ window.startChat = function startChat(host, viewRoot, signal) {
             fragment.append(section.button,section.panel);
             for (let i=0; i<process.length;) {
                 const first = process[i++], group = [first];
-                if (first.tool && first.modelRequestId && !['Agent','Task','AskUserQuestion','Workflow'].includes(first.tool.name)) {
+                // Do not hide a live preview inside an automatically collapsed group of reads.
+                if (first.tool && !first.delivery && first.modelRequestId && !['Agent','Task','AskUserQuestion','Workflow'].includes(first.tool.name)) {
                     while (i < process.length) {
                         const next = process[i];
-                        if (next.executionId !== first.executionId || next.modelRequestId !== first.modelRequestId ||
+                        if (next.delivery || next.executionId !== first.executionId || next.modelRequestId !== first.modelRequestId ||
                             next.boundary !== first.boundary || next.tool?.name !== first.tool.name || externalName(next.tool) !== externalName(first.tool)) break;
                         group.push(next); i++;
                     }

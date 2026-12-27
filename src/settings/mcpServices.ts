@@ -6,7 +6,7 @@ export type Kind = 'custom' | 'ssh' | 'mysql' | 'mssql' | 'redis';
 export type Step = 'check' | 'start' | 'list' | 'test' | 'close' | 'save';
 export type Failure = { step?: Step; code: string; field?: string; at?: [number, number]; detail?: string };
 export type Service = {
-  label: string; kind: 'npx' | 'node' | 'http' | 'unknown'; preset: string | null; enabled: boolean; ready: boolean;
+  label: string; kind: 'npx' | 'node' | 'stdio' | 'http' | 'unknown'; preset: string | null; enabled: boolean; ready: boolean;
   tools: number; readAt: number | null; failure: Failure | null; off: Area[];
 };
 export type Area = 'main' | 'parallel';
@@ -86,7 +86,7 @@ export const templates: Record<Exclude<Kind, 'custom'>, { title: string; label: 
   ], notes: ['删掉某个开关等于允许，请保留全部开关。只能连接 0 号库，不支持用户名和 TLS。'] },
 };
 export const customFields: Field[] = [
-  { name: 'command', note: '只能是 npx 或 node', required: 'either' },
+  { name: 'command', note: 'MCP 程序名（如 npx、node、uvx、python3、docker）或可执行文件的绝对路径', required: 'either' },
   { name: 'args', note: '参数列表，例如包名或脚本路径，每项加引号', required: false },
   { name: 'env', note: '传给程序的环境变量，值都要加引号', required: false },
   { name: 'url', note: '远程服务地址，与 command 二选一', required: 'either' },
@@ -133,15 +133,16 @@ export function unwrap(text: string): { label: string; content: string } | 'seve
 }
 
 export const steps: Record<Step, Label> = {
-  check: '正在检查内容…', start: '正在启动，首次使用需要下载…', list: '正在读取工具列表…', test: '正在测试连接…', close: '正在关闭程序…', save: '正在保存…',
+  check: '正在检查内容…', start: '正在启动，首次使用可能需要下载…', list: '正在读取工具列表…', test: '正在测试连接…', close: '正在关闭程序…', save: '正在保存…',
 };
 const reasons: Record<string, Label> = {
   sourceChanged: '来源文件已变化，请重新扫描。', placeholder: '配置含有变量，请在「添加工具」中手动填写实际值。', disabled: '来源中已停用',
   json: '第 {line} 行第 {column} 列格式有误，请检查逗号和引号。', object: '配置内容必须是一个 JSON 对象。',
   kind: '请填写 command 或 url 其中一个，type 要与它一致。', unknown: '不支持字段 {field}，请删除后再保存。',
-  command: '暂不支持此命令。只能使用 npx 或 node。', args: 'args 必须是文字列表，并包含包名或脚本路径。',
+  command: 'command 请填程序名或绝对路径，参数写在 args 中。不要填写 Shell 命令行或批处理文件。', args: 'args 必须是字符串数组。npx 需要包名，node 需要脚本路径。',
   text: '{field} 的值必须是文字，请加上引号。', masked: '{field} 看起来是隐藏后的内容，请填写真实的值。', required: '请填写 {field}。',
   either: 'SSH_PASSWORD 和 SSH_PRIVATE_KEY_PATH 只能填写一个。',
+  executable: '找不到可执行程序。请确认已安装且有执行权限，或在 command 中填写绝对路径。',
   tools: '请先在「设置 → 本地运行环境」准备 Node.js 和 npx。', start: '无法启动这个程序。', exited: '程序启动后退出了，请查看错误输出。',
   protocol: '工具返回的内容不符合 MCP 协议。', invalid: '服务地址或请求头不符合要求。请使用 HTTPS，本机可用 http://127.0.0.1。',
   offline: '无法连接服务地址。', timeout: '工具没有及时响应。', denied: '令牌无效或无权限。', sessionExpired: '服务返回了错误，请稍后重试。',

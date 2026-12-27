@@ -338,6 +338,7 @@ fn explain(code: Code) -> &'static str {
     match code {
         Code::Transport(issue) => match issue {
             Issue::Tools => "The private Node.js tools are missing.",
+            Issue::Executable => "The configured MCP program was not found or is not executable.",
             Issue::Offline => "The service address cannot be reached.",
             Issue::Timeout => "The service did not start in time.",
             Issue::Denied => "The service rejected the access token.",
@@ -365,8 +366,14 @@ fn limit(definition: &Definition) -> Duration {
 }
 
 /// Handshake and tool list of a new instance.
-pub(super) async fn open(client: &mut Client, label: &str, npx: bool) -> Result<Snapshot, String> {
-    let started = client.connect(if npx { DOWNLOAD } else { START }).await;
+pub(super) async fn open(
+    client: &mut Client,
+    label: &str,
+    download: bool,
+) -> Result<Snapshot, String> {
+    let started = client
+        .connect(if download { DOWNLOAD } else { START })
+        .await;
     let offers = match started {
         Ok(()) => Snapshot::capture(client, label, START).await,
         Err(issue) => Err(issue),
@@ -395,7 +402,7 @@ fn plan(call: &Call, definition: &Definition, content: String) -> Plan {
     let (label, setting) = (call.target.label.clone(), call.setting.clone());
     Plan {
         local: match definition {
-            Definition::Local { runner, .. } => Some(*runner),
+            Definition::Local { runner, .. } => Some(runner.clone()),
             Definition::Remote { .. } => None,
         },
         label: label.clone(),

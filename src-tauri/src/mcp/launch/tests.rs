@@ -35,14 +35,14 @@ impl Case {
         let args = ["-y", "@fixture/server@1.2.3", "$(whoami)"].map(str::to_owned);
         command(
             &Service {
-                runner,
+                runner: &runner,
                 args: &args,
                 env: &env,
                 cwd: &self.root.join("project"),
                 logs: &self.root.join("project/logs"),
             },
             &Host {
-                program: &self.program,
+                program: Some(&self.program),
                 home: &self.root.join("home"),
                 refresh,
             },
@@ -61,7 +61,7 @@ fn saved_arguments_run_unchanged_with_private_tools() {
     let case = case();
     let tools = case.root.join("tools");
     for runner in [Runner::Npx, Runner::Node] {
-        let cmd = case.command(runner, &[], false).unwrap();
+        let cmd = case.command(runner.clone(), &[], false).unwrap();
         assert_eq!(cmd.get_program(), tools.join("node"));
         let mut args: Vec<_> = cmd.get_args().collect();
         if runner == Runner::Npx {
@@ -140,6 +140,53 @@ fn environment_is_minimal_and_configured_values_win() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn external_path_is_explicit_and_arguments_stay_literal() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let case = case();
+    let project = case.root.join("project");
+    let dir = case.root.join("cli tools");
+    fs::create_dir(&dir).unwrap();
+    let tool = dir.join("fixture-mcp");
+    let local = project.join("fixture-mcp");
+    let write = |path: &Path| {
+        fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    write(&local);
+    let lookup = |name: &str| {
+        let path = env::join_paths([Path::new(""), Path::new("."), &project, &dir]).unwrap();
+        case.command(
+            Runner::parse(name).unwrap(),
+            &[("PATH", path.to_str().unwrap()), ("MODE", "abc")],
+            false,
+        )
+    };
+    assert_eq!(lookup("fixture-mcp").unwrap_err(), Issue::Executable);
+    symlink(&local, &tool).unwrap();
+    assert_eq!(lookup("fixture-mcp").unwrap_err(), Issue::Executable);
+    fs::remove_file(&tool).unwrap();
+    fs::write(&tool, b"not executable").unwrap();
+    assert_eq!(lookup("fixture-mcp").unwrap_err(), Issue::Executable);
+    write(&tool);
+    for name in ["fixture-mcp", tool.to_str().unwrap()] {
+        let cmd = lookup(name).unwrap();
+        assert_eq!(cmd.get_program(), tool);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["-y", "@fixture/server@1.2.3", "$(whoami)"]
+        );
+        assert_eq!(cmd.get_current_dir(), Some(project.as_path()));
+        let vars = variables(&cmd);
+        assert_eq!(vars["PATH"], dir.to_str().unwrap());
+        assert_eq!(vars["MODE"], "abc");
+        assert!(!vars.contains_key("NPM_CONFIG_CACHE"));
+        assert!(!vars.contains_key("CLAUDE_CONFIG_DIR"));
+    }
+    assert!(!case.root.join("home/bin").exists());
+}
+
 #[test]
 fn repeated_starts_reuse_one_node_directory() {
     let case = case();
@@ -159,6 +206,20 @@ fn repeated_starts_reuse_one_node_directory() {
     fs::write(&link, b"other").unwrap();
     case.command(Runner::Node, &[], false).unwrap();
     assert!(same_file::is_same_file(&link, case.root.join("tools/node")).unwrap());
+}
+
+#[test]
+fn external_startup_errors_hide_values_from_arguments_and_environment() {
+    let runner = Runner::External("fixture-mcp".into());
+    let args = [
+        "--token=fixture-value".to_string(),
+        "other-value".to_string(),
+    ];
+    let env = BTreeMap::from([("API_KEY".into(), "test-value".into())]);
+    let values = local_secrets(&runner, &args, &env);
+    let diagnostic =
+        crate::mcp::stdio::redact("--token=fixture-value other-value test-value", &values);
+    assert_eq!(diagnostic, "--token=[redacted] [redacted] [redacted]");
 }
 
 #[test]

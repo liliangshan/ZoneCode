@@ -277,14 +277,14 @@ fn fifty_starts_leave_nothing_behind() {
     let cycle = || {
         let cmd = command(
             &Service {
-                runner: Runner::Node,
+                runner: &Runner::Node,
                 args: &args,
                 env: &env,
                 cwd: &root.join("project"),
                 logs: &root.join("logs"),
             },
             &Host {
-                program: &program,
+                program: Some(&program),
                 home: &home,
                 refresh: false,
             },

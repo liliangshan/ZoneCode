@@ -52,13 +52,60 @@ fn restricted_launch_can_switch_but_does_not_start_in_bypass() {
 
 /// Use the desktop process's search path for CLI tools, not for resolving the
 /// private CLI itself. Empty/relative entries would execute files from the project.
-fn tool_dir(path: &Path, plan: &Launch<'_>) -> Option<PathBuf> {
-    if !path.is_absolute() || path.starts_with(plan.cwd) || path.starts_with(plan.profile) {
+fn tool_dir(path: &Path, excluded: &[&Path]) -> Option<PathBuf> {
+    if !path.is_absolute() || excluded.iter().any(|root| path.starts_with(root)) {
         return None;
     }
     let real = path.canonicalize().ok()?;
-    (real.is_dir() && !real.starts_with(plan.cwd) && !real.starts_with(plan.profile))
-        .then_some(real)
+    (real.is_dir() && !excluded.iter().any(|root| real.starts_with(root))).then_some(real)
+}
+
+/// Shared discovery for developer tools and explicitly configured local MCP executables.
+pub(crate) fn tool_dirs(
+    inherited: &std::ffi::OsStr,
+    home: Option<&Path>,
+    excluded: &[&Path],
+    add_defaults: bool,
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<_> = env::split_paths(inherited).collect();
+    if add_defaults {
+        // Finder/LaunchServices commonly supplies only the system directories.
+        if let Some(home) = home {
+            candidates.push(home.join(".local/bin"));
+            candidates.push(home.join(".cargo/bin"));
+        }
+        if let Some(cargo) = env::var_os("CARGO_HOME") {
+            candidates.push(PathBuf::from(cargo).join("bin"));
+        }
+        #[cfg(unix)]
+        candidates.extend(
+            [
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/usr/bin",
+                "/bin",
+                "/usr/sbin",
+                "/sbin",
+            ]
+            .map(PathBuf::from),
+        );
+        #[cfg(windows)]
+        {
+            if let Some(root) = env::var_os("SystemRoot").map(PathBuf::from) {
+                candidates.extend([root.join("System32"), root]);
+            }
+            if let Some(root) = env::var_os("ProgramFiles").map(PathBuf::from) {
+                candidates.extend([
+                    root.join("Git/cmd"),
+                    root.join("Git/bin"),
+                    root.join("nodejs"),
+                ]);
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|dir| tool_dir(dir, excluded).is_some_and(|real| seen.insert(real)));
+    candidates
 }
 
 fn development_env(
@@ -67,43 +114,10 @@ fn development_env(
     inherited: &std::ffi::OsStr,
     home: Option<&Path>,
 ) -> Result<(), Failure> {
-    let mut candidates: Vec<_> = env::split_paths(inherited).collect();
-    // Finder/LaunchServices commonly supplies only the system directories.
-    if let Some(home) = home {
-        candidates.push(home.join(".local/bin"));
-        candidates.push(home.join(".cargo/bin"));
-    }
-    if let Some(cargo) = env::var_os("CARGO_HOME") {
-        candidates.push(PathBuf::from(cargo).join("bin"));
-    }
-    #[cfg(unix)]
-    candidates.extend(
-        [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin",
-        ]
-        .map(PathBuf::from),
-    );
+    let excluded = [plan.cwd, plan.profile];
+    let candidates = tool_dirs(inherited, home, &excluded, true);
     #[cfg(windows)]
-    {
-        if let Some(root) = env::var_os("SystemRoot").map(PathBuf::from) {
-            candidates.extend([root.join("System32"), root]);
-        }
-        if let Some(root) = env::var_os("ProgramFiles").map(PathBuf::from) {
-            candidates.extend([
-                root.join("Git/cmd"),
-                root.join("Git/bin"),
-                root.join("nodejs"),
-            ]);
-        }
-        cmd.env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-    }
-    let mut seen = std::collections::HashSet::new();
-    candidates.retain(|dir| tool_dir(dir, plan).is_some_and(|real| seen.insert(real)));
+    cmd.env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     if candidates.is_empty() {
         return Err(Failure::Preparation);
     }
@@ -116,7 +130,7 @@ fn development_env(
     if let Some(rustup) = env::var_os("RUSTUP_HOME")
         .map(PathBuf::from)
         .or_else(|| home.map(|p| p.join(".rustup")))
-        && tool_dir(&rustup, plan).is_some()
+        && tool_dir(&rustup, &excluded).is_some()
     {
         cmd.env("RUSTUP_HOME", rustup);
     }

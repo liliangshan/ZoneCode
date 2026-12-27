@@ -1,5 +1,4 @@
-//! Start a service exactly as the user configured it: `npx` or `node` plus the saved
-//! arguments. No shell, no rewritten command and no inherited ZoneCode environment.
+//! Start one local MCP service directly, never by evaluating a shell command line.
 use super::Issue;
 use crate::runtime::environment::Program;
 use std::{
@@ -11,14 +10,126 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Runner {
     Npx,
     Node,
+    External(String),
+}
+
+impl Runner {
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "npx" => Some(Self::Npx),
+            "node" => Some(Self::Node),
+            _ if valid_program(name) => Some(Self::External(name.to_owned())),
+            _ => None,
+        }
+    }
+
+    /// Never disclose a saved path or the command line in a list or import preview.
+    pub(super) fn kind(&self) -> &'static str {
+        match self {
+            Self::Npx => "npx",
+            Self::Node => "node",
+            Self::External(_) => "stdio",
+        }
+    }
+
+    pub(super) fn may_download(&self) -> bool {
+        !matches!(self, Self::Node)
+    }
+}
+
+fn valid_program(name: &str) -> bool {
+    if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+        return false;
+    }
+    let path = Path::new(name);
+    let Some(file) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if !path.is_absolute()
+        && (name.starts_with('-')
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "._+-".contains(c)))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    if path.is_absolute()
+        && !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    {
+        return false;
+    }
+    let lower = file.to_ascii_lowercase();
+    !lower.ends_with(".cmd")
+        && !lower.ends_with(".bat")
+        && !matches!(
+            lower.strip_suffix(".exe").unwrap_or(&lower),
+            "sh" | "bash" | "zsh" | "dash" | "fish" | "cmd" | "powershell" | "pwsh"
+        )
+}
+
+/// Resolve before setting the child's cwd. Preserve the selected filename (e.g. a
+/// venv Python or uvx symlink) instead of invoking its real target under another name.
+fn external(
+    name: &str,
+    cwd: &Path,
+    configured: Option<&String>,
+) -> Result<(Command, OsString), Issue> {
+    let inherited = configured
+        .map(OsString::from)
+        .or_else(|| env::var_os("PATH"))
+        .unwrap_or_default();
+    let project = cwd.canonicalize().map_err(|_| Issue::Start)?;
+    let dirs = crate::runtime::launch::tool_dirs(
+        &inherited,
+        env::home_dir().as_deref(),
+        &[&project],
+        configured.is_none(),
+    );
+    let path = env::join_paths(&dirs).map_err(|_| Issue::Start)?;
+    let explicit = Path::new(name).is_absolute();
+    let usable = |file: &Path| {
+        let Ok(meta) = file.metadata() else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+        }
+        meta.is_file()
+            && (explicit
+                || file
+                    .canonicalize()
+                    .is_ok_and(|real| !real.starts_with(&project)))
+    };
+    // Do not let Windows search the working directory or implicitly invoke cmd.exe.
+    #[cfg(windows)]
+    let name = if name.to_ascii_lowercase().ends_with(".exe") {
+        name.to_owned()
+    } else {
+        format!("{name}.exe")
+    };
+    let name = Path::new(&name);
+    let program = if explicit {
+        Some(name.to_owned()).filter(|file| usable(file))
+    } else {
+        dirs.iter()
+            .map(|dir| dir.join(name))
+            .find(|file| usable(file))
+    }
+    .ok_or(Issue::Executable)?;
+    Ok((Command::new(program), path))
 }
 
 pub(crate) struct Service<'a> {
-    pub runner: Runner,
+    pub runner: &'a Runner,
     pub args: &'a [String],
     pub env: &'a BTreeMap<String, String>,
     /// The workspace. Relative script paths and the service itself use it.
@@ -28,7 +139,7 @@ pub(crate) struct Service<'a> {
 }
 
 pub(crate) struct Host<'a> {
-    pub program: &'a Program,
+    pub program: Option<&'a Program>,
     /// App-owned: the shared npm cache and the directory placed first in PATH.
     pub home: &'a Path,
     /// Only an explicit retest looks for a newer package version.
@@ -88,12 +199,26 @@ fn search_path(node: &Path, configured: Option<&String>) -> Result<OsString, Iss
 }
 
 pub(crate) fn command(service: &Service<'_>, host: &Host<'_>) -> Result<Command, Issue> {
-    let (node, npx) = host.program.node_tools(service.cwd).ok_or(Issue::Tools)?;
-    let bin = node_dir(host.home, node).map_err(|_| Issue::Start)?;
-    let mut cmd = Command::new(node);
-    if service.runner == Runner::Npx {
-        cmd.arg(npx);
-    }
+    let configured = service
+        .env
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| value);
+    let (mut cmd, path) = match service.runner {
+        Runner::External(name) => external(name, service.cwd, configured)?,
+        Runner::Node | Runner::Npx => {
+            let (node, npx) = host
+                .program
+                .and_then(|program| program.node_tools(service.cwd))
+                .ok_or(Issue::Tools)?;
+            let bin = node_dir(host.home, node).map_err(|_| Issue::Start)?;
+            let mut cmd = Command::new(node);
+            if matches!(service.runner, Runner::Npx) {
+                cmd.arg(npx);
+            }
+            (cmd, search_path(&bin, configured)?)
+        }
+    };
     cmd.args(service.args)
         .current_dir(service.cwd)
         .stderr(Stdio::piped())
@@ -124,26 +249,28 @@ pub(crate) fn command(service: &Service<'_>, host: &Host<'_>) -> Result<Command,
     if let Some(home) = env::home_dir() {
         cmd.env("HOME", &home).env("USERPROFILE", home);
     }
-    cmd.env("MCP_LOG_DIR", service.logs)
-        .env("NPM_CONFIG_CACHE", host.home.join("npm-cache"))
-        .env(
-            "NPM_CONFIG_REGISTRY",
-            // The place where packages are published. Mirrors lag behind and lack some of them.
-            // Another one can be chosen in the configuration of the service.
-            "https://registry.npmjs.org/",
-        )
-        // A bare package name otherwise moves to the newest version on any start.
-        .env(
-            if host.refresh {
-                "NPM_CONFIG_PREFER_ONLINE"
-            } else {
-                "NPM_CONFIG_PREFER_OFFLINE"
-            },
-            "true",
-        )
-        .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
-        .env("NPM_CONFIG_AUDIT", "false")
-        .env("NPM_CONFIG_FUND", "false");
+    cmd.env("MCP_LOG_DIR", service.logs);
+    if !matches!(service.runner, Runner::External(_)) {
+        cmd.env("NPM_CONFIG_CACHE", host.home.join("npm-cache"))
+            .env(
+                "NPM_CONFIG_REGISTRY",
+                // The place where packages are published. Mirrors lag behind and lack some of them.
+                // Another one can be chosen in the configuration of the service.
+                "https://registry.npmjs.org/",
+            )
+            // A bare package name otherwise moves to the newest version on any start.
+            .env(
+                if host.refresh {
+                    "NPM_CONFIG_PREFER_ONLINE"
+                } else {
+                    "NPM_CONFIG_PREFER_OFFLINE"
+                },
+                "true",
+            )
+            .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+            .env("NPM_CONFIG_AUDIT", "false")
+            .env("NPM_CONFIG_FUND", "false");
+    }
     for (name, value) in service.env {
         // npm reads its settings in any case, and lower case would otherwise win or lose
         // depending on the platform. The user's own setting has to replace the default.
@@ -153,16 +280,35 @@ pub(crate) fn command(service: &Service<'_>, host: &Host<'_>) -> Result<Command,
         }
         cmd.env(name, value);
     }
-    let configured = service
-        .env
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-        .map(|(_, value)| value);
-    cmd.env("PATH", search_path(&bin, configured)?)
-        // Building a native module runs Python scripts inside the private npm. Their cache
-        // files would change that folder, and it would fail its check on the next start.
-        .env("PYTHONDONTWRITEBYTECODE", "1");
+    cmd.env("PATH", path);
+    if !matches!(service.runner, Runner::External(_)) {
+        // Python bytecode in the private npm tree would break its integrity check.
+        cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+    }
     Ok(cmd)
+}
+
+/// Some CLIs echo arguments to stderr. Protect both `--option=value` and standalone
+/// values, but leave flags and the program's own short words readable.
+pub(super) fn local_secrets(
+    runner: &Runner,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut out = secrets(env.iter());
+    if let Runner::External(name) = runner {
+        for arg in args.iter().chain([name]) {
+            let value = arg.split_once('=').map_or(arg.as_str(), |(_, value)| value);
+            if !value.trim().is_empty() && (value.len() >= 4 || value != arg) {
+                out.push(value.to_owned());
+                let quoted = serde_json::Value::from(value).to_string();
+                out.push(quoted[1..quoted.len() - 1].to_owned());
+            }
+        }
+        out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        out.dedup();
+    }
+    out
 }
 
 /// Values that must not appear in a diagnostic: everything under a sensitive name, and any

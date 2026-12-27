@@ -1,4 +1,4 @@
-//! What the user may write for one service: `npx`, `node` or a remote address. It is checked
+//! A local stdio program or a remote address. The definition is checked
 //! before anything starts, and every refusal names the field.
 use super::{launch::Runner, manage::Code};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ pub enum Refusal {
     Kind,
     /// A field that would otherwise be ignored silently.
     Unknown,
-    /// Only `npx` and `node` can be started.
+    /// Expected a program name or an absolute executable path, not a command line.
     Command,
     Args,
     /// Every value must be a string without line-breaking control characters.
@@ -175,11 +175,10 @@ impl Definition {
                 headers: strings(fields, "headers")?,
             });
         }
-        let runner = match fields["command"].as_str() {
-            Some("npx") => Runner::Npx,
-            Some("node") => Runner::Node,
-            _ => return Err(refuse(Refusal::Command, "command")),
-        };
+        let runner = fields["command"]
+            .as_str()
+            .and_then(Runner::parse)
+            .ok_or_else(|| refuse(Refusal::Command, "command"))?;
         let args = match fields.get("args") {
             None => Vec::new(),
             Some(value) => value
@@ -193,7 +192,10 @@ impl Definition {
                 .ok_or_else(|| refuse(Refusal::Args, "args"))?,
         };
         // Without a package or script, Node waits for a program on standard input.
-        if args.len() > 256 || !args.iter().any(|a| !a.is_empty() && !a.starts_with('-')) {
+        if args.len() > 256
+            || (!matches!(runner, Runner::External(_))
+                && !args.iter().any(|a| !a.is_empty() && !a.starts_with('-')))
+        {
             return Err(refuse(Refusal::Args, "args"));
         }
         let env = strings(fields, "env")?;
@@ -218,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn three_forms_are_accepted_as_written() {
+    fn local_and_remote_forms_are_accepted_as_written() {
         let npx = json!({"command":"npx","args":["-y","@x/y@1","--flag"],"env":{"A":"1","B":""}});
         let Definition::Local { runner, args, env } =
             Definition::parse(&npx.to_string(), None).unwrap()
@@ -230,6 +232,12 @@ mod tests {
         assert_eq!(env["B"], "");
         for good in [
             json!({"type":"stdio","command":"node","args":["./server.js"]}),
+            json!({"command":"uvx","args":["pkg"]}),
+            json!({"command":"docker","args":["run","-i","server"]}),
+            json!({"command":"python3.12","args":["-m","server"]}),
+            json!({"command":"local-mcp"}),
+            json!({"command":"local-mcp","args":["--stdio"]}),
+            json!({"command":if cfg!(windows) { r"C:\Program Files\MCP\tool.exe" } else { "/opt/MCP tools/service" }}),
             json!({"url":"https://x.invalid/mcp"}),
             json!({"type":"http","url":"https://x.invalid","headers":{"Authorization":"Bearer t"}}),
         ] {
@@ -252,12 +260,12 @@ mod tests {
             ),
             (json!({"url":"x","env":{}}), Refusal::Unknown, Some("env")),
             (
-                json!({"command":"uvx","args":["a"]}),
+                json!({"command":"uvx package","args":["a"]}),
                 Refusal::Command,
                 Some("command"),
             ),
             (
-                json!({"command":"/bin/npx","args":["a"]}),
+                json!({"command":"./local-service","args":["a"]}),
                 Refusal::Command,
                 Some("command"),
             ),
@@ -300,6 +308,39 @@ mod tests {
         ] {
             let field = field.map(str::to_owned);
             assert_eq!(code(content.clone(), None), (refusal, field), "{content}");
+        }
+        for name in [
+            "",
+            " ",
+            "-arg",
+            ".",
+            "..",
+            "../svc",
+            "a|b",
+            "a;b",
+            "a\nb",
+            "a\0b",
+            "sh",
+            "cmd.exe",
+            "start.CMD",
+            "run.bat",
+        ] {
+            assert_eq!(
+                code(json!({"command":name}), None).0,
+                Refusal::Command,
+                "{name:?}"
+            );
+        }
+        for args in [
+            json!("--stdio"),
+            json!([1]),
+            json!(["a\0b"]),
+            json!(vec!["arg"; 257]),
+        ] {
+            assert_eq!(
+                code(json!({"command":"uvx","args":args}), None).0,
+                Refusal::Args
+            );
         }
         let broken = Definition::parse("{\n  \"command\": npx\n}", None).unwrap_err();
         assert_eq!(broken.code, Code::Refusal(Refusal::Json));

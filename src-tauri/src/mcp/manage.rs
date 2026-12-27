@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 pub mod import;
 
-/// The first npx run downloads the package.
+/// Package runners and container clients may need a download on first launch.
 const DOWNLOAD: Duration = Duration::from_secs(180);
 const START: Duration = Duration::from_secs(15);
 const PROBE: Duration = Duration::from_secs(25);
@@ -238,7 +238,7 @@ pub(super) fn open_transport(job: &Job<'_>) -> std::result::Result<Transport, Fa
                 .map(|http| Transport::Remote(Box::new(http)))
                 .map_err(failed);
         }
-        Definition::Local { runner, args, env } => (*runner, args, env),
+        Definition::Local { runner, args, env } => (runner, args, env),
     };
     let unavailable = || Failure::new(Step::Start, Code::Storage(Fault::Unavailable));
     let cwd = root(job.store, job.project).ok_or_else(unavailable)?;
@@ -251,11 +251,6 @@ pub(super) fn open_transport(job: &Job<'_>) -> std::result::Result<Transport, Fa
         .and_then(|logs| logs)
         .map_err(|_| unavailable())?;
     let home = job.store.mcp_home().map_err(|_| failed(Issue::Start))?;
-    let program = job
-        .setting
-        .program
-        .as_ref()
-        .ok_or_else(|| failed(Issue::Tools))?;
     let command = launch::command(
         &Service {
             runner,
@@ -265,13 +260,14 @@ pub(super) fn open_transport(job: &Job<'_>) -> std::result::Result<Transport, Fa
             logs: &logs,
         },
         &Host {
-            program,
+            program: job.setting.program.as_ref(),
             home: &home,
             refresh: job.refresh,
         },
     )
     .map_err(failed)?;
-    Connection::start(command, launch::secrets(env.iter()))
+    let secrets = launch::local_secrets(runner, args, env);
+    Connection::start(command, secrets)
         .map(Transport::Local)
         .map_err(failed)
 }
@@ -312,15 +308,10 @@ async fn talk(
     progress: &(dyn Fn(Step) + Send + Sync),
 ) -> std::result::Result<Snapshot, (Code, String)> {
     let plain = |issue| (Code::Transport(issue), String::new());
-    let npx = matches!(
-        job.definition,
-        Definition::Local {
-            runner: Runner::Npx,
-            ..
-        }
-    );
+    let download =
+        matches!(job.definition, Definition::Local { runner, .. } if runner.may_download());
     client
-        .connect(if npx { DOWNLOAD } else { START })
+        .connect(if download { DOWNLOAD } else { START })
         .await
         .map_err(plain)?;
     *step = Step::List;
@@ -407,7 +398,7 @@ async fn examine(
                 }
             );
             let slow = npx && step == Step::Start && code == Code::Transport(Issue::Timeout);
-            let code = if missing {
+            let code = if npx && missing {
                 Code::Flow(Problem::Package)
             } else if slow || (npx && unreachable(&log)) {
                 Code::Flow(Problem::Source)
@@ -498,11 +489,7 @@ impl Services {
         for (label, state) in &config.state {
             let snapshot = service::snapshot(store, project, &config, label)?;
             let kind = match Definition::parse(find(&config, label)?, None) {
-                Ok(Definition::Local {
-                    runner: Runner::Npx,
-                    ..
-                }) => "npx",
-                Ok(Definition::Local { .. }) => "node",
+                Ok(Definition::Local { runner, .. }) => runner.kind(),
                 Ok(Definition::Remote { .. }) => "http",
                 Err(_) => "unknown",
             };
